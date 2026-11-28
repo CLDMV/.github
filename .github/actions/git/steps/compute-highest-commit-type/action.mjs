@@ -16,7 +16,7 @@ import { getInput, setOutputs } from "../../../common/common/core.mjs";
  *
  * @public
  */
-export const TYPE_PRIORITY = ["feat", "fix", "perf", "revert", "refactor", "build", "ci", "chore", "test", "docs", "style"];
+export const TYPE_PRIORITY = ["feat", "fix", "perf", "revert", "refactor", "build", "ci", "deps", "chore", "test", "docs", "style"];
 
 /**
  * Map a (type, isBreaking) pair to an implied semver bump.
