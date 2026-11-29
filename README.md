@@ -4,17 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.47.1 (November 2026)
+### Latest: v4.47.2 (November 2026)
 
-- **`deps:` PRs are titled after their `deps:` commit** — the PR-title step ranks `deps` just above `chore`, so a dev-tool bump that also restamps headers or adds a README note keeps its `deps:` title instead of taking the smaller commit's.
-- [View full v4.47.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.1.md)
+- **The CJS shim keeps `.default` and the ESM names** — when a package exports a single function or class, `require()` returns it with `.default` and every exported name set on it, the usual CommonJS shape.
+- **Stale PR titles are replaced** — a PR title whose summary no longer matches any of its commits (after a force-push folded the commit away) is rebuilt from the highest commit.
+- [View full v4.47.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.2.md)
 
 ### Recent Releases
 
+- **v4.47.1** (November 2026) — `deps:` PRs are titled after their `deps:` commit instead of a smaller restamp or docs commit ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.1.md))
 - **v4.47.0** (November 2026) — the CLDMV dev tools move in one Dependabot PR, and the named groups no longer depend on group order ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.0.md))
 - **v4.46.0** (November 2026) — no more bundling, one generic `index.cjs`, CI cancels superseded runs on `next`/`hotfixes` and caps its Node matrix, and an optional `extra_build_os` build check ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.46.0.md))
 - **v4.45.6** (November 2026) — publish-time builds use the same build cache as CI ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.45.6.md))
-- **v4.45.5** (November 2026) — release-merge judges each check by its newest run, and docs-only PRs skip CodeQL with the rule on master only ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.45.5.md))
 
 ## 📋 Quick Start
 
