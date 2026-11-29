@@ -77,7 +77,7 @@ hotfixes ───────────────────────�
 5. **PR title normalizer** workflow (§6.4) fires on PR open / sync:
    - Reads the PR's commits
    - Determines highest conventional type (breaking > feat > fix > perf > refactor > ...)
-   - If PR title doesn't already conform to `<type>(<scope>)?(!): <summary>`, rewrites it
+   - If PR title doesn't already conform to `<type>(<scope>)?(!): <summary>`, or its summary matches none of the commit subjects, rewrites it
    - Posts a one-line comment explaining the rewrite (idempotent — only comments once)
 6. Required-reviews + green-checks pass → **GitHub auto-merges to `next`** (squash).
 7. Squash commit on `next` carries the conventional subject from the PR title.
@@ -199,7 +199,7 @@ Trigger: `pull_request` (`opened`, `synchronize`). **Not** `edited` — contribu
 
 **No markers in PR body.** Markers in the body would leak into the squash-merge commit message when the PR lands. Idempotency is achieved by:
 
-1. **Title rewrite is idempotent by construction.** If the current title already matches `^<type>(\(<scope>\))?(!)?:\s+.+` AND the type is the highest from contained commits (or higher), no rewrite happens. So a re-fire on `synchronize` against an already-conforming title is a no-op.
+1. **Title rewrite is idempotent by construction.** If the current title already matches `^<type>(\(<scope>\))?(!)?:\s+.+`, the type is the highest from contained commits (or higher), AND its summary is the summary of one of the commits, no rewrite happens. So a re-fire on `synchronize` against an already-conforming title is a no-op.
 2. **Comment dedup via comment query.** Before commenting, query `GET /issues/{n}/comments` and check if a comment from the bot starting with a known sentinel phrase (e.g., `"_Auto-normalized PR title:_"`) already exists. If yes, skip.
 
 Job:
@@ -207,11 +207,11 @@ Job:
 1. Skip if `user.type == "Bot"` or base/head ref matches the release-PR pattern.
 2. Fetch the PR's commits.
 3. Determine highest conventional type from those commits.
-4. If PR title already conforms (matches a valid conventional format with the current-or-higher type), exit. (Contributor's manually-written title respected.)
+4. If PR title already conforms (matches a valid conventional format with the current-or-higher type) and its summary matches one of the commit subjects, exit. A title picked from one of several commits is respected. A conforming title whose summary matches no commit is stale (its commit was folded away or reworded, [#601](https://github.com/CLDMV/.github/issues/601)) and is rewritten like a non-conforming one.
 5. Otherwise, rewrite via `PATCH /pulls/{n}` with a new title built from the highest-type commit subject.
 6. Query existing comments for the sentinel. If absent, post a one-line explanatory comment. If present, skip — the contributor was already informed.
 
-This means: rewrite happens on first non-conforming evaluation. After that it only re-fires if commits change the highest type AND the title isn't still acceptable. No infinite churn. No marker pollution.
+This means: rewrite happens on first non-conforming evaluation. After that it only re-fires if the commits change so the title's type no longer ranks high enough or its summary no longer matches any commit. No infinite churn. No marker pollution.
 
 ### 6.5 `local-pr-target-redirector.yml` (new)
 

@@ -163,6 +163,56 @@ export function findRepresentativeCommit(commits, targetType) {
 	);
 }
 
+/**
+ * Check whether a title's summary is the summary of one of the PR's commits.
+ * A title that conforms by type but whose summary no longer matches any commit
+ * is stale: the commit it was taken from was folded away or reworded (#601).
+ * Only the summary is compared, so a title that raises a commit's type (e.g.
+ * `feat:` over a `fix:` commit) still counts as matching.
+ *
+ * @public
+ * @param {string} title
+ * @param {Array<{ subject?: string }>} commits
+ * @returns {boolean}
+ */
+export function titleMatchesCommit(title, commits) {
+	const parts = extractTitleParts(title);
+	if (!parts || !Array.isArray(commits)) return false;
+	const summary = parts.summary.trim();
+	return commits.some((c) => summaryFromSubject(c?.subject ?? "").trim() === summary);
+}
+
+/**
+ * Decide what the PR title should be, given its commits. Pure; the main flow
+ * acts on the result.
+ *   - `skip`: no commit parses as Conventional Commits.
+ *   - `keep`: the title conforms to the range's highest type and its summary
+ *     matches one of the commits (a deliberate pick among several commits is
+ *     left alone).
+ *   - `rewrite`: the title doesn't conform (`reason: "type"`), or it conforms
+ *     but matches no commit (`reason: "stale"`). The new title is built from
+ *     the earliest commit of the highest type.
+ *
+ * @public
+ * @param {string} currentTitle
+ * @param {Array<{ subject?: string, body?: string }>} commits - oldest first
+ * @returns {{ action: "keep"|"rewrite"|"skip", newTitle: string, highestType: string, reason: string }}
+ */
+export function decideTitle(currentTitle, commits) {
+	const { highestType, isBreaking } = computeHighest(commits || []);
+	if (!highestType) {
+		return { action: "skip", newTitle: currentTitle, highestType: "", reason: "no-conventional-commits" };
+	}
+	const conforms = titleConforms(currentTitle, highestType, isBreaking);
+	if (conforms && titleMatchesCommit(currentTitle, commits)) {
+		return { action: "keep", newTitle: currentTitle, highestType, reason: "conforms" };
+	}
+	const representative = findRepresentativeCommit(commits, highestType);
+	const summary = summaryFromSubject(representative?.subject ?? currentTitle);
+	const newTitle = buildNewTitle({ type: highestType, isBreaking, summary, scope: "" });
+	return { action: "rewrite", newTitle, highestType, reason: conforms ? "stale" : "type" };
+}
+
 // ---- side-effecting main flow (gated to script entry only) ----------------
 
 async function fetchPR(owner, repo, prNumber, token) {
@@ -190,7 +240,7 @@ async function hasSentinelComment(owner, repo, prNumber, token) {
 }
 
 async function postComment(owner, repo, prNumber, oldTitle, newTitle, highestType, token) {
-	const body = `${COMMENT_SENTINEL} rewrote PR title to match the highest-priority commit type (\`${highestType}\`).\n\n- **Before:** \`${oldTitle}\`\n- **After:** \`${newTitle}\`\n\nIf this isn't what you want, edit the title — the normalizer won't re-fire as long as the title stays conventional.`;
+	const body = `${COMMENT_SENTINEL} rewrote PR title to match the highest-priority commit type (\`${highestType}\`).\n\n- **Before:** \`${oldTitle}\`\n- **After:** \`${newTitle}\`\n\nIf this isn't what you want, edit the title. The normalizer leaves it alone as long as it stays conventional, ranks at least as high as the commits' type, and its summary matches one of the commit subjects.`;
 	return api("POST", `/issues/${prNumber}/comments`, { body }, { token, owner, repo });
 }
 
@@ -219,24 +269,31 @@ async function main() {
 	}
 
 	const commits = await fetchPRCommits(owner, repo, prNumber, token);
-	const { highestType, isBreaking } = computeHighest(commits);
+	const decision = decideTitle(currentTitle, commits);
+	const { highestType, newTitle } = decision;
 
-	if (!highestType) {
+	if (decision.action === "skip") {
 		const reason = "No commits in PR parse as Conventional Commits";
 		console.log(`⏭️  Skipped: ${reason}`);
 		setOutputs({ rewritten: "false", "new-title": currentTitle, skipped: "true", "skip-reason": reason });
 		return;
 	}
 
-	if (titleConforms(currentTitle, highestType, isBreaking)) {
-		console.log(`✅ Title already conforms (current type ranks ≥ required type \`${highestType}\`).`);
+	if (decision.action === "keep") {
+		console.log(`✅ Title already conforms (type ranks ≥ required \`${highestType}\` and its summary matches a commit).`);
 		setOutputs({ rewritten: "false", "new-title": currentTitle, skipped: "false", "skip-reason": "" });
 		return;
 	}
 
-	const representative = findRepresentativeCommit(commits, highestType);
-	const summary = summaryFromSubject(representative?.subject ?? currentTitle);
-	const newTitle = buildNewTitle({ type: highestType, isBreaking, summary, scope: "" });
+	if (newTitle === currentTitle) {
+		console.log("✅ Title already matches the computed title.");
+		setOutputs({ rewritten: "false", "new-title": currentTitle, skipped: "false", "skip-reason": "" });
+		return;
+	}
+
+	if (decision.reason === "stale") {
+		console.log("ℹ️  Title's type conforms, but its summary matches no commit in the range.");
+	}
 
 	console.log(`✏️  Rewriting PR title:`);
 	console.log(`   before: ${currentTitle}`);

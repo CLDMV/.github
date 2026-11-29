@@ -10,7 +10,8 @@
 # Reusable: normalize contributor PR titles to Conventional Commits format,
 # derived from the highest-priority commit in the PR. The normalize-pr-title
 # action owns ALL skip logic (bot authors, the long-running release PRs, titles
-# already starting with `release:`, and titles that already conform).
+# already starting with `release:`, and titles that already conform and whose
+# summary matches one of the PR's commit subjects).
 #
 # This owns the job logic so callers stay thin. The `pull_request_target`
 # trigger + concurrency live in the CALLER (GitHub requires the trigger to be
