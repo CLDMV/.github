@@ -12,6 +12,7 @@
  */
 
 import { appendFileSync, readFileSync } from "fs";
+import { execFileSync } from "node:child_process";
 import { classifyRange } from "./deps-only.mjs";
 
 // Get inputs from environment.
@@ -111,14 +112,97 @@ function extractExplicitVersion(subject) {
 	return null;
 }
 
+/** Bot version-bump commits (`chore: bump version to X.Y.Z`). */
+const BOT_BUMP_RE = /^chore(\([^)]*\))?:\s*bump version to v?(\d+\.\d+\.\d+)/i;
+
+/** Bot commits that never count as the last commit of a range: version bumps and the post-merge lint/format autofix. */
+const BOT_COMMIT_RES = [BOT_BUMP_RE, /^style: apply automated lint\/format fixes$/i];
+
+/**
+ * The version a `release: vX.Y.Z` subject asks for, or null. Only the plain
+ * form counts: no scope, no `!`, and nothing after the version except an
+ * optional ` - <desc>` and/or a ` (#N)` PR suffix.
+ * @param {string} subject - Commit subject line.
+ * @returns {string|null}
+ */
+function parseReleaseOverride(subject) {
+	const match = (subject || "").trim().match(/^release:\s*v?(\d+\.\d+\.\d+)(?:\s+-\s+.*?)?(?:\s+\(#\d+\))?$/i);
+	return match ? match[1] : null;
+}
+
+/**
+ * Pick the commit that counts as the last one in a first-parent log of the
+ * integration branch. Bot commits (version bumps, lint/format autofix) are
+ * skipped. When the newest remaining entry is a PR merge commit, the PR's own
+ * newest commit (the merge's second parent) is the one that counts, so a
+ * `release:` commit works whether it was pushed straight to the branch or
+ * merged through a PR.
+ * @param {Array<{hash: string, parents: string[], subject: string}>} entries - First-parent log, newest first.
+ * @returns {string|null} Hash of the last commit, or null when there is none.
+ */
+function pickLastCommit(entries) {
+	for (const entry of entries || []) {
+		if (BOT_COMMIT_RES.some((re) => re.test(entry.subject || ""))) continue;
+		return entry.parents && entry.parents.length >= 2 ? entry.parents[1] : entry.hash;
+	}
+	return null;
+}
+
+/**
+ * Compare two X.Y.Z versions.
+ * @param {string} a
+ * @param {string} b
+ * @returns {number} <0 when a < b, 0 when equal, >0 when a > b.
+ */
+function compareVersions(a, b) {
+	const pa = String(a).split(".").map(Number);
+	const pb = String(b).split(".").map(Number);
+	for (let i = 0; i < 3; i++) {
+		const d = (pa[i] || 0) - (pb[i] || 0);
+		if (d !== 0) return d;
+	}
+	return 0;
+}
+
+/**
+ * Refuse an explicit version that isn't above the released version, so a
+ * `release:` commit can never cut a downgrade or a same-version release.
+ * @param {string} explicitVersion - Version from the release commit.
+ * @param {string} baseVersion - package.json version at the release base (master).
+ * @returns {string|null} Error message, or null when the version is fine.
+ */
+function explicitVersionError(explicitVersion, baseVersion) {
+	if (!explicitVersion || !baseVersion) return null;
+	if (compareVersions(explicitVersion, baseVersion) > 0) return null;
+	return `release: v${explicitVersion} is not above the released version ${baseVersion}; use a higher version or drop the release commit`;
+}
+
 /**
  * Analyze commits for version bump type
  * This calculates the HIGHEST version bump needed across all commits
  * (not cumulative - always calculate from the original/base version)
+ *
+ * When the last commit in the range is a plain `release: vX.Y.Z` commit
+ * (see parseReleaseOverride), that version wins over every other commit in
+ * the range, breaking ones included. A release commit anywhere else in the
+ * range is ignored for the bump unless it is the only commit.
+ *
  * @param {Array} commits - Array of commit objects
+ * @param {{lastSubject?: string|null}} [options] - Subject of the commit that counts as last (see pickLastCommit).
  * @returns {object} Version bump analysis
  */
-function analyzeVersionBump(commits) {
+function analyzeVersionBump(commits, { lastSubject = null } = {}) {
+	const overrideVersion = parseReleaseOverride(lastSubject);
+	if (overrideVersion) {
+		return {
+			versionBump: "explicit",
+			hasBreaking: false,
+			explicitVersion: overrideVersion,
+			overrideSubject: lastSubject,
+			reason: `Last commit in the range sets the version: ${overrideVersion}`
+		};
+	}
+
 	// Filter out release commits and merge commits for version analysis (but keep them for explicit version extraction)
 	const nonReleaseCommits = commits.filter((commit) => {
 		const subject = commit.subject.toLowerCase();
@@ -368,6 +452,37 @@ function readHeadVersion() {
 	}
 }
 
+/**
+ * Subject of the commit that counts as the last one in `<baseRef>..HEAD`,
+ * walking the first-parent history (see pickLastCommit). Without a base ref,
+ * or when git fails, falls back to the newest non-merge, non-bot commit in
+ * the commit list (git log order).
+ * @param {string} baseRef - Merge-base SHA / ref.
+ * @param {Array} commits - Commits from get-commit-range, newest first.
+ * @returns {string|null}
+ */
+function findLastSubject(baseRef, commits) {
+	if (baseRef) {
+		try {
+			const out = execFileSync("git", ["log", "--first-parent", "--format=%H%x1f%P%x1f%s", `${baseRef}..HEAD`], { encoding: "utf8" });
+			const entries = out
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => {
+					const [hash, parents, subject] = line.split("\x1f");
+					return { hash, parents: (parents || "").split(" ").filter(Boolean), subject };
+				});
+			const hash = pickLastCommit(entries);
+			if (!hash) return null;
+			return execFileSync("git", ["log", "-1", "--format=%s", hash], { encoding: "utf8" }).trim();
+		} catch (err) {
+			console.log(`⚠️ first-parent walk failed (${err.message}) — using the commit list order`);
+		}
+	}
+	const last = (commits || []).find((c) => c.category !== "merge" && !BOT_COMMIT_RES.some((re) => re.test(c.subject || "")));
+	return last ? last.subject : null;
+}
+
 // Main logic - only run if this script is executed directly
 if (import.meta.url === `file://${process.argv[1]}`) {
 	console.log(`🔍 DEBUG: HAS_COMMITS = ${HAS_COMMITS}`);
@@ -383,7 +498,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	console.log(`🔍 Analyzing ${commits.length} commits since branch was created`);
 
 	// ── Step 1: Separate bot bump commits from real work ───────────────────────
-	const botBumpRe = /^chore(\([^)]*\))?:\s*bump version to v?(\d+\.\d+\.\d+)/i;
+	const botBumpRe = BOT_BUMP_RE;
 
 	const bumpCommits = commits.filter((c) => botBumpRe.test(c.subject));
 	const actionableCommits = commits.filter((c) => !botBumpRe.test(c.subject));
@@ -417,7 +532,19 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	let versionAnalysis;
 	let commitMessage;
 
-	if (releaseAnalysis.hasRelease && releaseAnalysis.breakingRelease) {
+	// A plain `release: vX.Y.Z` as the last commit sets the version outright.
+	const lastSubject = releaseAnalysis.hasRelease ? findLastSubject(process.env.BASE_REF, commits) : null;
+	const overrideAnalysis = parseReleaseOverride(lastSubject) ? analyzeVersionBump(actionableCommits, { lastSubject }) : null;
+	if (releaseAnalysis.hasRelease) {
+		console.log(`🔍 Last commit in the range: ${lastSubject ?? "(none)"}${overrideAnalysis ? " → sets the version" : ""}`);
+	}
+	// The title suffix follows the release commit that set the version.
+	const titleRelease = overrideAnalysis ? { normalRelease: { subject: overrideAnalysis.overrideSubject } } : releaseAnalysis;
+
+	if (overrideAnalysis) {
+		versionAnalysis = overrideAnalysis;
+		commitMessage = overrideAnalysis.overrideSubject;
+	} else if (releaseAnalysis.hasRelease && releaseAnalysis.breakingRelease) {
 		versionAnalysis = { versionBump: "major", hasBreaking: true, reason: "Breaking release commit detected" };
 		commitMessage = releaseAnalysis.breakingRelease.subject;
 	} else if (releaseAnalysis.hasRelease) {
@@ -434,12 +561,21 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
 	// ── Step 3: Compute target version and dedup ───────────────────────────────
 	const baseVersion = process.env.BASE_VERSION?.trim();
-	if (baseVersion && versionAnalysis.versionBump !== "explicit") {
-		const [maj, min, pat] = baseVersion.split(".").map(Number);
+	if (baseVersion) {
 		let targetVersion;
-		if (versionAnalysis.versionBump === "major") targetVersion = `${maj + 1}.0.0`;
-		else if (versionAnalysis.versionBump === "minor") targetVersion = `${maj}.${min + 1}.0`;
-		else targetVersion = `${maj}.${min}.${pat + 1}`;
+		if (versionAnalysis.versionBump === "explicit") {
+			const error = explicitVersionError(versionAnalysis.explicitVersion, baseVersion);
+			if (error) {
+				console.log(`::error::${error}`);
+				process.exit(1);
+			}
+			targetVersion = versionAnalysis.explicitVersion;
+		} else {
+			const [maj, min, pat] = baseVersion.split(".").map(Number);
+			if (versionAnalysis.versionBump === "major") targetVersion = `${maj + 1}.0.0`;
+			else if (versionAnalysis.versionBump === "minor") targetVersion = `${maj}.${min + 1}.0`;
+			else targetVersion = `${maj}.${min}.${pat + 1}`;
+		}
 
 		console.log(`🔍 Base version: ${baseVersion} → target: ${targetVersion}`);
 
@@ -463,7 +599,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 				process.exit(0);
 			}
 			console.log(`🔁 Version ${targetVersion} already bumped — body/changelog refresh only (bump-already-applied=true)`);
-			const titleSuffix = computeTitleSuffix(releaseAnalysis, actionableCommits, versionAnalysis);
+			const titleSuffix = computeTitleSuffix(titleRelease, actionableCommits, versionAnalysis);
 			const outputs = [
 				"should-create-pr=true",
 				"bump-already-applied=true",
@@ -485,7 +621,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	}
 
 	// ── Step 4: Output results ─────────────────────────────────────────────────
-	const titleSuffix = computeTitleSuffix(releaseAnalysis, actionableCommits, versionAnalysis);
+	const titleSuffix = computeTitleSuffix(titleRelease, actionableCommits, versionAnalysis);
 	const outputs = [
 		"should-create-pr=true",
 		"bump-already-applied=false",
@@ -518,5 +654,9 @@ export {
 	stripConventionalPrefix,
 	stripLeadingVersion,
 	computeTitleSuffix,
-	titleSuffixCandidates
+	titleSuffixCandidates,
+	parseReleaseOverride,
+	pickLastCommit,
+	compareVersions,
+	explicitVersionError
 };

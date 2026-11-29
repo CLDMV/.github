@@ -70,25 +70,37 @@ if (!process.features?.require_module) {
 	throw error;
 }
 
-// Same exports as `import`. One distinct exported value (aliases of it count once) comes back as that value,
-// so require(x)(...) works; anything else comes back as the module object ({ default, ...named }).
+// Same exports as `import`, in the usual CommonJS shape. When every export is one function or object
+// (a default plus a named alias, or a single named export), require(x) is that value, so require(x)(...)
+// works, and it carries .default and every exported name. Anything else is the module object
+// ({ default, ...named }).
 const esm = require("./index.mjs");
-const values = new Set(
-	Object.keys(esm)
-		.filter((key) => key !== "__esModule")
-		.map((key) => esm[key])
-);
-module.exports = values.size === 1 ? values.values().next().value : esm;
+const keys = Object.keys(esm).filter((key) => key !== "__esModule");
+const values = new Set(keys.map((key) => esm[key]));
+let entry = esm;
+if (values.size === 1) {
+	const value = esm[keys[0]];
+	if (value !== null && (typeof value === "function" || typeof value === "object")) {
+		for (const key of new Set(["default", ...keys])) {
+			if (!(key in value)) value[key] = value;
+		}
+		entry = value;
+	}
+}
+module.exports = entry;
 ```
 
 The shim works out the CommonJS shape from the ESM exports, so nothing is hand-written per package:
 
-| ESM exports                                                       | `require(x)` returns                                       |
-| ----------------------------------------------------------------- | ---------------------------------------------------------- |
-| one value, under one or more names (`default` plus an alias)      | that value, so `require(x)(…)` works                       |
-| more than one distinct value (`default` plus other named exports) | the module object, `{ default, …named }`, same as `import` |
+| ESM exports                                                               | `require(x)` returns                                                                                                                                                  |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| one function or object, under one or more names (`default` plus an alias) | that value, with `.default` and every exported name set on it, so `require(x)(…)`, `require(x).default`, `require(x).Name` and `const { Name } = require(x)` all work |
+| a single named export and no default                                      | that value, with the name and `.default` set on it                                                                                                                    |
+| more than one distinct value, or one primitive                            | the module object, `{ default, …named }`, same as `import`                                                                                                            |
 
-Don't unwrap `.default` or attach properties by hand. Hand-written lists drift from the ESM exports, and an unwrap breaks named exports as soon as a package has more than one. Other CommonJS entries use the same pattern (`src/drizzle.cjs` → `./drizzle.mjs`). A package whose `require()` result changes when it adopts the shim (it returned the default alone while also exporting other values) adopts it in its next major, since `require(x)(…)` callers then need `require(x).default(…)` or the named export.
+This is the usual CommonJS shape: the value itself, plus the names and a `.default`. The properties are set on the exported function or class, so `import` sees them too. A name the value already has (a static of the same name) is left alone.
+
+Don't unwrap `.default` or attach properties by hand. The shim derives the names from the ESM exports, so they can't drift. Other CommonJS entries use the same pattern (`src/drizzle.cjs` → `./drizzle.mjs`). A package whose `require()` result changes when it adopts the shim (it returned the default alone while also exporting other values) adopts it in its next major, since `require(x)(…)` callers then need `require(x).default(…)` or the named export.
 
 The one possible exception is a plugin whose host `require()`s it and needs the plugin object itself while the package also exports other values (ESLint's legacy config loader, for example). Check how the host loads it first; if it really needs the object, keep a plugin-specific shim and say why in a comment.
 
