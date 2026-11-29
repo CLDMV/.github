@@ -252,6 +252,18 @@ jobs:
             # Extra OS build check, one job per runner label on the latest LTS Node, for builds that
             # depend on the host platform. macOS runners are scarce; list only what you need.
             # extra_build_os: '["macos-latest", "macos-15-intel"]'
+            # Umbrella workspace install (opt-in), for a repo whose `workspace:*` deps resolve only
+            # inside another repo's pnpm workspace (the CLDMV/electron apps). Every install in the run
+            # then checks out the umbrella and the listed members, puts this checkout at
+            # workspace_path, runs a frozen `pnpm install` from the umbrella's pnpm-lock.yaml and runs
+            # this repo's scripts from its own folder. Members: `owner/repo[@ref] [path]`, ref
+            # defaults to dev. See docs/conventions/package-manager.md (Umbrella workspace installs).
+            # workspace_repo: "CLDMV/electron"
+            # workspace_path: "claude-launcher"
+            # workspace_members: |
+            #     CLDMV/rummage
+            # workspace_install_env: |
+            #     ELECTRON_SKIP_BINARY_DOWNLOAD=1
             package_manager: ${{ github.event.inputs.package_manager || 'npm' }}
             test_command: "npm test" # Use defaults: NODE_ENV=development, NODE_OPTIONS=--conditions=development
             # test_command: "NODE_OPTIONS='--conditions=slothlet-dev' npm test"  # Override NODE_OPTIONS only
