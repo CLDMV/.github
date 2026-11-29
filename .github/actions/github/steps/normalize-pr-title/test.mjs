@@ -11,6 +11,8 @@ import {
 	buildNewTitle,
 	summaryFromSubject,
 	findRepresentativeCommit,
+	titleMatchesCommit,
+	decideTitle,
 	COMMENT_SENTINEL
 } from "./action.mjs";
 
@@ -123,6 +125,64 @@ eq(findRepresentativeCommit(fixturesChrono, "fix")?.subject, "fix: a small fix",
 eq(findRepresentativeCommit(fixturesChrono, "docs"), null, "no docs commit → null");
 eq(findRepresentativeCommit([], "feat"), null, "empty input → null");
 eq(findRepresentativeCommit(null, "feat"), null, "null input → null");
+
+console.log("\ntitleMatchesCommit:");
+const depsPair = [
+	{ subject: "deps: bump the CLDMV dev tools", body: "" },
+	{ subject: "deps: bump @eslint/markdown to 9.0.0", body: "" }
+];
+eq(titleMatchesCommit("deps: bump the CLDMV dev tools", depsPair), true, "summary matches a commit");
+eq(titleMatchesCommit("deps: bump @eslint/markdown to 9.0.0", depsPair), true, "summary matches another commit");
+eq(titleMatchesCommit("deps: bump something else", depsPair), false, "summary matches no commit");
+eq(titleMatchesCommit("feat: bump the CLDMV dev tools", depsPair), true, "a raised type keeps a commit's summary");
+eq(
+	titleMatchesCommit("fix(parser)!: handle empty input", [{ subject: "fix(parser)!: handle empty input" }]),
+	true,
+	"scope and breaking mark"
+);
+eq(titleMatchesCommit("deps: bump the CLDMV dev tools ", depsPair), true, "trailing whitespace ignored");
+eq(titleMatchesCommit("Some title", depsPair), false, "non-conventional title");
+eq(titleMatchesCommit("deps: x", []), false, "no commits");
+
+console.log("\ndecideTitle:");
+eq(
+	decideTitle("deps: bump @eslint/markdown to 9.0.0", [{ subject: "deps: bump the CLDMV dev tools", body: "" }]),
+	{ action: "rewrite", newTitle: "deps: bump the CLDMV dev tools", highestType: "deps", reason: "stale" },
+	"conforming title whose commit was folded away is replaced (#601, node-android-tv-remote#123)"
+);
+eq(
+	decideTitle("deps: bump @eslint/markdown to 9.0.0", depsPair),
+	{ action: "keep", newTitle: "deps: bump @eslint/markdown to 9.0.0", highestType: "deps", reason: "conforms" },
+	"a title chosen from one of several commits is kept"
+);
+eq(
+	decideTitle("feat: add foo", [{ subject: "fix: add foo", body: "" }]),
+	{ action: "keep", newTitle: "feat: add foo", highestType: "fix", reason: "conforms" },
+	"a raised type over a commit's summary is kept"
+);
+eq(
+	decideTitle("chore: add foo", [
+		{ subject: "feat: add foo", body: "" },
+		{ subject: "chore: tidy", body: "" }
+	]),
+	{ action: "rewrite", newTitle: "feat: add foo", highestType: "feat", reason: "type" },
+	"a lower-ranked type is still replaced"
+);
+eq(
+	decideTitle("feat: add foo", [{ subject: "feat!: drop v1", body: "" }]),
+	{ action: "rewrite", newTitle: "feat!: drop v1", highestType: "feat", reason: "type" },
+	"a missing breaking mark is still replaced"
+);
+eq(
+	decideTitle("Update stuff", [{ subject: "fix: bar", body: "" }]),
+	{ action: "rewrite", newTitle: "fix: bar", highestType: "fix", reason: "type" },
+	"non-conventional title is replaced"
+);
+eq(
+	decideTitle("whatever", [{ subject: "Merge branch x", body: "" }]),
+	{ action: "skip", newTitle: "whatever", highestType: "", reason: "no-conventional-commits" },
+	"no conventional commits → skip"
+);
 
 console.log("\nCOMMENT_SENTINEL:");
 eq(typeof COMMENT_SENTINEL === "string" && COMMENT_SENTINEL.length > 0, true, "sentinel is a non-empty string");
