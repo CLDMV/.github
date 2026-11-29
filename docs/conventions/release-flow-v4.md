@@ -108,6 +108,22 @@ hotfixes ───────────────────────�
 - On merge: master gets one `release: vX.Y.Z - <subject>` commit. Tag + publish flow runs. `next` is **moved onto the release commit** (§7): reset to it, with anything merged into `next` after the release PR was cut carried forward on top.
 - **GitHub Release notes.** The publish run creates the `vX.Y.Z` tag **signed** (GPG signing is on whenever the bot key secret is mapped) and the GitHub Release. When the release commit carries `docs/changelog[s]/v<major>/v<version>.md`, that file is the release body; otherwise the body is the release commit message. Either way the duplicated `release: vX.Y.Z - …` subject line and the squash trailers are dropped, the Contributors and coverage blocks are kept, and `@word` text outside code that isn't a listed contributor (for example a fix-headers `@Author` tag in prose) is wrapped in a code span, so GitHub doesn't mention that account or add it to the release's Contributors. Relative links and images in a changelog file are rewritten to absolute URLs resolved from the file's own folder (`blob/…`, `raw/…` for images), because GitHub resolves a release body against the repo root and a PR body against the PR URL. The open release PR body points them at its head branch (`next` or `hotfixes`) so they work during review. release-merge moves them to `vX.Y.Z` in the squash commit, the tag message and the GitHub Release use the tag, and `sync-release-notes` points the merged release PR's links at the tag once it exists. The files themselves stay relative (CLDMV/.github#457). The job then checks that the release is published and its tag exists, and fails if not. Every v4 repo also carries the standard `sync-release-notes.yml` companion. It runs on `release: published` and whenever a changelog file lands on the default branch: it re-syncs release bodies from changelog files written or backfilled later, creates missing version tags at their `release: vX.Y.Z` commits (bot-signed, at most 20 per run), and re-publishes drafts that CI left behind. Missing releases are created by dispatching it with `create_missing_releases` (CLDMV/.github#362). Every tag-writing job (the publish run, tag-health, sync) pushes with the bot App token scoped to `contents` + `workflows`, never with the persisted `GITHUB_TOKEN`, and a refused tag push fails the job; there is no unsigned fallback.
 
+#### Setting the version with a `release:` commit
+
+The version normally comes from the commits: a breaking commit makes a major, a `feat` a minor, anything else a patch. To set it by hand, make the **last** commit on `next` (or `hotfixes`) a plain release commit:
+
+```text
+release: v1.1.2
+release: v1.1.2 - restore the CJS export names
+```
+
+When that commit is the newest one in the range, its version wins over everything else in the range, breaking commits included. It's deliberate and isolated: a `release:` commit anywhere else in the range is ignored for the bump (unless it is the only commit), so an old release commit from `master` never pins a later release.
+
+- **What counts as last.** The newest commit in first-parent order on the branch, skipping the bot's `chore: bump version to X.Y.Z` and `style: apply automated lint/format fixes` commits. Push the commit straight to the branch, or merge it through a PR (`release/X.Y.Z`): for a PR merge commit the PR's own newest commit is the one that counts, so the release commit has to be the last commit on that PR branch.
+- **Only the plain form.** `release: vX.Y.Z`, optionally followed by ` - <description>` and/or ` (#N)`. A scope or a `!` (`release(api):`, `release!:`) doesn't count.
+- **Land everything else first.** Any later commit or merge on the branch (a changelog docs PR included) puts the normal bump back. Merge the version's changelog before pushing the release commit; the 📝 Release Changelog check then finds `vX.Y.Z.md` as soon as the title moves to that version.
+- **The version must be above `master`.** A version equal to or below the version on `master` fails the release-PR refresh with an error instead of opening a downgrade or a same-version release.
+
 ### 5.4 Hotfix release PR (`hotfixes → master`)
 
 - Mirrors §5.3 but for the `hotfixes` branch.
@@ -460,13 +476,13 @@ Repo-level "Allow auto-merge" toggle is **ON** (enabled by the bootstrap workflo
 
 ### 10.2 Resolved in this revision
 
-| Question                                | Decision                                                                                                                                                                                                                   |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Bot-detection mechanism (no markers)    | Use `pull_request.user.type == "Bot"` from the event payload. GitHub already stamps every bot account with this property. No PR-body marker needed.                                                                        |
-| Title-rewrite idempotency (no markers)  | Check current title against the conventional-commit regex. If it already matches with the correct-or-higher type, exit. Re-fires on `synchronize` become no-ops once the title conforms.                                   |
-| Comment dedup (no markers)              | Query the PR's comments via `GET /issues/{n}/comments`, scan for a sentinel phrase from a prior bot comment. If present, skip.                                                                                             |
-| `release[!]?:` escape hatch             | Keep existing v3 semantics: if a `release: vX.Y.Z` commit is present and a version parses out, use that explicit version; if it doesn't parse, fall back to the automatic bump algorithm. Document in CONTRIBUTING for v4. |
-| Conflict with sibling during auto-merge | GitHub's auto-merge holds the PR open when there's a merge conflict — it can't fire. Contributor must resolve (rebase or merge) before auto-merge can complete. No special handling needed in our workflows.               |
+| Question                                | Decision                                                                                                                                                                                                                                                                                                                |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bot-detection mechanism (no markers)    | Use `pull_request.user.type == "Bot"` from the event payload. GitHub already stamps every bot account with this property. No PR-body marker needed.                                                                                                                                                                     |
+| Title-rewrite idempotency (no markers)  | Check current title against the conventional-commit regex. If it already matches with the correct-or-higher type, exit. Re-fires on `synchronize` become no-ops once the title conforms.                                                                                                                                |
+| Comment dedup (no markers)              | Query the PR's comments via `GET /issues/{n}/comments`, scan for a sentinel phrase from a prior bot comment. If present, skip.                                                                                                                                                                                          |
+| `release[!]?:` escape hatch             | A plain `release: vX.Y.Z` commit that is the last commit in the range sets the version, overriding every other commit (§5.3, "Setting the version with a `release:` commit"). A release commit elsewhere in the range only sets the version when it is the only commit; otherwise the automatic bump algorithm applies. |
+| Conflict with sibling during auto-merge | GitHub's auto-merge holds the PR open when there's a merge conflict — it can't fire. Contributor must resolve (rebase or merge) before auto-merge can complete. No special handling needed in our workflows.                                                                                                            |
 
 ### 10.3 Still open
 
