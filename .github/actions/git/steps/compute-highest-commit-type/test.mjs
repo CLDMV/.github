@@ -105,6 +105,28 @@ eq(TYPE_PRIORITY[TYPE_PRIORITY.length - 1], "style", "style ranks last — forma
 eq(TYPE_PRIORITY.indexOf("chore") < TYPE_PRIORITY.indexOf("style"), true, "chore(deps) outranks formatting");
 eq(TYPE_PRIORITY.indexOf("build") < TYPE_PRIORITY.indexOf("test"), true, "build ships, tests do not");
 eq(TYPE_PRIORITY.indexOf("ci") < TYPE_PRIORITY.indexOf("docs"), true, "ci outranks docs");
+eq(TYPE_PRIORITY.indexOf("deps") + 1, TYPE_PRIORITY.indexOf("chore"), "deps ranks just above chore (#597)");
+
+console.log("\ndeps PR titles (#597):");
+eq(
+	computeHighest([
+		{ subject: "deps: bump the CLDMV dev tools", body: "" },
+		{ subject: "chore: restamp file headers with fix-headers 2.6.1", body: "" },
+		{ subject: "docs: note the require() floor", body: "" },
+		{ subject: "test: cover the new branch", body: "" }
+	]).highestType,
+	"deps",
+	"deps beats chore, docs and test in a deps PR"
+);
+eq(
+	computeHighest([
+		{ subject: "deps: bump x", body: "" },
+		{ subject: "ci: sync the workflows", body: "" }
+	]).highestType,
+	"ci",
+	"ci still beats deps"
+);
+eq(computeHighest([{ subject: "deps: bump x", body: "" }]).bump, "none", "deps alone implies no bump");
 
 if (failures > 0) {
 	console.error(`\n❌ ${failures} test(s) failed`);
