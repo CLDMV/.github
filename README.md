@@ -4,11 +4,12 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.47.2 (November 2026)
+### Latest: v4.48.0 (November 2026)
 
+- **A last `release: vX.Y.Z` commit sets the version** — push it as the newest commit on `next` and the release uses that version, even with breaking commits earlier in the range; a version not above `master` fails loudly.
 - **The CJS shim keeps `.default` and the ESM names** — when a package exports a single function or class, `require()` returns it with `.default` and every exported name set on it, the usual CommonJS shape.
 - **Stale PR titles are replaced** — a PR title whose summary no longer matches any of its commits (after a force-push folded the commit away) is rebuilt from the highest commit.
-- [View full v4.47.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.2.md)
+- [View full v4.48.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.48.0.md)
 
 ### Recent Releases
 
