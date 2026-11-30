@@ -57,6 +57,32 @@ on:
                 type: boolean
                 default: false
 
+            # ── Umbrella workspace install (opt-in) ──────────────────────────
+            # For repos whose `workspace:*` deps resolve only inside another
+            # repo's pnpm workspace (the CLDMV/electron apps). Empty
+            # `workspace_repo` (the default) = the normal install of this repo
+            # alone. See docs/conventions/package-manager.md (Umbrella
+            # workspace installs).
+            workspace_repo:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: the umbrella repo as owner/repo[@ref] (e.g. CLDMV/electron; no ref = its default branch). When set, every install in this run checks out the umbrella and `workspace_members`, places this checkout at `workspace_path` inside it, runs `pnpm install --frozen-lockfile` against the umbrella's pnpm-lock.yaml (CLDMV_SKIP_FROZEN_LOCKFILE is not read), and runs this repo's scripts from its own folder. Needs the bot App secrets. Empty (default) = normal install."
+            workspace_path:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: the folder this repo occupies inside the umbrella (e.g. claude-launcher, stratax/stratax-ext-tasks). Empty = the repo name."
+            workspace_members:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: the other repos this one needs from the umbrella, one per line as `owner/repo[@ref] [path]`. Ref defaults to dev (the dev trunk), path to the repo name. Blank lines and # comments are ignored."
+            workspace_install_env:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: extra environment for the pnpm install only, one KEY=VALUE per line (e.g. ELECTRON_SKIP_BINARY_DOWNLOAD=1)."
         secrets:
             # Bot App credentials — mint a token that can push the fix commit onto
             # the protected integration branch AND (as an App, unlike GITHUB_TOKEN)
@@ -105,11 +131,25 @@ jobs:
 
 
             - name: Install dependencies
+              if: inputs.workspace_repo == ''
               uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
                   package-manager: ${{ steps.pm.outputs.package-manager }}
+
+            # Umbrella workspace mode (opt-in): assemble the umbrella pnpm
+            # workspace around this checkout and install frozen from its lockfile.
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             # ── Autofix ──────────────────────────────────────────────────────────
             # Best-effort: never fail the job here. `eslint --fix` exits nonzero

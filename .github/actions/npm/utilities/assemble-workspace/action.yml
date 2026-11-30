@@ -1,0 +1,38 @@
+name: "📦 Assemble Umbrella Workspace"
+description: "Roll-our-own implementation: clone an umbrella pnpm workspace and its member repos, place this repo's checkout at its folder inside it (GITHUB_WORKSPACE becomes a symlink to that folder), and run a frozen pnpm install from the umbrella lockfile. The post step moves the checkout back. Linux/macOS runners only. Usually called through npm/steps/workspace-install, which mints the token. See docs/conventions/package-manager.md (Umbrella workspace installs)."
+
+inputs:
+  workspace-repo:
+    description: "Umbrella repo as owner/repo[@ref], e.g. CLDMV/electron. No ref = its default branch. Must have pnpm-workspace.yaml and pnpm-lock.yaml at its root."
+    required: true
+  workspace-path:
+    description: "Folder this repo occupies inside the umbrella, e.g. claude-launcher or stratax/stratax-ext-tasks. Empty = the repo name."
+    required: false
+    default: ""
+  workspace-members:
+    description: "Other repos to place in the umbrella, one per line: owner/repo[@ref] [path]. Ref defaults to dev, path to the repo name. Blank lines and # comments are ignored."
+    required: false
+    default: ""
+  token:
+    description: "Token that can read the umbrella and every member (contents: read). Not written to any .git/config."
+    required: false
+    default: ""
+  install-env:
+    description: "Extra environment for the pnpm install only, one KEY=VALUE per line (e.g. ELECTRON_SKIP_BINARY_DOWNLOAD=1)."
+    required: false
+    default: ""
+  install:
+    description: "Run the frozen pnpm install after assembling (default true)."
+    required: false
+    default: "true"
+
+outputs:
+  root:
+    description: "Absolute path of the assembled umbrella root"
+  member-dir:
+    description: "Absolute path of this repo's folder inside the umbrella (GITHUB_WORKSPACE links here)"
+
+runs:
+  using: node24
+  main: action.mjs
+  post: post.mjs
