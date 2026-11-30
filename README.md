@@ -4,19 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.48.0 (November 2026)
+### Latest: v4.49.0 (November 2026)
 
-- **A last `release: vX.Y.Z` commit sets the version** — push it as the newest commit on `next` and the release uses that version, even with breaking commits earlier in the range; a version not above `master` fails loudly.
-- **The CJS shim keeps `.default` and the ESM names** — when a package exports a single function or class, `require()` returns it with `.default` and every exported name set on it, the usual CommonJS shape.
-- **Stale PR titles are replaced** — a PR title whose summary no longer matches any of its commits (after a force-push folded the commit away) is rebuilt from the highest commit.
-- [View full v4.48.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.48.0.md)
+- **Umbrella workspace installs** — set `workspace_repo` (plus `workspace_path` and `workspace_members`) on the CI and bundle-size callers, and every install in the run assembles the umbrella pnpm workspace and runs a frozen `pnpm install` from its lockfile. Scripts then run from the member's own folder. Repos like the CLDMV/electron apps, which only install inside the umbrella, get working CI.
+- [View full v4.49.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.49.0.md)
 
 ### Recent Releases
 
+- **v4.48.0** (November 2026) — a last `release: vX.Y.Z` commit sets the version, the CJS shim keeps `.default` and the ESM names, and stale PR titles are replaced ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.48.0.md))
 - **v4.47.1** (November 2026) — `deps:` PRs are titled after their `deps:` commit instead of a smaller restamp or docs commit ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.1.md))
 - **v4.47.0** (November 2026) — the CLDMV dev tools move in one Dependabot PR, and the named groups no longer depend on group order ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.0.md))
 - **v4.46.0** (November 2026) — no more bundling, one generic `index.cjs`, CI cancels superseded runs on `next`/`hotfixes` and caps its Node matrix, and an optional `extra_build_os` build check ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.46.0.md))
-- **v4.45.6** (November 2026) — publish-time builds use the same build cache as CI ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.45.6.md))
 
 ## 📋 Quick Start
 
