@@ -65,6 +65,12 @@ jobs:
             # build_cache_key_files: |
             #     src/c/**
             #     scripts/build-wasm.mjs
+            # Umbrella workspace install (opt-in), same inputs as ci.yml; see
+            # docs/conventions/package-manager.md (Umbrella workspace installs).
+            # workspace_repo: "CLDMV/electron"
+            # workspace_path: "claude-launcher"
+            # workspace_members: |
+            #     CLDMV/rummage
             # node_project: false # config/infra repo with no Node project: skip the builds and the diff (default true)
             # warning_pct: 5
             # warning_bytes: 500

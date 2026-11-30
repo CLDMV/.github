@@ -9,7 +9,7 @@ The v4 pipeline resolves which package manager a repository uses and routes ever
 1. the **`packageManager`** field in `package.json` (the corepack standard, e.g. `"packageManager": "pnpm@9.0.0"`) — the primary signal, because workspace repos frequently commit no lockfile in-repo;
 2. lockfile / workspace signals — `pnpm-lock.yaml` or `pnpm-workspace.yaml` → **pnpm**; `yarn.lock` → **yarn**; `package-lock.json` or nothing → **npm**.
 
-A repo presenting no pnpm/yarn signal resolves to npm, so existing npm-only repos are unchanged by the `auto` default. Detection reads only the repository's own files — a repo whose pnpm setup lives in an outer/umbrella workspace must expose a local signal (a `packageManager` field is the simplest) for `auto` to pick pnpm.
+A repo presenting no pnpm/yarn signal resolves to npm, so existing npm-only repos are unchanged by the `auto` default. Detection reads only the repository's own files — a repo whose pnpm setup lives in an outer/umbrella workspace must expose a local signal (a `packageManager` field is the simplest) for `auto` to pick pnpm. A repo that can't install on its own at all, because its `workspace:*` dependencies only exist inside the umbrella, uses [umbrella workspace installs](#umbrella-workspace-installs) instead.
 
 The single source of truth is `.github/actions/npm/utilities/detect-package-manager` (`resolve.mjs` + a node action that outputs the resolved `package-manager` and a `cache` value for `actions/setup-node`).
 
@@ -44,6 +44,63 @@ CLDMV_SKIP_FROZEN_LOCKFILE = 1
 Set it to a truthy value (`1` / `true` / `yes`) to opt out; unset (the default) means frozen. It is read at every install site — including the release/publish path — via the `vars` context, so no consumer workflow files need editing to use it.
 
 This is a deliberate escape hatch for the rare repository that genuinely cannot commit a lockfile. It is **strongly discouraged**: a non-frozen install is not reproducible and undermines the point of a CI/release pipeline. Prefer committing a lockfile. Do not set this variable unless there is a specific, documented reason to.
+
+## Umbrella workspace installs
+
+Some repos can't be installed on their own. The CLDMV/electron apps (claude-launcher, jellytagger and the other members) have no lockfile of their own and depend on `workspace:*` packages (`@cldmv/rummage`, `@cldmv/rummage-ext-*`, their own `*-ext-*`) that only resolve inside the CLDMV/electron umbrella pnpm workspace. A frozen install of the repo alone can't work for them, and `CLDMV_SKIP_FROZEN_LOCKFILE` is not a fix: the install has to come from the umbrella's lockfile.
+
+Workspace mode does that. Set `workspace_repo` on the caller and every install in the run (the CI matrix, the extra-OS and browser jobs, type check, docs check, lint & format, both coverage jobs, and both bundle-size builds) switches from the normal install to this:
+
+1. A `contents: read` bot App token is minted (fine-grained, nothing else).
+2. The umbrella repo is fetched into `$RUNNER_TEMP/cldmv-workspace`, and each `workspace_members` repo into its folder inside it.
+3. This checkout (the commit under test, e.g. the PR head) is moved to `workspace_path` inside the umbrella, and `$GITHUB_WORKSPACE` becomes a symlink to that folder. Every later step still runs from `$GITHUB_WORKSPACE`, so build, test, coverage and lint run from the member's own folder, and repo-relative paths (`coverage/coverage-summary.json`, the badge, `dist/`) resolve as before.
+4. `pnpm install --frozen-lockfile` runs at the umbrella root, against the umbrella's `pnpm-lock.yaml`. pnpm comes from corepack and the umbrella's `packageManager` field.
+
+A post step moves the checkout back to `$GITHUB_WORKSPACE` and removes the umbrella at the end of the job.
+
+| Input                   | What it does                                                                                                                                                                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace_repo`        | The umbrella, `owner/repo[@ref]` (e.g. `CLDMV/electron`). No ref = its default branch. It must have `pnpm-workspace.yaml` and `pnpm-lock.yaml` at its root. Empty (the default) = the normal install.                                                             |
+| `workspace_path`        | The folder this repo occupies inside the umbrella, e.g. `claude-launcher` or `stratax/stratax-ext-tasks`. Empty = the repo name.                                                                                                                                  |
+| `workspace_members`     | The other repos this one needs, one per line: `owner/repo[@ref] [path]`. The ref defaults to `dev` (the members' dev trunk, the same branch jellytagger's `web-boot.yml` builds against) and the path to the repo name. Blank lines and `#` comments are ignored. |
+| `workspace_install_env` | Extra environment for the pnpm install only, one `KEY=VALUE` per line, e.g. `ELECTRON_SKIP_BINARY_DOWNLOAD=1` when no step needs the Electron binary.                                                                                                             |
+
+`workflow-ci.yml` and `reusable-bundle-size.yml` take these inputs; `workflow-ci.yml` passes them on to the reusables it calls.
+
+Example for claude-launcher's `ci.yml` (it needs `@cldmv/rummage` and the `rummage-ext-*` packages, which all live in CLDMV/rummage; its own `packages/*` come with its checkout):
+
+```yaml
+jobs:
+  ci:
+    uses: CLDMV/.github/.github/workflows/workflow-ci.yml@v4
+    with:
+      package_name: "@cldmv/claude-launcher"
+      build_command: "npm run build:web"
+      coverage_build_command: "npm run build:web"
+      workspace_repo: "CLDMV/electron"
+      workspace_path: "claude-launcher"
+      workspace_members: |
+        CLDMV/rummage
+      workspace_install_env: |
+        ELECTRON_SKIP_BINARY_DOWNLOAD=1
+    secrets:
+      BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
+      BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
+      # …the rest of the template's secrets
+```
+
+Rules and limits:
+
+- **The install is always frozen.** There is no fallback to a mutating install, and `CLDMV_SKIP_FROZEN_LOCKFILE` is not read on this path. A missing umbrella lockfile fails the step before anything moves; an out-of-date one fails the install with pnpm's `ERR_PNPM_OUTDATED_LOCKFILE`. A change to a member's dependencies therefore needs the umbrella's `pnpm-lock.yaml` updated (on its default branch, or on a branch named with `workspace_repo: CLDMV/electron@<branch>`) before the member's CI goes green.
+- **Only the listed repos are checked out.** pnpm installs the workspace packages that are present and skips the rest of the lockfile's importers, so list every repo whose packages this one imports (directly or through another member). A missing one shows up as an unresolved `workspace:*` package in the install.
+- **Same owner, private repos via the bot App.** The umbrella and every member must be in the calling repo's owner, because the App token is minted for that owner. The caller must pass `BOT_APP_CLIENT_ID` / `BOT_APP_PRIVATE_KEY` (the standard template already does). Fork PRs get no secrets, so their runs can't fetch private members and fail at the install.
+- **Linux and macOS runners only.** The checkout is relinked with a symlink, which Windows runners don't support.
+- **The bundle-size base build** treats a failed umbrella install as "no baseline" (the umbrella lockfile follows the current members, not the PR base), the same as a failed base build.
+
+Not covered:
+
+- **Publish.** The npm / GitHub Packages publish isn't wired for workspace mode, on purpose. A package packed from inside the umbrella has its `workspace:*` dependencies rewritten to versions of packages that aren't published (`@cldmv/rummage`), so the tarball can't be installed by anyone. An umbrella member that only needs the tag and GitHub Release should call `workflow-publish.yml` with `node_project: false`, `publish_to_npm: false`, `publish_to_github_packages: false` and `release_source_only: true`, which installs nothing.
+- **Release-PR opening/updating** (`next-release.yml` / `hotfixes-release.yml`) still installs the repo on its own; workspace mode doesn't reach those actions yet.
 
 ## Publishing from the build artifact
 

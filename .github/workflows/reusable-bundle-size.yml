@@ -69,6 +69,32 @@ on:
                 required: false
                 type: string
                 default: "update"
+            # ── Umbrella workspace install (opt-in) ──────────────────────────
+            # For repos whose `workspace:*` deps resolve only inside another
+            # repo's pnpm workspace (the CLDMV/electron apps). Empty
+            # `workspace_repo` (the default) = the normal install of this repo
+            # alone. See docs/conventions/package-manager.md (Umbrella
+            # workspace installs).
+            workspace_repo:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: the umbrella repo as owner/repo[@ref] (e.g. CLDMV/electron; no ref = its default branch). When set, every install in this run checks out the umbrella and `workspace_members`, places this checkout at `workspace_path` inside it, runs `pnpm install --frozen-lockfile` against the umbrella's pnpm-lock.yaml (CLDMV_SKIP_FROZEN_LOCKFILE is not read), and runs this repo's scripts from its own folder. Needs the bot App secrets. Empty (default) = normal install."
+            workspace_path:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: the folder this repo occupies inside the umbrella (e.g. claude-launcher, stratax/stratax-ext-tasks). Empty = the repo name."
+            workspace_members:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: the other repos this one needs from the umbrella, one per line as `owner/repo[@ref] [path]`. Ref defaults to dev (the dev trunk), path to the repo name. Blank lines and # comments are ignored."
+            workspace_install_env:
+                required: false
+                type: string
+                default: ""
+                description: "Umbrella workspace mode: extra environment for the pnpm install only, one KEY=VALUE per line (e.g. ELECTRON_SKIP_BINARY_DOWNLOAD=1)."
         secrets:
             # Optional. When provided, the PR size-diff comment is posted by
             # the consumer's bot App instead of github-actions[bot]. Falls back
@@ -115,11 +141,25 @@ jobs:
               with:
                   node-version: ${{ inputs.node_version }}
             - name: Install
+              if: inputs.workspace_repo == ''
               uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
                   package-manager: ${{ steps.pm.outputs.package-manager }}
+
+            # Umbrella workspace mode (opt-in): assemble the umbrella pnpm
+            # workspace around this checkout and install frozen from its lockfile.
+            - name: Install (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             # Opt-in build cache (docs/conventions/build-cache.md): restore before the build, save right after it.
             # Skipped when build_cache_paths is empty.
@@ -188,11 +228,31 @@ jobs:
               with:
                   node-version: ${{ inputs.node_version }}
             - name: Install
+              if: inputs.workspace_repo == ''
               uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
                   package-manager: ${{ steps.pm.outputs.package-manager }}
+
+            # Umbrella workspace mode (opt-in): assemble the umbrella pnpm
+            # workspace around this checkout and install frozen from its lockfile.
+            # The umbrella lockfile tracks the members' current package.json, so
+            # it can be out of date for the PR base (the PR changed deps). That
+            # leaves no baseline rather than failing the job, like a failed base
+            # build below.
+            - name: Install (umbrella workspace)
+              id: install-ws
+              if: inputs.workspace_repo != ''
+              continue-on-error: true
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             # Opt-in build cache (docs/conventions/build-cache.md): restore before the build, save right after it.
             # Skipped when build_cache_paths is empty.
@@ -212,7 +272,15 @@ jobs:
               env:
                   PM: ${{ steps.pm.outputs.package-manager }}
                   CMD: ${{ inputs.build_command }}
+                  WORKSPACE_INSTALL: ${{ steps.install-ws.outcome }}
               run: |
+                  if [ "$WORKSPACE_INSTALL" = "failure" ]; then
+                    message="The umbrella workspace install failed for the base (its lockfile may not match the base's package.json), so there is no baseline to measure; every file counts as new."
+                    echo "::warning title=Bundle size - no baseline::$message"
+                    echo "⚠️ $message" >> "$GITHUB_STEP_SUMMARY"
+                    echo "skip=true" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
                   cmd="$CMD"
                   if [ "$PM" != "npm" ]; then
                     case "$cmd" in

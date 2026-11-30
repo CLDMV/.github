@@ -48,6 +48,30 @@ inputs:
     description: "Value of the CLDMV_SKIP_FROZEN_LOCKFILE repo/org variable, passed from the calling workflow (which has the vars context — composite actions do not). Empty = frozen install."
     required: false
     default: ""
+  workspace-repo:
+    description: "Umbrella workspace mode (opt-in): the umbrella repo as owner/repo[@ref]. When set, the install assembles that pnpm workspace around this checkout and installs frozen from its lockfile instead of installing this repo alone. Empty (default) = normal install. See docs/conventions/package-manager.md (Umbrella workspace installs)."
+    required: false
+    default: ""
+  workspace-path:
+    description: "Umbrella workspace mode: this repo's folder inside the umbrella. Empty = the repo name."
+    required: false
+    default: ""
+  workspace-members:
+    description: "Umbrella workspace mode: other repos to check out into the umbrella, one per line: owner/repo[@ref] [path] (ref default dev)."
+    required: false
+    default: ""
+  workspace-install-env:
+    description: "Umbrella workspace mode: extra environment for the pnpm install, one KEY=VALUE per line."
+    required: false
+    default: ""
+  workspace-app-client-id:
+    description: "Umbrella workspace mode: bot App client ID for the extra checkouts. Empty = env.BOT_APP_CLIENT_ID."
+    required: false
+    default: ""
+  workspace-app-private-key:
+    description: "Umbrella workspace mode: bot App private key for the extra checkouts. Empty = env.BOT_APP_PRIVATE_KEY."
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -77,11 +101,27 @@ runs:
         node-version: ${{ inputs.node-version }}
 
     - name: Install dependencies
+      if: inputs.workspace-repo == ''
       uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
       env:
         CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
       with:
         package-manager: ${{ inputs.package-manager }}
+
+    # Umbrella workspace mode (opt-in): assemble the umbrella pnpm workspace
+    # around this checkout and install frozen from its lockfile. The App
+    # credentials come from the inputs, else the job env (BOT_APP_CLIENT_ID /
+    # BOT_APP_PRIVATE_KEY, which reusable-build-and-test sets).
+    - name: Install dependencies (umbrella workspace)
+      if: inputs.workspace-repo != ''
+      uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+      with:
+        workspace-repo: ${{ inputs.workspace-repo }}
+        workspace-path: ${{ inputs.workspace-path }}
+        workspace-members: ${{ inputs.workspace-members }}
+        install-env: ${{ inputs.workspace-install-env }}
+        app-client-id: ${{ inputs.workspace-app-client-id || env.BOT_APP_CLIENT_ID }}
+        app-private-key: ${{ inputs.workspace-app-private-key || env.BOT_APP_PRIVATE_KEY }}
 
     - name: Get Node.js Version
       id: get_node_version

@@ -16,6 +16,10 @@ inputs:
     description: "Request contents write permission"
     required: false
     default: "false"
+  permission_contents_read:
+    description: "Request contents READ permission (e.g. cloning other private repos in the owner, without the write scope). Ignored when permission_contents (write) is also set."
+    required: false
+    default: "false"
   permission_workflows:
     description: "Request workflows write permission (needed when pushing tags that touch .github/workflows/)"
     required: false
@@ -72,6 +76,7 @@ runs:
         # When ANY permission flag is set to "true", enter fine-grained mode.
         # Otherwise the token inherits ALL permissions the App has.
         if [[ "${{ inputs.permission_contents }}" == "true" ]] || \
+           [[ "${{ inputs.permission_contents_read }}" == "true" ]] || \
            [[ "${{ inputs.permission_workflows }}" == "true" ]] || \
            [[ "${{ inputs.permission_issues }}" == "true" ]] || \
            [[ "${{ inputs.permission_pull_requests }}" == "true" ]] || \
@@ -102,7 +107,7 @@ runs:
         private-key: ${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}
         owner: ${{ inputs.owner }}
         skip-token-revoke: true
-        permission-contents: ${{ inputs.permission_contents == 'true' && 'write' || '' }}
+        permission-contents: ${{ inputs.permission_contents == 'true' && 'write' || (inputs.permission_contents_read == 'true' && 'read' || '') }}
         permission-workflows: ${{ inputs.permission_workflows == 'true' && 'write' || '' }}
         permission-issues: ${{ inputs.permission_issues == 'true' && 'write' || '' }}
         permission-pull-requests: ${{ inputs.permission_pull_requests == 'true' && 'write' || (inputs.permission_pull_requests_read == 'true' && 'read' || '') }}

@@ -1,0 +1,60 @@
+name: "📦 Install Dependencies (Umbrella Workspace)"
+description: "Composite: mint a contents:read bot App token, then assemble the umbrella pnpm workspace around this checkout and run a frozen install from the umbrella lockfile (npm/utilities/assemble-workspace). The opt-in workspace mode of the CI, coverage, lint and bundle-size legs. See docs/conventions/package-manager.md (Umbrella workspace installs)."
+
+inputs:
+  workspace-repo:
+    description: "Umbrella repo as owner/repo[@ref], e.g. CLDMV/electron. No ref = its default branch."
+    required: true
+  workspace-path:
+    description: "Folder this repo occupies inside the umbrella. Empty = the repo name."
+    required: false
+    default: ""
+  workspace-members:
+    description: "Other repos to place in the umbrella, one per line: owner/repo[@ref] [path] (ref default dev, path default the repo name)."
+    required: false
+    default: ""
+  install-env:
+    description: "Extra environment for the pnpm install only, one KEY=VALUE per line."
+    required: false
+    default: ""
+  app-client-id:
+    description: "Bot App client ID (secrets.BOT_APP_CLIENT_ID). Empty = env.BOT_APP_CLIENT_ID, then GITHUB_TOKEN (which can't read other private repos)."
+    required: false
+    default: ""
+  app-private-key:
+    description: "Bot App private key (secrets.BOT_APP_PRIVATE_KEY). Empty = env.BOT_APP_PRIVATE_KEY."
+    required: false
+    default: ""
+
+outputs:
+  root:
+    description: "Absolute path of the assembled umbrella root"
+    value: ${{ steps.assemble.outputs.root }}
+  member-dir:
+    description: "Absolute path of this repo's folder inside the umbrella"
+    value: ${{ steps.assemble.outputs.member-dir }}
+
+runs:
+  using: composite
+  steps:
+    # Read-only token for the extra checkouts. Passing a permission_* flag puts
+    # create-app-token in fine-grained mode, so this token carries contents:read
+    # (plus the implicit metadata:read) and nothing else; nothing later in this
+    # action needs more.
+    - name: Create App token (umbrella + member checkouts)
+      id: token
+      uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+      with:
+        client_id: ${{ inputs.app-client-id || env.BOT_APP_CLIENT_ID }}
+        private_key: ${{ inputs.app-private-key || env.BOT_APP_PRIVATE_KEY }}
+        permission_contents_read: "true"
+
+    - name: Assemble the umbrella workspace and install (frozen)
+      id: assemble
+      uses: CLDMV/.github/.github/actions/npm/utilities/assemble-workspace@v4
+      with:
+        workspace-repo: ${{ inputs.workspace-repo }}
+        workspace-path: ${{ inputs.workspace-path }}
+        workspace-members: ${{ inputs.workspace-members }}
+        install-env: ${{ inputs.install-env }}
+        token: ${{ steps.token.outputs.token }}
