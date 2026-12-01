@@ -12,9 +12,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+	APPROVER_NOT_CONFIGURED,
+	approvalToRestore,
+	buildApprovalBody,
 	buildComment,
 	buildCommitMessage,
 	commentMarker,
+	hasMarkerForBase,
 	parseStampLine,
 	parseStampTime,
 	planHeaderMerge,
@@ -305,6 +309,92 @@ console.log("predatesLastRelease (real repos):");
 		false,
 		"branch cut while next was idle is not stale"
 	);
+}
+
+console.log("approvalToRestore:");
+{
+	const H = "a".repeat(40);
+	const OLD = "b".repeat(40);
+	const human = (login) => ({ login, type: "User" });
+	const rev = (id, login, state, commit_id = H, user = human(login)) => ({
+		id,
+		user,
+		state,
+		commit_id,
+		submitted_at: `2026-12-01T00:00:${String(id).padStart(2, "0")}Z`
+	});
+	eq(approvalToRestore([rev(1, "alice", "APPROVED")], H), { restore: true, approvers: ["alice"] }, "human approval on the pre-merge head");
+	eq(
+		approvalToRestore([rev(1, "alice", "APPROVED", OLD)], H),
+		{ restore: false, reason: "no human approval on the pre-merge head" },
+		"approval on an older head"
+	);
+	eq(approvalToRestore([], H).restore, false, "no reviews");
+	eq(
+		approvalToRestore([rev(1, "cldmv-approver[bot]", "APPROVED", H, { login: "cldmv-approver[bot]", type: "Bot" })], H).restore,
+		false,
+		"a bot approval never counts"
+	);
+	eq(
+		approvalToRestore([rev(1, "renamed", "APPROVED", H, { login: "renamed", type: "Bot" })], H).restore,
+		false,
+		"Bot type without [bot] suffix"
+	);
+	eq(approvalToRestore([rev(1, "x[bot]", "APPROVED", H, { login: "x[bot]", type: "User" })], H).restore, false, "[bot] login");
+	eq(approvalToRestore([rev(1, "ghost", "APPROVED", H, null)], H).restore, false, "deleted user");
+	eq(
+		approvalToRestore([rev(1, "alice", "APPROVED"), rev(2, "bob", "CHANGES_REQUESTED", OLD)], H),
+		{ restore: false, reason: "changes requested by bob" },
+		"any outstanding change request blocks, even on an older head"
+	);
+	eq(
+		approvalToRestore([rev(1, "alice", "CHANGES_REQUESTED", OLD), rev(2, "alice", "APPROVED")], H),
+		{ restore: true, approvers: ["alice"] },
+		"a later approval supersedes the reviewer's change request"
+	);
+	eq(
+		approvalToRestore([rev(1, "alice", "APPROVED"), rev(2, "alice", "COMMENTED")], H).restore,
+		true,
+		"a later comment doesn't change the state"
+	);
+	eq(approvalToRestore([rev(1, "alice", "APPROVED"), rev(2, "alice", "DISMISSED")], H).restore, false, "a later dismissal clears it");
+	eq(
+		approvalToRestore([rev(2, "alice", "APPROVED"), rev(1, "alice", "CHANGES_REQUESTED", OLD)], H).restore,
+		true,
+		"order comes from submitted_at, not list order"
+	);
+	eq(
+		approvalToRestore([rev(1, "alice", "APPROVED"), rev(2, "carol", "APPROVED", OLD), rev(3, "bob", "APPROVED")], H),
+		{ restore: true, approvers: ["alice", "bob"] },
+		"only approvals on the pre-merge head are named"
+	);
+	eq(
+		approvalToRestore(
+			[rev(1, "cldmv-bot[bot]", "CHANGES_REQUESTED", H, { login: "cldmv-bot[bot]", type: "Bot" }), rev(2, "alice", "APPROVED")],
+			H
+		).restore,
+		true,
+		"a bot change request doesn't block"
+	);
+}
+
+console.log("buildApprovalBody:");
+{
+	const body = buildApprovalBody({ approvers: ["alice", "bob"], headSha: "0123456789abcdef", baseBranch: "next" });
+	eq(body.includes("`alice`, `bob`"), true, "logins in code spans");
+	eq(/(^|[^`\w])@\w/.test(body), false, "no bare mention");
+	eq(body.includes("0123456"), true, "short pre-merge head");
+	eq(body.includes("`next`"), true, "names the base");
+}
+
+console.log("hasMarkerForBase:");
+{
+	const base = "c".repeat(40);
+	eq(hasMarkerForBase(`hi\n${commentMarker("d".repeat(40), base)}`, base), true, "same base, any head");
+	eq(hasMarkerForBase(commentMarker("d".repeat(40), "e".repeat(40)), base), false, "other base");
+	eq(hasMarkerForBase("no marker", base), false, "no marker");
+	eq(hasMarkerForBase(null, base), false, "empty body");
+	eq(APPROVER_NOT_CONFIGURED, "approver not configured; approval not restored", "log line wording");
 }
 
 if (failures > 0) {

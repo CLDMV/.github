@@ -13,7 +13,13 @@
 # conflict on their fix-headers `@Last modified` lines. This merges the base into
 # each such PR's branch and keeps the newer stamp, when those lines are the ONLY
 # conflict. Any other conflict gets one comment. The bot's merge commit is signed
-# by GitHub and never force-pushed; it dismisses existing approvals.
+# by GitHub and never force-pushed; it dismisses existing approvals. With the
+# approver App secrets set, a human approval on exactly the pre-merge head (no
+# outstanding change request) is restored on the merge commit; without them
+# only that step is skipped.
+#
+# A push to a PR into next / hotfixes checks just that PR. Fork, draft,
+# dependabot/* and copilot/* PRs are skipped before any secret is read.
 #
 # Thin caller: all logic lives in workflow-header-conflicts.yml@v4. Keep the
 # triggers and the concurrency group here. Do NOT add `paths:` filters.
@@ -22,10 +28,9 @@ name: 🧷 Header Conflicts
 on:
     push:
         branches: [next, hotfixes]
-    # Optional: also run hourly, to catch a PR that moved while a push-run was
-    # checking it (it is otherwise retried on the next merge into the base).
-    # schedule:
-    #     - cron: "17 * * * *"
+    pull_request:
+        types: [synchronize]
+        branches: [next, hotfixes]
     workflow_dispatch:
         inputs:
             pr:
@@ -37,9 +42,12 @@ on:
                 type: boolean
                 default: false
 
-# Runs queue per base branch; a run never cancels another mid-update.
+# Push runs queue per base branch and PR-push runs per PR, so a PR-push run
+# never replaces a queued run for the whole branch. A run never cancels another
+# mid-update; two runs racing on one PR are safe (the branch update is
+# fast-forward only, and the loser retries later).
 concurrency:
-    group: header-conflicts-${{ github.event_name == 'push' && github.ref_name || 'all' }}
+    group: header-conflicts-${{ github.event_name == 'push' && github.ref_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'all') }}
     cancel-in-progress: false
 
 permissions:
@@ -56,3 +64,7 @@ jobs:
         secrets:
             BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
+            # Optional: the cldmv-approver App. Leave these in; empty secrets
+            # just skip the approval step.
+            APPROVER_APP_CLIENT_ID: ${{ secrets.CLDMV_APPROVER_CLIENT_ID }}
+            APPROVER_APP_PRIVATE_KEY: ${{ secrets.CLDMV_APPROVER_PRIVATE_KEY }}
