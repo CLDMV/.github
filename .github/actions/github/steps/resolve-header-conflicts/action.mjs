@@ -289,6 +289,21 @@ export function buildCommitMessage(baseBranch, headBranch, resolutions) {
 	].join("\n");
 }
 
+/**
+ * Escape text for one markdown table cell: backslashes first, then pipes, and
+ * newlines as spaces.
+ *
+ * @public
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function tableCell(text) {
+	return String(text ?? "")
+		.replace(/\\/g, "\\\\")
+		.replace(/\|/g, "\\|")
+		.replace(/\r?\n/g, " ");
+}
+
 function git(cwd, args, { input, env } = {}) {
 	const r = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1024 * 1024 * 256, env: { ...process.env, ...env } });
 	return { status: r.status, stdout: r.stdout || "", stderr: r.stderr || r.error?.message || "" };
@@ -476,7 +491,7 @@ async function main() {
 			"",
 			"| PR | Outcome | Detail |",
 			"| --- | --- | --- |",
-			...results.map((r) => `| #${r.number} | ${r.outcome} | ${String(r.detail || "").replace(/\|/g, "\\|")} |`),
+			...results.map((r) => `| #${r.number} | ${r.outcome} | ${tableCell(r.detail)} |`),
 			""
 		].join("\n")
 	);

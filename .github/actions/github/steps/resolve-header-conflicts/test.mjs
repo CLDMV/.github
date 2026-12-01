@@ -22,7 +22,8 @@ import {
 	resolveStampFile,
 	resolveStampHunk,
 	skipReason,
-	splitConflicts
+	splitConflicts,
+	tableCell
 } from "./action.mjs";
 
 let failures = 0;
@@ -74,7 +75,7 @@ eq(
 	"base newer → base's time and by"
 );
 eq(resolveStampHunk({ ours: [T2, B2], theirs: [T1, B1] }), { ok: true, lines: [T2, B2], side: "ours" }, "PR newer → PR's lines");
-eq(resolveStampHunk({ ours: [T1], theirs: [T1.replace("1795869036", "1795869036")] }).side, "ours", "tie keeps the PR side");
+eq(resolveStampHunk({ ours: [T1, B1], theirs: [T1, B2] }), { ok: true, lines: [T1, B1], side: "ours" }, "tie keeps the PR side");
 eq(resolveStampHunk({ ours: [B1], theirs: [B2] }), { ok: true, lines: [B1], side: "ours" }, "by-only hunk keeps the PR side");
 eq(resolveStampHunk({ ours: [T1], theirs: [B2] }).ok, false, "time on one side only refused");
 eq(resolveStampHunk({ ours: [T1, "const a = 1;"], theirs: [T2] }).ok, false, "code in the hunk refused");
@@ -106,6 +107,12 @@ eq(
 );
 eq(skipReason({ head: { ref: "copilot/fix", repo: { full_name: "CLDMV/r" } } }, "CLDMV/r")?.startsWith("copilot/"), true, "copilot");
 eq(skipReason({ head: { ref: "feat/x", repo: null } }, "CLDMV/r"), "head is in a fork", "deleted fork repo");
+
+console.log("tableCell:");
+eq(tableCell("a|b"), "a\\|b", "pipe escaped");
+eq(tableCell("a\\|b"), "a\\\\\\|b", "backslash escaped before the pipe");
+eq(tableCell("a\nb"), "a b", "newline flattened");
+eq(tableCell(undefined), "", "empty");
 
 console.log("comments and messages:");
 eq(commentMarker("aaa", "bbb"), "<!-- cldmv:header-conflicts head=aaa base=bbb -->", "marker");
