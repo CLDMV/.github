@@ -15,8 +15,13 @@
  * App. The ref update is a fast-forward (`force: false`): if the branch moved
  * meanwhile, the update is refused and the next run tries again.
  *
- * Any other conflict gets one comment per (head, base) pair, deduplicated by a
- * hidden marker, and nothing else.
+ * Any other conflict gets one comment per PR and base commit, deduplicated by
+ * a hidden marker, and nothing else.
+ *
+ * The bot's merge dismisses existing approvals (dismiss_stale_reviews_on_push).
+ * When an approver App token is given, a human approval on exactly the
+ * pre-merge head, with no outstanding change request, is restored on the merge
+ * commit. Without that token the approval step alone is skipped.
  *
  * Merging the base into the branch (rather than rebasing) keeps the
  * contributor's own signed commits untouched and needs no force-push. The
@@ -229,7 +234,8 @@ export function skipReason(pr, fullName) {
 }
 
 /**
- * Build the hidden marker that keeps the comment to one per (head, base) pair.
+ * Build the hidden marker that keeps the comment to one per PR and base commit
+ * (see hasMarkerForBase).
  *
  * @public
  * @param {string} headSha
@@ -238,6 +244,64 @@ export function skipReason(pr, fullName) {
  */
 export function commentMarker(headSha, baseSha) {
 	return `<!-- ${COMMENT_MARKER} head=${headSha} base=${baseSha} -->`;
+}
+
+/** Log line when no approver App token is configured. */
+export const APPROVER_NOT_CONFIGURED = "approver not configured; approval not restored";
+
+/**
+ * Whether a review comes from a bot account (an App or a `[bot]` login).
+ *
+ * @param {{ user?: { login?: string, type?: string } | null }} review
+ * @returns {boolean}
+ */
+function isBotReview(review) {
+	const user = review.user;
+	if (!user) return true;
+	return user.type === "Bot" || /\[bot\]$/.test(user.login || "");
+}
+
+/**
+ * Decide whether to restore an approval after the bot's merge into the PR.
+ *
+ * Each human reviewer's latest APPROVED / CHANGES_REQUESTED / DISMISSED review
+ * is their current state (comments don't change it). The approval is restored
+ * only when at least one human's current state is APPROVED on exactly
+ * `headSha` (the head right before the merge) and no human's current state is
+ * CHANGES_REQUESTED. Bot reviews, including an earlier restored approval, never
+ * count.
+ *
+ * @public
+ * @param {Array<{ id?: number, state: string, commit_id?: string, submitted_at?: string, user?: { login?: string, type?: string } | null }>} reviews
+ * @param {string} headSha
+ * @returns {{ restore: true, approvers: string[] } | { restore: false, reason: string }}
+ */
+export function approvalToRestore(reviews, headSha) {
+	const states = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+	const ordered = [...(reviews || [])]
+		.filter((r) => states.has(r.state) && !isBotReview(r))
+		.sort((a, b) => String(a.submitted_at || "").localeCompare(String(b.submitted_at || "")) || (a.id || 0) - (b.id || 0));
+	const latest = new Map();
+	for (const r of ordered) latest.set(r.user.login, r);
+	const current = [...latest.values()];
+	const blocking = current.filter((r) => r.state === "CHANGES_REQUESTED").map((r) => r.user.login);
+	if (blocking.length) return { restore: false, reason: `changes requested by ${blocking.join(", ")}` };
+	const approvers = current.filter((r) => r.state === "APPROVED" && r.commit_id === headSha).map((r) => r.user.login);
+	if (!approvers.length) return { restore: false, reason: "no human approval on the pre-merge head" };
+	return { restore: true, approvers };
+}
+
+/**
+ * The body of the restored approval. Logins go in code spans so nobody is
+ * mentioned.
+ *
+ * @public
+ * @param {{ approvers: string[], headSha: string, baseBranch: string }} args
+ * @returns {string}
+ */
+export function buildApprovalBody({ approvers, headSha, baseBranch }) {
+	const who = approvers.map((a) => `\`${a}\``).join(", ");
+	return `Restoring the approval from ${who} on ${headSha.slice(0, 7)}. The only change since is a merge of \`${baseBranch}\` whose conflicts were \`@Last modified\` header lines.`;
 }
 
 /**
@@ -393,9 +457,23 @@ export function planHeaderMerge({ cwd, headSha, baseSha }) {
 	}
 }
 
-async function commentOnce({ pr, body, marker, ctx, dryRun }) {
+/**
+ * Whether a comment body already carries this action's marker for `baseSha`.
+ * Any head counts, so pushes to a PR that still conflicts with the same base
+ * commit don't add a comment each time.
+ *
+ * @public
+ * @param {string} body
+ * @param {string} baseSha
+ * @returns {boolean}
+ */
+export function hasMarkerForBase(body, baseSha) {
+	return new RegExp(`<!-- ${COMMENT_MARKER} head=[0-9a-f]+ base=${baseSha} -->`).test(String(body || ""));
+}
+
+async function commentOnce({ pr, body, baseSha, ctx, dryRun }) {
 	const { items: comments } = await paginate(`/issues/${pr.number}/comments`, ctx);
-	if (comments.some((c) => String(c.body || "").includes(marker))) return "already commented";
+	if (comments.some((c) => hasMarkerForBase(c.body, baseSha))) return "already commented";
 	if (dryRun) return "would comment";
 	await api("POST", `/issues/${pr.number}/comments`, { body }, ctx);
 	return "commented";
@@ -407,7 +485,7 @@ async function commentOnce({ pr, body, marker, ctx, dryRun }) {
  * @param {object} args
  * @returns {Promise<{ number: number, outcome: string, detail?: string }>}
  */
-async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, dryRun }) {
+async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approverCtx, dryRun }) {
 	const skip = skipReason(pr, fullName);
 	if (skip) return { number: pr.number, outcome: "skipped", detail: skip };
 
@@ -421,21 +499,31 @@ async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, dryRun
 	const plan = planHeaderMerge({ cwd, headSha, baseSha });
 	if (plan.status === "clean") return { number: pr.number, outcome: "clean" };
 
-	const marker = commentMarker(headSha, baseSha);
 	const pullsForCommit = async (sha) => (await api("GET", `/commits/${sha}/pulls`, null, ctx)) || [];
 	if (await predatesLastRelease({ cwd, prNumber: pr.number, headSha, baseSha, pullsForCommit })) {
 		const body = buildComment({ baseBranch, headSha, baseSha, reasons: [], kind: "stale" });
-		return { number: pr.number, outcome: "stale", detail: await commentOnce({ pr, body, marker, ctx, dryRun }) };
+		return { number: pr.number, outcome: "stale", detail: await commentOnce({ pr, body, baseSha, ctx, dryRun }) };
 	}
 	if (plan.status === "conflict") {
 		const body = buildComment({ baseBranch, headSha, baseSha, reasons: plan.reasons });
-		return { number: pr.number, outcome: "conflict", detail: await commentOnce({ pr, body, marker, ctx, dryRun }) };
+		return { number: pr.number, outcome: "conflict", detail: await commentOnce({ pr, body, baseSha, ctx, dryRun }) };
 	}
 
 	const files = plan.resolutions.map((r) => r.path).join(", ");
-	if (dryRun) return { number: pr.number, outcome: "would resolve", detail: files };
+	// Read the reviews before the merge: the push dismisses the approvals.
+	const { items: reviews } = await paginate(`/pulls/${pr.number}/reviews`, ctx);
+	const decision = approvalToRestore(reviews, headSha);
+	if (dryRun) {
+		const approval = !decision.restore
+			? `not restored: ${decision.reason}`
+			: approverCtx
+				? `would restore (${decision.approvers.join(", ")})`
+				: APPROVER_NOT_CONFIGURED;
+		return { number: pr.number, outcome: "would resolve", detail: files, approval };
+	}
+	let sha;
 	try {
-		const sha = await publishMergeCommit({
+		sha = await publishMergeCommit({
 			cwd,
 			targetBranch: pr.head.ref,
 			targetSha: headSha,
@@ -444,11 +532,50 @@ async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, dryRun
 			message: buildCommitMessage(baseBranch, pr.head.ref, plan.resolutions),
 			ctx
 		});
-		return { number: pr.number, outcome: "resolved", detail: `${sha} (${files})` };
 	} catch (error) {
 		if (/-> 422/.test(error.message))
 			return { number: pr.number, outcome: "skipped", detail: "branch moved before the update; next run retries" };
 		throw error;
+	}
+	const approval = await restoreApproval({ pr, newSha: sha, headSha, baseBranch, decision, ctx, approverCtx });
+	return { number: pr.number, outcome: "resolved", detail: `${sha} (${files})`, approval };
+}
+
+/**
+ * After the merge commit is published, restore the approval it dismissed when
+ * `decision` allows it. Re-checks the PR first: the head must still be the
+ * merge commit, and no change request may have arrived meanwhile.
+ *
+ * @returns {Promise<string>} what happened, for the log and summary; a
+ *   string starting with "failed" fails the run.
+ */
+async function restoreApproval({ pr, newSha, headSha, baseBranch, decision, ctx, approverCtx }) {
+	if (!decision.restore) return `not restored: ${decision.reason}`;
+	if (!approverCtx) {
+		console.log(`#${pr.number}: ${APPROVER_NOT_CONFIGURED}`);
+		return APPROVER_NOT_CONFIGURED;
+	}
+	if (approverCtx.missing) return "failed: the approver App token couldn't be created";
+	try {
+		// The PR can report the old head for a moment after the ref update.
+		let current = await api("GET", `/pulls/${pr.number}`, null, ctx);
+		for (let i = 0; i < 5 && current?.head?.sha === headSha; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 2000));
+			current = await api("GET", `/pulls/${pr.number}`, null, ctx);
+		}
+		if (current?.head?.sha !== newSha) return "not restored: the head moved after the merge";
+		const { items: reviews } = await paginate(`/pulls/${pr.number}/reviews`, ctx);
+		const recheck = approvalToRestore(reviews, headSha);
+		if (!recheck.restore && recheck.reason.startsWith("changes requested")) return `not restored: ${recheck.reason}`;
+		await api(
+			"POST",
+			`/pulls/${pr.number}/reviews`,
+			{ commit_id: newSha, event: "APPROVE", body: buildApprovalBody({ approvers: decision.approvers, headSha, baseBranch }) },
+			approverCtx
+		);
+		return `restored (${decision.approvers.join(", ")})`;
+	} catch (error) {
+		return `failed: ${error.message}`;
 	}
 }
 
@@ -461,6 +588,15 @@ async function main() {
 	const fullName = process.env.GITHUB_REPOSITORY;
 	const { owner, repo } = parseRepo(fullName);
 	const ctx = { token, owner, repo };
+	const approverToken = getInput("approver-token");
+	// A dry run creates no approver token; a configured approver still counts.
+	const approverCtx = approverToken
+		? { token: approverToken, owner, repo }
+		: getBooleanInput("approver-configured", false)
+			? { missing: !dryRun }
+			: null;
+	if (!approverCtx) console.log(`ℹ️  ${APPROVER_NOT_CONFIGURED} on any PR this run updates`);
+	else if (approverCtx.missing) console.error("::error::approver App secrets are set but its token couldn't be created");
 
 	gitOk(cwd, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
 	const baseSha = gitOk(cwd, ["rev-parse", `refs/remotes/origin/${baseBranch}`]);
@@ -473,9 +609,13 @@ async function main() {
 	let failed = 0;
 	for (const pr of pulls) {
 		try {
-			const r = await processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, dryRun });
+			const r = await processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approverCtx, dryRun });
 			results.push(r);
-			console.log(`#${r.number}: ${r.outcome}${r.detail ? ` — ${r.detail}` : ""}`);
+			console.log(`#${r.number}: ${r.outcome}${r.detail ? ` — ${r.detail}` : ""}${r.approval ? `; approval ${r.approval}` : ""}`);
+			if (r.approval?.startsWith("failed")) {
+				failed++;
+				console.error(`::error::#${r.number}: approval ${r.approval}`);
+			}
 		} catch (error) {
 			failed++;
 			results.push({ number: pr.number, outcome: "error", detail: error.message });
@@ -489,9 +629,9 @@ async function main() {
 		[
 			`### 🧷 Header conflicts on \`${baseBranch}\``,
 			"",
-			"| PR | Outcome | Detail |",
-			"| --- | --- | --- |",
-			...results.map((r) => `| #${r.number} | ${r.outcome} | ${tableCell(r.detail)} |`),
+			"| PR | Outcome | Detail | Approval |",
+			"| --- | --- | --- | --- |",
+			...results.map((r) => `| #${r.number} | ${r.outcome} | ${tableCell(r.detail)} | ${tableCell(r.approval)} |`),
 			""
 		].join("\n")
 	);
