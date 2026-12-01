@@ -1,0 +1,135 @@
+#
+# @Project: workflows
+# @Filename: /workflow-header-conflicts.yml
+# @Date: 2026-12-01 00:00:00 -08:00 (1796112000)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Resolve header-only merge conflicts on open PRs (v4 reusable).
+#
+# Every PR runs fix-headers, so two PRs that touch the same file both rewrite
+# its `@Last modified time` / `@Last modified by` lines, and once one merges the
+# other conflicts on exactly those lines. For each open PR into the base branch,
+# this merges the base into the PR's branch locally. When every conflict is a
+# stamp-only hunk it keeps the newer stamp and publishes the merge commit through
+# the Git Data API: signed by GitHub for the bot App, fast-forward only, never a
+# force-push. Any other conflict gets one comment and nothing else. Drafts, fork
+# PRs, dependabot/* and copilot/* branches, and branches cut before the base's
+# last release are skipped.
+#
+# A merge pushed by the bot dismisses existing approvals (dismiss_stale_reviews_on_push).
+#
+# Callers: examples/individual-repo-workflows/automation/header-conflicts.yml.
+name: 🧷 Header Conflicts (v4 reusable)
+
+on:
+    workflow_call:
+        inputs:
+            runs_on:
+                required: false
+                type: string
+                default: ""
+                description: "Runner label for every job in this workflow chain. Empty = auto, in order: the caller's RUNS_ON_DEFAULT Actions variable (all trigger types incl. schedule); else CLDMV-owned private callers route to cldmv-runners; else ubuntu-latest."
+            base_branches:
+                required: false
+                type: string
+                default: ""
+                description: "Comma-separated base branches to check. Empty = the pushed branch on a push, else 'next,hotfixes' (branches that don't exist are skipped)."
+            pr:
+                required: false
+                type: string
+                default: ""
+                description: "Optional: check only this PR number."
+            dry_run:
+                required: false
+                type: boolean
+                default: false
+                description: "Report what would happen without pushing or commenting."
+        secrets:
+            BOT_APP_CLIENT_ID:
+                description: "GitHub App client id for the bot (branch updates and comments)."
+                required: true
+            BOT_APP_PRIVATE_KEY:
+                description: "GitHub App private key for the bot."
+                required: true
+
+permissions:
+    contents: read
+
+jobs:
+    plan:
+        name: "🧷 Pick base branches"
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        outputs:
+            bases: ${{ steps.bases.outputs.json }}
+        steps:
+            - name: Pick base branches
+              id: bases
+              shell: bash
+              env:
+                  INPUT_BASES: ${{ inputs.base_branches }}
+                  EVENT: ${{ github.event_name }}
+                  REF_NAME: ${{ github.ref_name }}
+                  REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  if [ -n "$INPUT_BASES" ]; then list="$INPUT_BASES"
+                  elif [ "$EVENT" = "push" ]; then list="$REF_NAME"
+                  else list="next,hotfixes"; fi
+                  found=()
+                  IFS=',' read -ra names <<< "$list"
+                  for b in "${names[@]}"; do
+                    b=$(echo "$b" | xargs)
+                    [ -z "$b" ] && continue
+                    if gh api "repos/${GITHUB_REPOSITORY}/branches/${b}" --silent 2>/dev/null; then found+=("$b"); else echo "ℹ️  ${b} does not exist; skipped"; fi
+                  done
+                  json=$(printf '%s\n' "${found[@]+"${found[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')
+                  echo "json=$json" >> "$GITHUB_OUTPUT"
+                  echo "Base branches: $json"
+
+    resolve:
+        name: "🧷 Resolve header conflicts (${{ matrix.base }})"
+        needs: plan
+        if: needs.plan.outputs.bases != '[]' && needs.plan.outputs.bases != ''
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        strategy:
+            fail-fast: false
+            max-parallel: 1
+            matrix:
+                base: ${{ fromJSON(needs.plan.outputs.bases) }}
+        steps:
+            # Fine-grained token: list every scope the job needs. workflows lets a
+            # merge that brings in .github/workflows changes update the branch.
+            - name: Create App token
+              id: app-token
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  permission_contents: "true"
+                  permission_workflows: "true"
+                  permission_pull_requests: "true"
+                  permission_issues: "true"
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            # Full history for the local merge. Nothing is pushed with git: the
+            # merge commit goes up through the Git Data API with the App token.
+            - name: Checkout (full history)
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  fetch-depth: 0
+                  token: ${{ steps.app-token.outputs.token }}
+                  persist-credentials: "true"
+
+            - name: Resolve
+              uses: CLDMV/.github/.github/actions/github/steps/resolve-header-conflicts@v4
+              with:
+                  base-branch: ${{ matrix.base }}
+                  pr: ${{ inputs.pr }}
+                  dry-run: ${{ inputs.dry_run }}
+                  github-token: ${{ steps.app-token.outputs.token }}
