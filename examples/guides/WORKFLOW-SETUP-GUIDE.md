@@ -34,6 +34,7 @@ Per-template setup reference for every example workflow under [`../individual-re
 | Automation         | [Welcome](#-welcome)                                              | `automation/welcome.yml`                     | first issue / PR                              | Welcome comments                                                                                                   |
 | Automation         | [Stale](#-stale)                                                  | `automation/stale.yml`                       | daily cron                                    | Marks/closes inactive issues + PRs                                                                                 |
 | Automation         | [Bot Commands](#-bot-commands)                                    | `automation/bot-commands.yml`                | PR comment `@cldmv-bot <command>`             | `@cldmv-bot rebase` re-signed rebase of a PR branch onto its base tip; write-access users only                     |
+| Automation         | [Header Conflicts](#-header-conflicts)                            | `automation/header-conflicts.yml`            | push to next / hotfixes + dispatch            | Merges the base into PRs whose only conflicts are `@Last modified` lines, keeping the newer stamp                  |
 | Automation         | [Branch Retention](#-branch-retention)                            | `automation/branch-retention.yml`            | PR merged                                     | Prunes head branches with retention                                                                                |
 | Packaging/docs     | [Docker Publish](#-docker-publish)                                | `packaging-docs/docker-publish.yml`          | push to default + dispatch                    | Builds + pushes image to GHCR                                                                                      |
 | Packaging/docs     | [Docs Publish](#-docs-publish)                                    | `packaging-docs/docs.yml`                    | push to default (filtered)                    | Publishes docs to `gh-pages`                                                                                       |
@@ -553,6 +554,18 @@ Runs `@cldmv-bot <command>` PR comments as the bot. The first command, `@cldmv-b
 **Required `package.json` scripts** — none.
 
 **Required secrets** — `CLDMV_BOT_APP_CLIENT_ID` / `CLDMV_BOT_APP_PRIVATE_KEY`, and the `CLDMV_BOT_NAME` / `CLDMV_BOT_EMAIL` / `CLDMV_BOT_GPG_*` secrets (a rebase is refused without the signing key).
+
+---
+
+### 🧷 Header Conflicts
+
+**File:** `automation/header-conflicts.yml` &nbsp;·&nbsp; **Calls:** `workflow-header-conflicts.yml@v4`
+
+After a merge into `next` or `hotfixes`, checks every open PR into that branch. When the only conflicts are fix-headers `@Last modified time` / `@Last modified by` lines, it merges the base into the PR's branch, keeps the newer stamp, and publishes the merge commit through the Git Data API (signed by GitHub for the bot App, fast-forward only). Any other conflict gets one comment. Drafts, fork PRs, `dependabot/*` and `copilot/*` branches, and branches cut before the base's last release are skipped. The bot's merge dismisses existing approvals. The hourly schedule is commented out in the template. Details: [docs/conventions/header-conflicts.md](../../docs/conventions/header-conflicts.md).
+
+**Required `package.json` scripts** — none.
+
+**Required secrets** — `CLDMV_BOT_APP_CLIENT_ID` / `CLDMV_BOT_APP_PRIVATE_KEY`.
 
 ---
 

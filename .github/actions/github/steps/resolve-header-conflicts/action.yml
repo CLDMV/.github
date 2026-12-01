@@ -1,0 +1,28 @@
+name: "Resolve Header Conflicts"
+description: "For each open PR into a base branch (next / hotfixes), merge the base into the PR's head locally. When every conflict is a fix-headers `@Last modified time` / `@Last modified by` hunk, keep the newer stamp and publish the two-parent merge commit through the Git Data API (signed by GitHub for the bot App, fast-forward ref update only). Any other conflict gets one comment and nothing else. Skips drafts, fork PRs, dependabot/* and copilot/* branches, and branches cut before the base's last release. Needs a full-history checkout of the repo in the workspace and git >= 2.38."
+
+inputs:
+  base-branch:
+    description: "Base branch whose open PRs are checked, e.g. 'next'."
+    required: true
+  pr:
+    description: "Optional: check only this PR number."
+    required: false
+    default: ""
+  github-token:
+    description: "Bot App token: contents write and workflows write (to update branches, including when the merge brings in workflow changes), pull_requests read, issues write (comments)."
+    required: true
+  dry-run:
+    description: "When 'true', report what would happen without pushing or commenting."
+    required: false
+    default: "false"
+
+outputs:
+  resolved-prs:
+    description: "JSON array of PR numbers whose stamp-only conflicts were resolved in this run."
+  results:
+    description: "JSON array of { number, outcome, detail } for every PR checked."
+
+runs:
+  using: "node24"
+  main: "action.mjs"

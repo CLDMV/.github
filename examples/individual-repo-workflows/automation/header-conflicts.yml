@@ -1,0 +1,58 @@
+#
+# @Project: @cldmv/.github
+# @Filename: /examples/individual-repo-workflows/automation/header-conflicts.yml
+# @Date: 2026-12-01 00:00:00 -08:00 (1796112000)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Individual repo: .github/workflows/header-conflicts.yml
+#
+# After a merge into next / hotfixes, open PRs that touched the same files
+# conflict on their fix-headers `@Last modified` lines. This merges the base into
+# each such PR's branch and keeps the newer stamp, when those lines are the ONLY
+# conflict. Any other conflict gets one comment. The bot's merge commit is signed
+# by GitHub and never force-pushed; it dismisses existing approvals.
+#
+# Thin caller: all logic lives in workflow-header-conflicts.yml@v4. Keep the
+# triggers and the concurrency group here. Do NOT add `paths:` filters.
+name: 🧷 Header Conflicts
+
+on:
+    push:
+        branches: [next, hotfixes]
+    # Optional: also run hourly, to catch a PR that moved while a push-run was
+    # checking it (it is otherwise retried on the next merge into the base).
+    # schedule:
+    #     - cron: "17 * * * *"
+    workflow_dispatch:
+        inputs:
+            pr:
+                description: "Check only this PR number (empty = every open PR)"
+                required: false
+                default: ""
+            dry_run:
+                description: "Report only; don't push or comment"
+                type: boolean
+                default: false
+
+# Runs queue per base branch; a run never cancels another mid-update.
+concurrency:
+    group: header-conflicts-${{ github.event_name == 'push' && github.ref_name || 'all' }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    resolve:
+        permissions:
+            contents: read
+        uses: CLDMV/.github/.github/workflows/workflow-header-conflicts.yml@v4
+        with:
+            pr: ${{ inputs.pr || '' }}
+            dry_run: ${{ inputs.dry_run == true }}
+        secrets:
+            BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
+            BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
