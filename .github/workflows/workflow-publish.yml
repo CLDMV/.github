@@ -129,6 +129,33 @@ on:
                     packages into dist-packages/<name>/. Empty (default) skips it; satellites
                     can also be carved inside build_command. See
                     docs/conventions/satellite-packages.md."
+            # ── Umbrella workspace install (opt-in) ──────────────────────────
+            # Same inputs as workflow-ci.yml: a repo whose `workspace:*` deps
+            # resolve only inside another repo's pnpm workspace (the
+            # CLDMV/electron members) builds and tests from the umbrella before
+            # the release. The npm/GitHub Packages publish still installs the
+            # repo on its own, so pair this with publish_to_npm: false and
+            # release_source_only: true. Empty `workspace_repo` = normal install.
+            workspace_repo:
+                description: "Umbrella workspace mode: the umbrella repo as owner/repo[@ref] (e.g. CLDMV/electron). When set, the build-and-test stage checks out the umbrella and `workspace_members`, places this checkout at `workspace_path`, and installs frozen from the umbrella's pnpm-lock.yaml. Empty (default) = normal install. See docs/conventions/package-manager.md."
+                required: false
+                type: string
+                default: ""
+            workspace_path:
+                description: "Umbrella workspace mode: the folder this repo occupies inside the umbrella. Empty = the repo name."
+                required: false
+                type: string
+                default: ""
+            workspace_members:
+                description: "Umbrella workspace mode: the other repos this one needs, one per line as `owner/repo[@ref] [path]`. Ref defaults to dev, path to the repo name."
+                required: false
+                type: string
+                default: ""
+            workspace_install_env:
+                description: "Umbrella workspace mode: extra environment for the pnpm install only, one KEY=VALUE per line."
+                required: false
+                type: string
+                default: ""
             # Release parameters
             is_prerelease:
                 required: false
@@ -303,6 +330,13 @@ jobs:
             skip_performance_tests: ${{ inputs.skip_performance_tests }}
             skip_matrix_tests: ${{ inputs.skip_matrix_tests }}
             test_environment: ${{ inputs.test_environment }}
+            workspace_repo: ${{ inputs.workspace_repo }}
+            workspace_path: ${{ inputs.workspace_path }}
+            workspace_members: ${{ inputs.workspace_members }}
+            workspace_install_env: ${{ inputs.workspace_install_env }}
+        secrets:
+            BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+            BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
     publish:
         name: "📦 Publish Package"

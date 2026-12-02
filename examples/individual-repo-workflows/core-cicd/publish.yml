@@ -126,6 +126,18 @@ jobs:
             # Config/infra repo with no Node project: skip build-and-test and still cut the
             # tag + GitHub Release. Pair with publish_to_npm: false and release_source_only: true.
             # node_project: false # default true
+            # Umbrella workspace install (opt-in), for a repo whose `workspace:*` deps resolve only
+            # inside another repo's pnpm workspace (the CLDMV/electron apps). Build-and-test then runs
+            # on the umbrella install, the same as ci.yml (use the same values). The npm publish isn't
+            # wired for workspace mode, so pair it with publish_to_npm: false,
+            # publish_to_github_packages: false and release_source_only: true.
+            # See docs/conventions/package-manager.md (Umbrella workspace installs).
+            # workspace_repo: "CLDMV/electron"
+            # workspace_path: "claude-launcher"
+            # workspace_members: |
+            #     CLDMV/rummage
+            # workspace_install_env: |
+            #     ELECTRON_SKIP_BINARY_DOWNLOAD=1
             # --- Satellite packages (optional) ----------------------------------------
             # Publish extra packages carved from this build's output (e.g. locale JSON,
             # generated types) at the SAME version/commit as the core, each with its own

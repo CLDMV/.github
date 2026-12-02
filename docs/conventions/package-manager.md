@@ -65,7 +65,12 @@ A post step moves the checkout back to `$GITHUB_WORKSPACE` and removes the umbre
 | `workspace_members`     | The other repos this one needs, one per line: `owner/repo[@ref] [path]`. The ref defaults to `dev` (the members' dev trunk, the same branch jellytagger's `web-boot.yml` builds against) and the path to the repo name. Blank lines and `#` comments are ignored. |
 | `workspace_install_env` | Extra environment for the pnpm install only, one `KEY=VALUE` per line, e.g. `ELECTRON_SKIP_BINARY_DOWNLOAD=1` when no step needs the Electron binary.                                                                                                             |
 
-`workflow-ci.yml` and `reusable-bundle-size.yml` take these inputs; `workflow-ci.yml` passes them on to the reusables it calls.
+`workflow-ci.yml` and `reusable-bundle-size.yml` take these inputs; `workflow-ci.yml` passes them on to the reusables it calls. The release side takes the same four inputs:
+
+- `workflow-next-release.yml` and `workflow-hotfixes-release.yml` use them when they open or refresh the release PR, so the build that resolves the release runs on the same umbrella install as CI.
+- `workflow-publish.yml` uses them for its build-and-test stage, so a member's release is built and tested before the tag and GitHub Release are created. The publish itself stays out (see below).
+
+Set the same values in `ci.yml`, `next-release.yml`, `hotfixes-release.yml` and `publish.yml`.
 
 Example for claude-launcher's `ci.yml` (it needs `@cldmv/rummage` and the `rummage-ext-*` packages, which all live in CLDMV/rummage; its own `packages/*` come with its checkout):
 
@@ -99,8 +104,7 @@ Rules and limits:
 
 Not covered:
 
-- **Publish.** The npm / GitHub Packages publish isn't wired for workspace mode, on purpose. A package packed from inside the umbrella has its `workspace:*` dependencies rewritten to versions of packages that aren't published (`@cldmv/rummage`), so the tarball can't be installed by anyone. An umbrella member that only needs the tag and GitHub Release should call `workflow-publish.yml` with `node_project: false`, `publish_to_npm: false`, `publish_to_github_packages: false` and `release_source_only: true`, which installs nothing.
-- **Release-PR opening/updating** (`next-release.yml` / `hotfixes-release.yml`) still installs the repo on its own; workspace mode doesn't reach those actions yet.
+- **Publish.** The npm / GitHub Packages publish isn't wired for workspace mode, on purpose. A package packed from inside the umbrella has its `workspace:*` dependencies rewritten to versions of packages that aren't published (`@cldmv/rummage`), so the tarball can't be installed by anyone. An umbrella member that only needs the tag and GitHub Release calls `workflow-publish.yml` with the `workspace_*` inputs, `publish_to_npm: false`, `publish_to_github_packages: false` and `release_source_only: true`. Build-and-test then runs on the umbrella install, and the release step installs nothing. `node_project: false` still works, but then nothing is built or tested at release time.
 
 ## Publishing from the build artifact
 

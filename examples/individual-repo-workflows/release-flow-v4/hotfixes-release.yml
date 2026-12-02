@@ -53,6 +53,16 @@ jobs:
             #     src/c/**
             #     scripts/build-wasm.mjs
             # node_project: false # config/infra repo with no Node project: skip the release build (default true)
+            # Umbrella workspace install (opt-in), for a repo whose `workspace:*` deps resolve only
+            # inside another repo's pnpm workspace (the CLDMV/electron apps). The release-PR build then
+            # installs from the umbrella the same way CI does. Use the same values as ci.yml.
+            # See docs/conventions/package-manager.md (Umbrella workspace installs).
+            # workspace_repo: "CLDMV/electron"
+            # workspace_path: "claude-launcher"
+            # workspace_members: |
+            #     CLDMV/rummage
+            # workspace_install_env: |
+            #     ELECTRON_SKIP_BINARY_DOWNLOAD=1
         secrets:
             # Map your repo/org secrets to the expected names.
             BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
