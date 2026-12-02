@@ -76,6 +76,31 @@ on:
                 required: false
                 type: string
                 default: ""
+            # ── Umbrella workspace install (opt-in) ──────────────────────────
+            # Same inputs as workflow-ci.yml: a repo whose `workspace:*` deps
+            # resolve only inside another repo's pnpm workspace (the
+            # CLDMV/electron members) installs from the umbrella when the
+            # release PR is built. Empty `workspace_repo` = normal install.
+            workspace_repo:
+                description: "Umbrella workspace mode: the umbrella repo as owner/repo[@ref] (e.g. CLDMV/electron). When set, the release-PR build checks out the umbrella and `workspace_members`, places this checkout at `workspace_path`, and installs frozen from the umbrella's pnpm-lock.yaml. Empty (default) = normal install. See docs/conventions/package-manager.md."
+                required: false
+                type: string
+                default: ""
+            workspace_path:
+                description: "Umbrella workspace mode: the folder this repo occupies inside the umbrella. Empty = the repo name."
+                required: false
+                type: string
+                default: ""
+            workspace_members:
+                description: "Umbrella workspace mode: the other repos this one needs, one per line as `owner/repo[@ref] [path]`. Ref defaults to dev, path to the repo name."
+                required: false
+                type: string
+                default: ""
+            workspace_install_env:
+                description: "Umbrella workspace mode: extra environment for the pnpm install only, one KEY=VALUE per line."
+                required: false
+                type: string
+                default: ""
         secrets:
             BOT_APP_CLIENT_ID:
                 description: "GitHub App client id for the bot that opens/refreshes the release PR."
@@ -229,6 +254,12 @@ jobs:
                   bot-name: ${{ secrets.BOT_NAME }}
                   bot-email: ${{ secrets.BOT_EMAIL }}
                   skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  workspace-install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
     refresh:
         name: "🔁 Refresh hotfix release PR #${{ needs.plan.outputs.pr-number }}"
@@ -252,6 +283,12 @@ jobs:
               with:
                   head-ref: hotfixes
                   skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  workspace-install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
                   pr-number: ${{ needs.plan.outputs.pr-number }}
                   package-name: ${{ inputs.package_name }}
                   # Empty build-command = skip the build step (node_project: false).
