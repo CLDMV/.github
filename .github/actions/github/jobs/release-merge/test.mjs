@@ -158,6 +158,25 @@ eq(
 );
 eq(evaluateChecks(passOne, [{ context: "legacy/status", state: "failure" }], {}).state, "failed", "a failing legacy commit status blocks");
 eq(evaluateChecks([], [], {}).state, "passed", "no checks at all → passed (empty legacy statuses ignored)");
+{
+	// Dependabot's own update job on the head never gates the release (#620).
+	const ci = { name: "CI", status: "completed", conclusion: "success" };
+	eq(
+		evaluateChecks([ci, { name: "Dependabot", status: "completed", conclusion: "failure", app: { slug: "github-actions" } }], [], {}).state,
+		"passed",
+		"a failed Dependabot update job does not block"
+	);
+	eq(
+		evaluateChecks([ci, { name: "Dependabot", status: "in_progress", conclusion: null, app: { slug: "github-actions" } }], [], {}).state,
+		"passed",
+		"a running Dependabot update job is not waited on"
+	);
+	eq(
+		evaluateChecks([ci, { name: "Dependabot", status: "completed", conclusion: "failure", app: { slug: "some-other-app" } }], [], {}).state,
+		"failed",
+		"a check named Dependabot from another app still gates"
+	);
+}
 
 console.log("\nlatestCheckRuns — a rerun in a new check suite supersedes the old run (#574):");
 {

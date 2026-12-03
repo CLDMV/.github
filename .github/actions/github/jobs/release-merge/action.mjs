@@ -93,8 +93,9 @@ export function latestApprovalPresent(reviews, { allowedAssociations, requireAss
 /**
  * Evaluate the FULL check set on the head — check-runs and legacy commit
  * statuses, required and non-required alike — excluding this workflow's own
- * run. A check that ran more than once counts by its newest run only. Returns "pending" while anything is unfinished, "failed" if anything
- * concluded badly (outside the allow-list), else "passed".
+ * run and Dependabot's own update jobs. A check that ran more than once counts
+ * by its newest run only. Returns "pending" while anything is unfinished,
+ * "failed" if anything concluded badly (outside the allow-list), else "passed".
  * @param {Array<{name?: string, status?: string, conclusion?: string|null, completed_at?: string|null}>} checkRuns
  * @param {Array<{context?: string, state?: string}>} statuses - `.statuses` from `/commits/{sha}/status` (legacy); ignored when empty.
  * @param {{selfPattern?: string, allowFailing?: Set<string>}} opts
@@ -104,10 +105,16 @@ export function evaluateChecks(checkRuns, statuses, { selfPattern = "", allowFai
 	const pending = [];
 	const failed = [];
 	const isSelf = (name) => !!selfPattern && !!name && name.includes(selfPattern);
+	// Dependabot's version-update job runs on the default and target branches
+	// and attaches a "Dependabot" check run to their head commit. It tests
+	// nothing in the release, and it fails for reasons outside the repo (a
+	// missing updater image, CLDMV/.github#620), so it never gates the merge.
+	const isDependabotUpdate = (cr) =>
+		cr.name === "Dependabot" && (!cr.app?.slug || cr.app.slug === "github-actions" || cr.app.slug === "dependabot");
 	const okConclusion = new Set(["success", "neutral", "skipped"]);
 
 	for (const cr of latestCheckRuns(checkRuns)) {
-		if (isSelf(cr.name)) continue;
+		if (isSelf(cr.name) || isDependabotUpdate(cr)) continue;
 		// GitHub can return a finished check run with a stale status
 		// ("in_progress" plus a conclusion and completed_at, CLDMV/.github#514).
 		// A conclusion or completed_at means the run is over, whatever status says.
@@ -288,6 +295,10 @@ async function main() {
 		console.log(`🛑 PR #${prNumber}: not merging — failing check(s): ${verdict.failed.join(", ")}`);
 		appendSummary(`🛑 Release PR #${prNumber} not merged — failing checks: ${verdict.failed.join(", ")}`);
 		setOutputs({ merged: "false", "pr-number": String(prNumber) });
+		// An approved release PR that won't merge needs someone to look, so the
+		// run fails instead of finishing green (CLDMV/.github#620).
+		console.log(`::error::Release PR #${prNumber} is approved but not merged: failing check(s) ${verdict.failed.join(", ")}`);
+		process.exitCode = 1;
 		return;
 	}
 
