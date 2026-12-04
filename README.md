@@ -4,17 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.49.0 (November 2026)
+### Latest: v4.50.0 (December 2026)
 
-- **Umbrella workspace installs** — set `workspace_repo` (plus `workspace_path` and `workspace_members`) on the CI and bundle-size callers, and every install in the run assembles the umbrella pnpm workspace and runs a frozen `pnpm install` from its lockfile. Scripts then run from the member's own folder. Repos like the CLDMV/electron apps, which only install inside the umbrella, get working CI.
-- [View full v4.49.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.49.0.md)
+- **Header-only merge conflicts resolved for you** — the new `header-conflicts.yml` merges `next` into open PRs whose only conflicts are fix-headers `@Last modified` lines, keeping the later stamp, and puts back the human approval the merge dismissed (with the optional approver App). Any other conflict gets one comment.
+- **release-merge ignores Dependabot's update job** — a failed Dependabot run on `next` no longer holds an approved release PR, and a release PR that release-merge won't merge now fails the run instead of going green.
+- [View full v4.50.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.0.md)
 
 ### Recent Releases
 
+- **v4.49.0** (November 2026) — opt-in umbrella workspace installs: `workspace_repo` assembles the umbrella pnpm workspace and installs from its lockfile, frozen ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.49.0.md))
 - **v4.48.0** (November 2026) — a last `release: vX.Y.Z` commit sets the version, the CJS shim keeps `.default` and the ESM names, and stale PR titles are replaced ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.48.0.md))
 - **v4.47.1** (November 2026) — `deps:` PRs are titled after their `deps:` commit instead of a smaller restamp or docs commit ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.1.md))
 - **v4.47.0** (November 2026) — the CLDMV dev tools move in one Dependabot PR, and the named groups no longer depend on group order ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.0.md))
-- **v4.46.0** (November 2026) — no more bundling, one generic `index.cjs`, CI cancels superseded runs on `next`/`hotfixes` and caps its Node matrix, and an optional `extra_build_os` build check ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.46.0.md))
 
 ## 📋 Quick Start
 
