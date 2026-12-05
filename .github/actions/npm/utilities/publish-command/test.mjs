@@ -4,7 +4,7 @@
  * @module @cldmv/.github.npm.utilities.publish-command.test
  */
 
-import { buildPublishCommand } from "./build.mjs";
+import { buildPublishCommand, customPublishCommandProblem } from "./build.mjs";
 
 let failures = 0;
 function eq(name, got, want) {
@@ -54,6 +54,52 @@ eq(
 	buildPublishCommand({ packageManager: "pnpm", isPrivate: true, registry: "github-packages" }),
 	"npm publish --access restricted --ignore-scripts"
 );
+
+console.log("customPublishCommandProblem:");
+eq("a plain npm publish with the flag is safe", customPublishCommandProblem("npm publish --access public --ignore-scripts"), null);
+eq("pnpm with the flag is safe", customPublishCommandProblem("pnpm publish --ignore-scripts"), null);
+eq("yarn with the flag is safe", customPublishCommandProblem("yarn publish --ignore-scripts"), null);
+eq("no flag → refused", customPublishCommandProblem("npm publish"), "it does not carry --ignore-scripts as its own token");
+eq(
+	"the =false form is not the flag",
+	customPublishCommandProblem("npm publish --ignore-scripts=false"),
+	"it does not carry --ignore-scripts as its own token"
+);
+eq(
+	"a second command after && is refused",
+	customPublishCommandProblem("npm publish && echo done"),
+	"it contains shell operators or a -- separator"
+);
+eq(
+	"a second command after ; is refused",
+	customPublishCommandProblem("npm publish; echo done"),
+	"it contains shell operators or a -- separator"
+);
+eq("a pipe is refused", customPublishCommandProblem("npm publish | tee log"), "it contains shell operators or a -- separator");
+eq("a redirect is refused", customPublishCommandProblem("npm publish > /tmp/out"), "it contains shell operators or a -- separator");
+eq("an input redirect is refused", customPublishCommandProblem("npm publish < input"), "it contains shell operators or a -- separator");
+eq(
+	"command substitution is refused",
+	customPublishCommandProblem("npm publish $(echo x)"),
+	"it contains shell operators or a -- separator"
+);
+eq(
+	"backtick substitution is refused",
+	customPublishCommandProblem("npm publish `echo x`"),
+	"it contains shell operators or a -- separator"
+);
+eq(
+	"a -- separator is refused",
+	customPublishCommandProblem("npm publish -- --ignore-scripts"),
+	"it contains shell operators or a -- separator"
+);
+eq("a newline is refused", customPublishCommandProblem("npm\npublish --ignore-scripts"), "it contains shell operators or a -- separator");
+eq(
+	"a command that does not start with the manager is refused",
+	customPublishCommandProblem("echo npm publish --ignore-scripts"),
+	"it is not a package-manager command"
+);
+eq("an arbitrary script is refused", customPublishCommandProblem("./publish.sh --ignore-scripts"), "it is not a package-manager command");
 
 if (failures) {
 	console.log(`\n❌ ${failures} failure(s)`);

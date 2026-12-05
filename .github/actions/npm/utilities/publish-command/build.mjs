@@ -33,6 +33,25 @@
  * @param {"npm"|"github-packages"} options.registry - Target registry.
  * @returns {string} The publish command.
  */
+/**
+ * Whether a custom publish command is safe to run inside the job that holds
+ * the registry token: a package-manager command (npm, pnpm or yarn) whose
+ * `--ignore-scripts` is present as its own token — `--ignore-scripts=false`
+ * is not the flag and does not count — with no shell operator (a single
+ * `&` included: it backgrounds a command) or `--` operand separator that
+ * could run a second command.
+ * @public
+ * @param {string} command - The caller's custom publish command.
+ * @returns {string|null} null when safe, else a short reason.
+ */
+export function customPublishCommandProblem(command) {
+	const text = String(command || "").trim();
+	if (!/^\s*(?:npm|pnpm|yarn)\b/.test(text)) return "it is not a package-manager command";
+	if (/[&|<>;\n`]/.test(text) || /\$\(/.test(text) || /(^|\s)--\s/.test(text)) return "it contains shell operators or a -- separator";
+	if (/(?:^|\s)--ignore-scripts(?:\s|$)/.test(text)) return null;
+	return "it does not carry --ignore-scripts as its own token";
+}
+
 export function buildPublishCommand({ isPrivate, registry }) {
 	const accessLevel = isPrivate ? "restricted" : "public";
 	let command = `npm publish --access ${accessLevel} --ignore-scripts`;

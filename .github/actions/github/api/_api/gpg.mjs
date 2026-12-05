@@ -1,29 +1,56 @@
 import fs from "node:fs";
-import { execSync } from "node:child_process";
-import { sh, gitAuthEnv } from "../../../common/common/core.mjs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { gitAuthEnv, sh } from "../../../common/common/core.mjs";
 
-function exportGpgEnv({ gpg_passphrase }) {
-	// make sure the wrapper (and gpg) can see the passphrase
+/**
+ * A fresh private directory under RUNNER_TEMP for this run's GPG material
+ * (the OS temp dir when RUNNER_TEMP is absent, e.g. in unit tests). Mode
+ * 0700; files created inside are 0600. The shared /tmp is never used.
+ * @private
+ */
+function ephemeralDir(prefix) {
+	const base = process.env.RUNNER_TEMP || os.tmpdir();
+	const dir = fs.mkdtempSync(path.join(base, prefix));
+	fs.chmodSync(dir, 0o700);
+	return dir;
+}
+
+export function importGpgIfNeeded({ gpg_private_key, gpg_passphrase }) {
+	if (!gpg_private_key) return "";
 	if (typeof gpg_passphrase === "string") {
 		process.env.GPG_PASSPHRASE = gpg_passphrase;
 	}
 	// also ensure GNUPGHOME is consistent
 	const home = process.env.HOME || "/home/runner";
 	process.env.GNUPGHOME = process.env.GNUPGHOME || `${home}/.gnupg`;
-}
 
-export function importGpgIfNeeded({ gpg_private_key, gpg_passphrase }) {
-	if (!gpg_private_key) return "";
-	exportGpgEnv({ gpg_passphrase }); // <-- add this
-	fs.writeFileSync("/tmp/private.key", gpg_private_key, "utf8");
-	sh(`gpg --batch --yes --pinentry-mode loopback --passphrase "${gpg_passphrase || ""}" --import /tmp/private.key`);
-	const keyid = sh(`gpg --list-secret-keys --keyid-format LONG | awk '/^sec/{print $2}' | sed 's#.*/##' | head -n1`);
+	// Import from a 0600 key file in a fresh private directory, passphrase
+	// piped to gpg's stdin (--passphrase-fd 0) so it never appears in argv.
+	// The key file is deleted before this call returns, whatever the outcome.
+	const dir = ephemeralDir("gpg-import-");
+	let keyid;
+	try {
+		const keyFile = path.join(dir, "key.asc");
+		fs.writeFileSync(keyFile, gpg_private_key, { mode: 0o600 });
+		execFileSync("gpg", ["--batch", "--yes", "--pinentry-mode", "loopback", "--passphrase-fd", "0", "--import", keyFile], {
+			input: gpg_passphrase || "",
+			stdio: ["pipe", "ignore", "pipe"],
+			env: process.env
+		});
+		keyid = sh(`gpg --list-secret-keys --keyid-format LONG | awk '/^sec/{print $2}' | sed 's#.*/##' | head -n1`);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 	if (!keyid) throw new Error("No secret key imported");
-	setupNonInteractiveGpg({ gpg_passphrase }); // (ok to keep as-is)
+	// The wrapper reads the passphrase from the environment (set above); the
+	// setup needs no argument of its own.
+	setupNonInteractiveGpg();
 	return keyid;
 }
 
-export function setupNonInteractiveGpg({ gpg_passphrase }) {
+export function setupNonInteractiveGpg() {
 	const home = process.env.HOME || "/home/runner";
 	sh(`mkdir -p ${home}/.gnupg`);
 	fs.writeFileSync(`${home}/.gnupg/gpg-agent.conf`, `allow-loopback-pinentry\n`);
@@ -39,15 +66,33 @@ export function setupNonInteractiveGpg({ gpg_passphrase }) {
 		// best-effort; a subsequent gpg invocation will launch the agent itself if needed
 	}
 
-	// wrapper that always enforces loopback and passes the env-based passphrase
+	// Signing wrapper: feeds the passphrase to gpg on a spare file descriptor
+	// from its own environment, so the passphrase never appears in the wrapper
+	// script, in gpg's argv, or in a file on disk. (stdin is unusable here —
+	// git pipes the payload to sign through it.)
+	const wrapperDir = ephemeralDir("gpg-wrapper-");
+	const wrapper = path.join(wrapperDir, "gpg-wrap.sh");
 	fs.writeFileSync(
-		`/tmp/gpg-wrap.sh`,
+		wrapper,
 		`#!/usr/bin/env bash
-exec gpg --batch --no-tty --pinentry-mode loopback ${gpg_passphrase ? '--passphrase "$GPG_PASSPHRASE"' : ""} "$@"
+if [ -n "\${GPG_PASSPHRASE:-}" ]; then
+	exec gpg --batch --no-tty --pinentry-mode loopback --passphrase-fd 3 3< <(printf '%s' "$GPG_PASSPHRASE") "$@"
+fi
+exec gpg --batch --no-tty --pinentry-mode loopback "$@"
 `
 	);
-	sh(`chmod +x /tmp/gpg-wrap.sh`);
-	sh(`git config gpg.program /tmp/gpg-wrap.sh`);
+	fs.chmodSync(wrapper, 0o700);
+	// The wrapper holds no secret, but its directory should not outlive the
+	// run: remove it when the process exits (a synchronous cleanup is all an
+	// exit handler may do — rmSync is).
+	process.on("exit", () => {
+		try {
+			fs.rmSync(wrapperDir, { recursive: true, force: true });
+		} catch {
+			// best-effort cleanup; the runner wipes its temp dir anyway
+		}
+	});
+	sh(`git config gpg.program ${wrapper}`);
 
 	const keyid = sh(`gpg --list-secret-keys --keyid-format LONG | awk '/^sec/{print $2}' | sed 's#.*/##' | head -n1`);
 	if (keyid) {
@@ -78,8 +123,8 @@ export function configureGitIdentity({ tagger_name, tagger_email, keyid, enableS
  * the command environment (gitAuthEnv) instead of a tokenized remote URL: a
  * URL credential is written into `.git/config`, where it stays for every later
  * git command in the job, and a persisted http.extraheader would override it
- * anyway. Git commands that talk to the network push or fetch with their own
- * environment-based credential (gitAuthEnv) afterwards.
+ * anyway. Nothing is written into process.env either: every later push passes
+ * its own credential through gitAuthEnv on that one command.
  * @param {string} repo - `owner/repo` (unused now that no URL is rewritten; kept
  *   for signature compatibility with existing callers).
  * @param {string} token - Credential for the fetch.
@@ -87,7 +132,7 @@ export function configureGitIdentity({ tagger_name, tagger_email, keyid, enableS
  */
 export function ensureGitAuthRemote(repo, token) {
 	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
-	execSync("git fetch --tags --prune --force", {
+	execFileSync("git", ["fetch", "--tags", "--prune", "--force"], {
 		stdio: ["ignore", "pipe", "inherit"],
 		env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) }
 	});

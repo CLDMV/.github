@@ -340,3 +340,24 @@ export function gitAuthEnv(baseEnv, serverUrl, token) {
 	}
 	return env;
 }
+
+/**
+ * The artifact-name label for a Node version selection: "lts" for the lts/*
+ * (or lts) selection, else the version with matrix suffixes stripped
+ * ("24.x" -> "24", "24.15.x" -> "24.15", "24" -> "24"). Shared by the build
+ * job's artifact upload and the release flow's artifact lookup so both name
+ * the same artifact identically.
+ * @public
+ * @param {string} nodeVersion - The node_version selection (e.g. "lts/*", "24.x").
+ * @returns {string}
+ */
+export function nodeArtifactLabel(nodeVersion) {
+	const v = String(nodeVersion || "").trim();
+	if (v === "lts/*" || v === "lts") return "lts";
+	const label = v.replace(/\.x$/, "").replace(/\*$/, "");
+	if (/^[A-Za-z0-9._-]+$/.test(label)) return label;
+	// An unsafe label (an artifact name may only carry [A-Za-z0-9._-]) falls
+	// back to the resolved major version.
+	const major = label.match(/^v?(\d+)/);
+	return major ? major[1] : "lts";
+}

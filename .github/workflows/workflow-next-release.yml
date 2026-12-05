@@ -214,27 +214,26 @@ jobs:
                       echo "🆕 no release PR yet — will create"
                   fi
 
-    create:
-        name: "🆕 Create release PR"
+    # The bump's build half: installs, builds and stages the version bump into
+    # a patch artifact. Holds no token mint and no secret beyond the runner's
+    # own read-only checkout, and runs no API write.
+    create-prepare:
+        name: "🆕 Create release PR (prepare)"
         needs: plan
         if: needs.plan.outputs.has-changes == 'true' && needs.plan.outputs.pr-number == ''
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            has-changes: ${{ steps.prepare.outputs.has-changes }}
         steps:
-            - name: Create App token
-              id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
-              with:
-                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-              env:
-                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-
             # Runs on the `next` ref → create-release-pr opens next → master and
             # pushes the chore-bump commit to next.
-            - name: Create release PR
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
+            - name: Prepare the release bump
+              id: prepare
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
               with:
+                  mode: prepare
                   package-name: ${{ inputs.package_name }}
                   # Empty build-command = skip the build step (node_project: false).
                   # Written as `!no_node && cmd || ''` because `no_node && '' || cmd`
@@ -244,6 +243,42 @@ jobs:
                   build-cache-paths: ${{ inputs.build_cache_paths }}
                   build-cache-key-files: ${{ inputs.build_cache_key_files }}
                   default-branch: ${{ needs.plan.outputs.default-branch }}
+                  skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+
+    # The publish half: validates the prepare half's patch against the bump
+    # allowlist, creates the signed commit and opens the PR — from a separate
+    # job, with a token scoped to exactly what these steps call.
+    create-publish:
+        name: "🆕 Create release PR (publish)"
+        needs: [plan, create-prepare]
+        if: needs.plan.outputs.has-changes == 'true' && needs.plan.outputs.pr-number == ''
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        steps:
+            # Scope: contents write (blobs/tree/commit/ref + the divergence
+            # fetch), pull_requests write (open the PR), issues write (labels).
+            - name: Create App token
+              id: app-token
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  permission_contents: "true"
+                  permission_pull_requests: "true"
+                  permission_issues: "true"
+                  repositories: ${{ github.repository }}
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            - name: Publish the release bump
+              id: publish
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
+              with:
+                  mode: publish
+                  package-name: ${{ inputs.package_name }}
+                  default-branch: ${{ needs.plan.outputs.default-branch }}
                   github-token: ${{ steps.app-token.outputs.token }}
                   # Caller YAML input wins, else the caller's CLDMV_CHANGELOG_DIR
                   # var, else the fleet default. `vars` resolves against the caller.
@@ -251,31 +286,25 @@ jobs:
                   changelog-file: ${{ inputs.changelog_file != '' && inputs.changelog_file || vars.CLDMV_CHANGELOG_FILE }}
                   bot-name: ${{ secrets.BOT_NAME }}
                   bot-email: ${{ secrets.BOT_EMAIL }}
-                  skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
 
-    refresh:
-        name: "🔁 Refresh release PR #${{ needs.plan.outputs.pr-number }}"
+    # The bump's build half: same shape as create-prepare.
+    refresh-prepare:
+        name: "🔁 Refresh release PR (prepare)"
         needs: plan
         if: needs.plan.outputs.has-changes == 'true' && needs.plan.outputs.pr-number != ''
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            should-update: ${{ steps.prepare.outputs.should-update }}
         steps:
-            - name: Create App token
-              id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+            - name: Prepare the release bump
+              id: prepare
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
               with:
-                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-              env:
-                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-
-            - name: Refresh release PR
-              id: refresh
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@v4
-              with:
+                  mode: prepare
                   head-ref: next
                   skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
-                  pr-number: ${{ needs.plan.outputs.pr-number }}
                   package-name: ${{ inputs.package_name }}
                   # Empty build-command = skip the build step (node_project: false).
                   # Written as `!no_node && cmd || ''` because `no_node && '' || cmd`
@@ -284,6 +313,44 @@ jobs:
                   build-command: ${{ !(inputs.node_project == false || inputs.node_project == 'false') && inputs.build_command || '' }}
                   build-cache-paths: ${{ inputs.build_cache_paths }}
                   build-cache-key-files: ${{ inputs.build_cache_key_files }}
+                  default-branch: ${{ needs.plan.outputs.default-branch }}
+
+    # The publish half: validates the prepare half's patch, pushes the signed
+    # commit and refreshes the PR, from a separate job with a scoped token.
+    refresh-publish:
+        name: "🔁 Refresh release PR (publish)"
+        needs: [plan, refresh-prepare]
+        if: needs.plan.outputs.has-changes == 'true' && needs.plan.outputs.pr-number != '' && needs.refresh-prepare.outputs.should-update == 'true'
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            new-version: ${{ steps.refresh.outputs.new-version }}
+        steps:
+            # Scope: contents write (blobs/tree/commit/ref), pull_requests
+            # write (read the PR, update title/body), issues write (labels).
+            - name: Create App token
+              id: app-token
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  permission_contents: "true"
+                  permission_pull_requests: "true"
+                  permission_issues: "true"
+                  repositories: ${{ github.repository }}
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            - name: Refresh release PR
+              id: refresh
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
+              with:
+                  mode: publish
+                  head-ref: next
+                  pr-number: ${{ needs.plan.outputs.pr-number }}
+                  package-name: ${{ inputs.package_name }}
                   default-branch: ${{ needs.plan.outputs.default-branch }}
                   github-token: ${{ steps.app-token.outputs.token }}
                   # Caller YAML input wins, else the caller's CLDMV_CHANGELOG_DIR
@@ -360,7 +427,7 @@ jobs:
     # reports success with a notice. No secrets: the default GITHUB_TOKEN reads PRs.
     changelog-check:
         name: "📝 Release Changelog"
-        needs: [plan, create, refresh]
+        needs: [plan, create-publish, refresh-publish]
         if: ${{ !cancelled() }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:
