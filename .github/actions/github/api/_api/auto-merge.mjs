@@ -132,20 +132,26 @@ export async function approveAndEnableAutoMerge({
 		// must not survive new commits. Without dismiss-stale-reviews a push
 		// by someone else would keep riding the bot's earlier approval. The
 		// rules endpoint surfaces ruleset rules only — classic branch
-		// protection has its own endpoint, so both sources are checked and
-		// the check fails closed only when NEITHER says on.
+		// protection has its own endpoint. Read it only when the rulesets
+		// DON'T already dismiss stale reviews: the classic endpoint needs
+		// Administration read, which not every caller's token carries, and a
+		// ruleset-covered branch must not refuse just because the token
+		// can't read its classic protection. When the classic read does run,
+		// it fails closed on anything but a 404.
 		let classicDismiss = false;
-		try {
-			const protection = await api("GET", `/branches/${encodeURIComponent(baseRef)}/protection`, null, { token, owner, repo });
-			classicDismiss = protection?.required_pull_request_reviews?.dismiss_stale_reviews === true;
-		} catch (err) {
-			if (!isNotFoundError(err.message)) {
-				throw new Error(
-					`Could not read classic branch protection for "${baseRef}" (${err.message}). Refusing to enable auto-merge — the dismiss-stale-reviews state is unknown. Ensure the token has "Administration: read" on the repo, or set require_branch_protection: false to override.`,
-					{ cause: err }
-				);
+		if (!dismissStaleReviewsFromRules(rules)) {
+			try {
+				const protection = await api("GET", `/branches/${encodeURIComponent(baseRef)}/protection`, null, { token, owner, repo });
+				classicDismiss = protection?.required_pull_request_reviews?.dismiss_stale_reviews === true;
+			} catch (err) {
+				if (!isNotFoundError(err.message)) {
+					throw new Error(
+						`Could not read classic branch protection for "${baseRef}" (${err.message}). Refusing to enable auto-merge — the dismiss-stale-reviews state is unknown. Ensure the token has "Administration: read" on the repo, or set require_branch_protection: false to override.`,
+						{ cause: err }
+					);
+				}
+				// 404: the branch has no classic protection.
 			}
-			// 404: the branch has no classic protection; the ruleset rules above decide.
 		}
 		if (!dismissStaleReviewsFromRules(rules) && !classicDismiss) {
 			throw new Error(

@@ -699,6 +699,34 @@ try {
 		"nothing was approved"
 	);
 
+	console.log("N10: rulesets covering dismiss-stale skip the classic read entirely:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.endsWith("/rules/branches/next")) return json(200, rules);
+		if (method === "GET" && url.endsWith("/branches/next/protection")) return json(403, { message: "Forbidden" });
+		if (method === "POST" && url.endsWith("/pulls/1/reviews")) return json(200, { id: 1 });
+		if (url === "https://api.github.com/graphql")
+			return json(200, { data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: "x" } } } } });
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const rulesetCovered = await approveAndEnableAutoMerge({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prTitle: "Bump x from 1.0.0 to 1.1.0",
+		prNodeId: NODE_ID,
+		headSha: SHA,
+		commitId: SHA,
+		baseRef: "next"
+	});
+	eq(rulesetCovered.outcome, "auto-merge-enabled", "a ruleset-covered branch proceeds despite the classic endpoint being unreadable");
+	eq(
+		calls.some((c) => c.method === "GET" && c.url.endsWith("/branches/next/protection")),
+		false,
+		"the classic protection endpoint was never called"
+	);
+
 	console.log("N10: a classic-protection read failure fails closed:");
 	calls = [];
 	respond = ({ method, url }) => {
