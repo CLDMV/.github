@@ -1,0 +1,510 @@
+#!/usr/bin/env node
+// Static check on the repo's own workflow YAML and composite actions: the bot
+// App credentials and other secret material may only reach the two places that
+// mint a token with them. Concretely, this fails the run when
+//
+//   1. a workflow-level or job-level `env:` block in .github/workflows/*.yml
+//      references any `secrets.*` (credentials are passed to the steps that
+//      use them, not set for every step in the job); and
+//   2. any `run:` block — in a workflow or in .github/actions/**/action.yml —
+//      interpolates a `${{ ... }}` expression naming key material
+//      (private_key / private-key, passphrase) or any `secrets.*`, which
+//      would put the value into the generated script text. The sanctioned
+//      shape is a step-level `env:` mapping the value to a variable the
+//      script reads.
+//
+// The repo has no YAML dependency (the actions are dependency-free), so this
+// test carries a minimal YAML-subset parser. It covers exactly what the repo's
+// workflows and action.yml files use: block mappings, block sequences
+// (including the compact `- key: value` form), block scalars (|, >, with the
+// -/+ chomping suffixes), single-line and multi-line quoted scalars, plain
+// scalars, and full-line and trailing comments. It does NOT cover: flow
+// collections ({a: b}, [a, b] — none of the scanned files use them for `env`
+// or `run`), YAML anchors and aliases, explicit tags, multiple documents, or
+// tab indentation. Parsing a file that used one of those would throw and fail
+// the test loudly rather than pass silently. Run: node credential-scope.test.mjs
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+// ── Minimal YAML-subset parser ──────────────────────────────────────────────
+
+const BLOCK_SCALAR = /^\s*(?:[|>])([+-])?(\d)?\s*(?:#.*)?$/;
+
+/**
+ * Comment start in a plain scalar: a `#` preceded by whitespace, outside
+ * single/double quotes and outside `${{ }}` expressions.
+ */
+function plainScalarCommentStart(text) {
+	let quote = "";
+	let expr = 0;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (expr) {
+			if (ch === "}") expr = 0;
+			continue;
+		}
+		if (quote) {
+			if (ch === quote) quote = "";
+			continue;
+		}
+		if (ch === "$" && text[i + 1] === "{" && text[i + 2] === "{") {
+			expr = 1;
+			i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) return i;
+	}
+	return -1;
+}
+
+function indentOf(line) {
+	const match = line.match(/^ */);
+	return match ? match[0].length : 0;
+}
+
+function isSkippable(line) {
+	const trimmed = line.trim();
+	return trimmed === "" || trimmed.startsWith("#");
+}
+
+/**
+ * Parse the subset described in the header. Returns
+ * `{ t: "map", entries: [{ key, val, line }] }`,
+ * `{ t: "seq", items: [node], line }` or `{ t: "scalar", value, line }`.
+ */
+export function parseYaml(text) {
+	const lines = text.split(/\r?\n/);
+	let i = 0;
+
+	// A plain (or flow) scalar's value can continue on more-indented lines.
+	function consumePlainContinuation(indent) {
+		while (i < lines.length && !isSkippable(lines[i]) && indentOf(lines[i]) > indent) i++;
+	}
+
+	function parseNode(indent) {
+		while (i < lines.length && isSkippable(lines[i])) i++;
+		if (i >= lines.length) return null;
+		const ind = indentOf(lines[i]);
+		if (ind < indent) return null;
+		if (/^-(?:\s|$)/.test(lines[i].slice(ind))) return parseSequence(ind);
+		const text = lines[i].slice(ind);
+		// A quoted scalar or a flow collection (`[`/`{`) can't start a mapping key.
+		const isMapping = !/^[["{]/.test(text) && /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^:#]+?):(?:\s+(.*))?$/.test(text);
+		if (!isMapping) {
+			// parseScalarInline leaves i past the whole scalar (continuation
+			// lines included), with the start line already consumed below.
+			const startLine = i + 1;
+			i++;
+			const node = parseScalarInline(text, startLine);
+			if (!/^["'[{]/.test(text)) consumePlainContinuation(ind);
+			return node;
+		}
+		return parseMapping(ind);
+	}
+
+	function parseSequence(indent) {
+		const node = { t: "seq", items: [], line: i + 1 };
+		while (i < lines.length) {
+			while (i < lines.length && isSkippable(lines[i])) i++;
+			if (i >= lines.length) break;
+			const ind = indentOf(lines[i]);
+			if (ind < indent) break;
+			if (ind > indent) throw new Error(`line ${i + 1}: unexpected indent inside a sequence`);
+			if (!/^-(?:\s|$)/.test(lines[i].slice(ind))) break;
+			// Compact item form: rewrite `- key: value` so the item's content
+			// sits at its own column (the first non-space after the dash), then
+			// re-parse at that indent.
+			const afterDash = lines[i].slice(ind + 1);
+			const contentCol = ind + 1 + (afterDash.length - afterDash.trimStart().length);
+			lines[i] = " ".repeat(contentCol) + afterDash.trimStart();
+			const item = parseNode(contentCol);
+			if (item) node.items.push(item);
+		}
+		return node;
+	}
+
+	function parseMapping(indent) {
+		const node = { t: "map", entries: [], line: i + 1 };
+		while (i < lines.length) {
+			while (i < lines.length && isSkippable(lines[i])) i++;
+			if (i >= lines.length) break;
+			const ind = indentOf(lines[i]);
+			if (ind < indent) break;
+			if (ind > indent) throw new Error(`line ${i + 1}: unexpected indent inside a mapping`);
+			const text = lines[i].slice(ind);
+			if (/^-(?:\s|$)/.test(text)) break;
+			const keyMatch = text.match(/^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^:#]+?)):(?:\s+(.*))?$/);
+			if (!keyMatch) throw new Error(`line ${i + 1}: not a mapping entry: ${text}`);
+			const key = keyMatch[1] ?? keyMatch[2] ?? keyMatch[3].trim();
+			const rest = keyMatch[4] ?? "";
+			const line = i + 1;
+			i++;
+			let val;
+			if (rest === "") {
+				val = parseNode(indent + 1);
+			} else if (BLOCK_SCALAR.test(rest)) {
+				val = parseBlockScalar(ind, rest, line);
+			} else {
+				val = parseScalarInline(rest, line);
+				if (!/^["'[{]/.test(rest)) consumePlainContinuation(indent);
+			}
+			node.entries.push({ key, val, line });
+		}
+		return node;
+	}
+
+	function parseBlockScalar(keyIndent, indicator, line) {
+		const explicit = indicator.match(/(\d)/);
+		let blockIndent = explicit ? keyIndent + Number(explicit[1]) : null;
+		const raw = [];
+		while (i < lines.length) {
+			const text = lines[i];
+			if (text.trim() === "") {
+				raw.push("");
+				i++;
+				continue;
+			}
+			const ind = indentOf(text);
+			if (ind <= keyIndent) break;
+			if (blockIndent === null) blockIndent = ind;
+			else if (ind < blockIndent) break;
+			raw.push(text.slice(blockIndent));
+			i++;
+		}
+		while (raw.length && raw[raw.length - 1] === "") raw.pop();
+		return { t: "scalar", value: raw.join("\n"), line };
+	}
+
+	function parseScalarInline(text, line) {
+		const first = text[0];
+		if (first === '"' || first === "'") {
+			let value = text.slice(1);
+			let quote = first;
+			while (i < lines.length && !closedQuote(value, quote)) {
+				value += "\n" + lines[i];
+				i++;
+			}
+			const end = closingQuoteIndex(value, quote);
+			if (end === -1) throw new Error(`line ${line}: unterminated ${quote === '"' ? "double" : "single"}-quoted scalar`);
+			value = value.slice(0, end);
+			return { t: "scalar", value: value.replace(quote === '"' ? /\\(.)/g : /''/g, "$1"), line };
+		}
+		if (first === "[" || first === "{") {
+			// Flow collection: consume lines until the brackets balance (quote-
+			// aware). `${{ ... }}` stays balanced on its own.
+			let value = text;
+			let depth = bracketDepth(text);
+			while (depth > 0 && i < lines.length) {
+				value += "\n" + lines[i];
+				depth += bracketDepth(lines[i]);
+				i++;
+			}
+			if (depth > 0) throw new Error(`line ${line}: unterminated flow collection`);
+			return { t: "scalar", value, line };
+		}
+		const comment = plainScalarCommentStart(text);
+		const value = comment === -1 ? text : text.slice(0, comment);
+		return { t: "scalar", value: value.trim(), line };
+	}
+
+	function bracketDepth(text) {
+		let depth = 0;
+		let quote = "";
+		for (let j = 0; j < text.length; j++) {
+			const ch = text[j];
+			if (quote) {
+				if (quote === '"' && ch === "\\") {
+					j++;
+					continue;
+				}
+				if (ch === quote) quote = "";
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				quote = ch;
+				continue;
+			}
+			if (ch === "[" || ch === "{") depth++;
+			else if (ch === "]" || ch === "}") depth--;
+		}
+		return depth;
+	}
+
+	function closedQuote(value, quote) {
+		return closingQuoteIndex(value, quote) !== -1;
+	}
+
+	function closingQuoteIndex(value, quote) {
+		for (let j = 0; j < value.length; j++) {
+			if (quote === '"' && value[j] === "\\") {
+				j++;
+				continue;
+			}
+			if (quote === "'" && value[j] === "'" && value[j + 1] === "'") {
+				j++;
+				continue;
+			}
+			if (value[j] === quote) return j;
+		}
+		return -1;
+	}
+
+	const root = parseNode(0);
+	if (!root || root.t !== "map") throw new Error("document is not a block mapping");
+	return root;
+}
+
+// ── Credential-scope checks over the parsed tree ────────────────────────────
+
+const KEY_MATERIAL = /private[-_]?key|passphrase|secrets\./i;
+const EXPRESSION = /\$\{\{([^}]*)\}\}/g;
+
+function walk(node, path, visit) {
+	if (!node) return;
+	if (node.t === "map") {
+		for (const entry of node.entries) {
+			visit(entry, [...path, entry.key]);
+			walk(entry.val, [...path, entry.key], visit);
+		}
+	} else if (node.t === "seq") {
+		node.items.forEach((item, index) => walk(item, [...path, index], visit));
+	}
+}
+
+function isEnvNode(entry, filePath) {
+	if (entry.key !== "env" || !entry.val || entry.val.t !== "map") return false;
+	// Only in workflow files, and only at workflow or job level. Step-level
+	// `env:` blocks are the sanctioned way to hand a value to one step's script.
+	if (!filePath.includes(`${path.sep}workflows${path.sep}`)) return false;
+	const p = entry.path;
+	return p.length === 1 || (p.length === 3 && p[0] === "jobs");
+}
+
+function scanFile(filePath, text, violations) {
+	let root;
+	try {
+		root = parseYaml(text);
+	} catch (error) {
+		violations.push(`${filePath}: parse error: ${error.message}`);
+		return;
+	}
+	walk(root, [], (entry, entryPath) => {
+		entry.path = entryPath;
+		if (isEnvNode(entry, filePath)) {
+			for (const { key, val, line } of entry.val.entries) {
+				const value = val && val.t === "scalar" ? val.value : "";
+				if (/secrets\./.test(value)) {
+					violations.push(`${filePath}:${line}: secrets. in a job-level or workflow-level env: entry '${key}'`);
+				}
+			}
+		}
+		if (entry.key === "run" && entry.val && entry.val.t === "scalar") {
+			for (const match of entry.val.value.matchAll(EXPRESSION)) {
+				if (KEY_MATERIAL.test(match[1])) {
+					violations.push(`${filePath}:${entry.val.line}: key material in a run: expression '${match[0]}'`);
+				}
+			}
+		}
+	});
+}
+
+// ── Parser self-tests (synthetic fixtures) ──────────────────────────────────
+
+let failures = 0;
+function ok(name, condition, detail) {
+	if (condition) {
+		console.log(`  ✅ ${name}`);
+	} else {
+		failures++;
+		console.log(`  ❌ ${name}${detail ? `\n     ${detail}` : ""}`);
+	}
+}
+
+function violationsFor(filePath, text) {
+	const violations = [];
+	scanFile(filePath, text, violations);
+	return violations;
+}
+
+const workflowFixture = `
+on:
+    workflow_call:
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        env:
+            BOT_APP_CLIENT_ID: \${{ secrets.BOT_APP_CLIENT_ID }}
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: job-level env with a secret is flagged",
+	violationsFor("x/.github/workflows/w.yml", workflowFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", workflowFixture))
+);
+
+const rootEnvFixture = `
+env:
+    GPG_PRIVATE_KEY: \${{ secrets.GPG_PRIVATE_KEY }}
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok("fixture: workflow-level env with a secret is flagged", violationsFor("x/.github/workflows/w.yml", rootEnvFixture).length === 1);
+
+const stepEnvFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              env:
+                BOT_APP_CLIENT_ID: \${{ secrets.BOT_APP_CLIENT_ID }}
+                PRIVATE_KEY: \${{ env.BOT_APP_PRIVATE_KEY }}
+              run: echo "$BOT_APP_CLIENT_ID"
+`;
+ok("fixture: step-level env is allowed", violationsFor("x/.github/workflows/w.yml", stepEnvFixture).length === 0);
+
+const runSecretFixture = `
+runs:
+  using: composite
+  steps:
+    - name: Check
+      shell: bash
+      run: |
+        KEY="\${{ secrets.BOT_APP_PRIVATE_KEY }}"
+        echo "length check"
+`;
+ok("fixture: secrets. interpolated into run: is flagged", violationsFor("x/.github/actions/a/action.yml", runSecretFixture).length === 1);
+
+const runEnvKeyFixture = `
+runs:
+  using: composite
+  steps:
+    - name: Check
+      shell: bash
+      run: |
+        KEY="\${{ env.BOT_APP_PRIVATE_KEY }}"
+        echo ok
+`;
+ok("fixture: key material via env. in run: is flagged", violationsFor("x/.github/actions/a/action.yml", runEnvKeyFixture).length === 1);
+
+const stepEnvRunFixture = `
+runs:
+  using: composite
+  steps:
+    - name: Check
+      shell: bash
+      env:
+        PRIVATE_KEY: \${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}
+      run: |
+        if [ -n "$PRIVATE_KEY" ]; then echo ok; fi
+`;
+ok("fixture: key material via step env: is allowed", violationsFor("x/.github/actions/a/action.yml", stepEnvRunFixture).length === 0);
+
+const multiLineRunFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: |
+                  set -euo pipefail
+                  first line
+                  key="\${{ inputs.private_key }}"
+                  last line
+`;
+ok(
+	"fixture: an expression deep inside a multi-line run: is flagged",
+	violationsFor("x/.github/workflows/w.yml", multiLineRunFixture).length === 1
+);
+
+const commentInRunFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: |
+                  # \${{ secrets.BOT_APP_PRIVATE_KEY }} in a comment — expressions are
+                  # interpolated before the shell runs, comments included
+                  echo hi
+`;
+ok("fixture: an expression inside a run: comment is flagged", violationsFor("x/.github/workflows/w.yml", commentInRunFixture).length === 1);
+
+const quotedHashFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: echo 'passphrase check # not a comment'
+`;
+ok("fixture: a quoted # inside run: is not a comment", violationsFor("x/.github/workflows/w.yml", quotedHashFixture).length === 0);
+
+const trailingCommentFixture = `
+env:
+    PLAIN: value # trailing comment mentioning secrets.
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: a trailing comment in an env value is stripped",
+	violationsFor("x/.github/workflows/w.yml", trailingCommentFixture).length === 0
+);
+
+const multilineQuotedFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              with:
+                description: "spans two
+                    lines here"
+              run: echo hi
+`;
+ok("fixture: a multi-line double-quoted scalar parses", violationsFor("x/.github/workflows/w.yml", multilineQuotedFixture).length === 0);
+
+// ── Scan the repo ───────────────────────────────────────────────────────────
+
+const workflowsDir = here;
+const actionsDir = path.join(here, "..", "actions");
+
+const files = [];
+for (const name of readdirSync(workflowsDir).sort()) {
+	if (name.endsWith(".yml") || name.endsWith(".yaml")) files.push(path.join(workflowsDir, name));
+}
+const collectActions = (dir) => {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const p = path.join(dir, entry.name);
+		if (entry.isDirectory()) collectActions(p);
+		else if (entry.name === "action.yml" || entry.name === "action.yaml") files.push(p);
+	}
+};
+collectActions(actionsDir);
+
+const violations = [];
+for (const file of files) scanFile(file, readFileSync(file, "utf8"), violations);
+
+if (violations.length) {
+	console.log(`\n${violations.length} credential-scope violation(s):`);
+	for (const violation of violations) console.log(`  ${violation}`);
+}
+assert.equal(violations.length, 0, "no credential outside the token-minting steps");
+console.log(`\nScanned ${files.length} YAML files: no secret outside a job-level env or a run: expression`);
+
+if (failures) {
+	console.log(`\n${failures} fixture failure(s)`);
+	process.exit(1);
+}
+console.log("All credential-scope tests passed");

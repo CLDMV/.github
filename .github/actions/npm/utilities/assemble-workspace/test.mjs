@@ -151,7 +151,9 @@ const pnpmLog = join(tmp, "pnpm.log");
 writeFileSync(join(bin, "corepack"), "#!/bin/sh\nexit 0\n");
 writeFileSync(
 	join(bin, "pnpm"),
-	`#!/bin/sh\nprintf '%s|%s|%s|%s\\n' "$(pwd -P)" "$*" "$ELECTRON_SKIP_BINARY_DOWNLOAD" "$CLDMV_SKIP_FROZEN_LOCKFILE" >> "${pnpmLog}"\nexit "\${PNPM_EXIT:-0}"\n`
+	// The 5th field counts persisted extraheader credentials left in the
+	// caller checkout's .git/config while the install runs (must be 0).
+	`#!/bin/sh\nn=$(git config --file "$PWD/claude-launcher/.git/config" --get-all 'http.https://example.com/.extraheader' 2>/dev/null | wc -l)\nprintf '%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$*" "$ELECTRON_SKIP_BINARY_DOWNLOAD" "$CLDMV_SKIP_FROZEN_LOCKFILE" "$n" >> "${pnpmLog}"\nexit "\${PNPM_EXIT:-0}"\n`
 );
 chmodSync(join(bin, "corepack"), 0o755);
 chmodSync(join(bin, "pnpm"), 0o755);
@@ -162,6 +164,9 @@ function runAction(inputs, extraEnv = {}) {
 	const dir = join(tmp, `run${++run}`);
 	const workspace = join(dir, "work", "claude-launcher");
 	makeRepo(workspace, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "feat/x");
+	// Simulate what actions/checkout (persist-credentials, the default) leaves
+	// in a checkout: a persisted extraheader credential in .git/config.
+	g(workspace, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdA==");
 	const runnerTemp = join(dir, "_temp");
 	mkdirSync(runnerTemp);
 	const files = { GITHUB_STATE: join(dir, "state"), GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") };
@@ -214,9 +219,14 @@ try {
 	eq("umbrella lockfile is at the root", existsSync(join(root, "pnpm-lock.yaml")), true);
 	eq("member cloned from its dev branch", JSON.parse(readFileSync(join(root, "rummage", "package.json"), "utf8")).name, "@cldmv/rummage");
 	eq(
-		"pnpm ran once, frozen, at the umbrella root, with install-env, CLDMV_SKIP_FROZEN_LOCKFILE ignored",
+		"pnpm ran once, frozen, at the umbrella root, with install-env, CLDMV_SKIP_FROZEN_LOCKFILE ignored, no extraheader in the caller's config",
 		readFileSync(pnpmLog, "utf8").trim().split("\n"),
-		[`${realpathSync(root)}|install --frozen-lockfile|1|1`]
+		[`${realpathSync(root)}|install --frozen-lockfile|1|1|0`]
+	);
+	eq(
+		"the caller checkout's persisted extraheader is restored after the install",
+		g(join(root, "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader").toString().trim(),
+		"AUTHORIZATION: basic dGVzdA=="
 	);
 	eq(
 		"outputs name the root and member dir",
@@ -252,12 +262,31 @@ try {
 	const stale = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage" }, { PNPM_EXIT: "1" });
 	eq("a failing frozen install (stale lockfile) fails the step", stale.res.status, 1);
 	eq("…and pnpm was not retried unfrozen", readFileSync(pnpmLog, "utf8").trim().split("\n").length, 1);
+	eq(
+		"the extraheader is restored even when the install fails",
+		g(join(join(stale.runnerTemp, "cldmv-workspace"), "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader")
+			.toString()
+			.trim(),
+		"AUTHORIZATION: basic dGVzdA=="
+	);
 	runPost(stale.state);
 	eq("post restores the checkout after a failed install", lstatSync(stale.workspace).isSymbolicLink(), false);
 	eq("…with its files", existsSync(join(stale.workspace, "package.json")), true);
 
 	const noInstall = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage", install: "false" });
 	eq("install: false assembles without installing", noInstall.res.status, 0);
+	eq(
+		"install: false leaves the extraheader alone",
+		g(
+			join(join(noInstall.runnerTemp, "cldmv-workspace"), "claude-launcher"),
+			"config",
+			"--get-all",
+			"http.https://example.com/.extraheader"
+		)
+			.toString()
+			.trim(),
+		"AUTHORIZATION: basic dGVzdA=="
+	);
 	runPost(noInstall.state);
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
