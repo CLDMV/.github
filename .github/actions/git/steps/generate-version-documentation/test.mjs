@@ -289,6 +289,45 @@ try {
 			}
 		})();
 		ok("a missing target branch skips without a push", nextGone === "");
+
+		// The same fixture, but the clone has a STALE remote-tracking ref: next
+		// was deleted on the remote after the clone. The branch's existence is
+		// judged by the fetch alone — the stale tracking ref must not make the
+		// step commit on it and push the branch back into existence.
+		const staleStdout = await execFileP(process.execPath, [path.join(here, "action.mjs")], {
+			cwd: work2,
+			env: {
+				...baseEnv,
+				GITHUB_WORKSPACE: work2,
+				"INPUT_CREATE-DOCUMENTATION": "true",
+				"INPUT_GITHUB_TOKEN": "tok",
+				"INPUT_TAGGER-NAME": "Docs Bot",
+				"INPUT_TAGGER-EMAIL": "docs-bot@example.com",
+				"INPUT_GPG_PRIVATE_KEY": armoredKey || undefined
+			}
+		});
+		ok(
+			"a stale remote-tracking ref for a deleted branch skips",
+			/result=skipped/.test(staleStdout) && /does not exist/.test(staleStdout),
+			staleStdout
+				.split("\n")
+				.filter((l) => /warning|result=/.test(l))
+				.join(" | ")
+		);
+		ok(
+			"a stale remote-tracking ref never recreates the deleted branch",
+			(() => {
+				try {
+					return (
+						execFileSync("git", ["--git-dir", bareNoNext, "rev-parse", "-q", "--verify", "refs/heads/next"], {
+							encoding: "utf8"
+						}).trim() === ""
+					);
+				} catch {
+					return true;
+				}
+			})()
+		);
 	}
 
 	// 5-7b. Every skip guard: the doc is made stale first (the action WOULD
