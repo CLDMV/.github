@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { getInput, setOutput } from "../../../common/common/core.mjs";
 
 /**
@@ -60,7 +60,7 @@ try {
 	if (explicitTgz) {
 		console.log(`📦 Extracting from the explicitly named tarball: ${explicitTgz}`);
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cpf-extract-"));
-		execSync(`tar -xzf "${explicitTgz}" -C "${tempDir}"`, { stdio: "inherit" });
+		execFileSync("tar", ["-xzf", explicitTgz, "-C", tempDir], { stdio: "inherit" });
 		packageDir = path.join(tempDir, "package");
 		packageJsonPath = path.join(tempDir, "package", "package.json");
 	} else if (isDir("package-contents")) {
@@ -108,7 +108,7 @@ try {
 		console.log(`📦 Found npm pack file: ${tgzFile}`);
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cpf-extract-"));
 		console.log("📂 Extracting npm pack contents...");
-		execSync(`tar -xzf "${tgzFile}" -C "${tempDir}"`, { stdio: "inherit" });
+		execFileSync("tar", ["-xzf", tgzFile, "-C", tempDir], { stdio: "inherit" });
 		packageDir = path.join(tempDir, "package");
 		packageJsonPath = path.join(tempDir, "package", "package.json");
 	}
@@ -130,14 +130,14 @@ try {
 	fs.cpSync(packageDir, finalPackageDir, { recursive: true });
 
 	console.log("Creating tar.gz file...");
-	execSync(`tar -czf "${tarGzPath}" -C "${buildDir}" "${packageName}"`, { stdio: "inherit" });
+	execFileSync("tar", ["-czf", tarGzPath, "-C", buildDir, packageName], { stdio: "inherit" });
 
 	console.log("Creating zip file...");
 	const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
 	// -y stores symbolic links as links instead of following them: the
 	// package contents are treated as data, and a link must never pull in
 	// something outside the archive.
-	execSync(`zip -ry "${path.join(workspace, zipPath)}" "${packageName}"`, { stdio: "inherit", cwd: buildDir });
+	execFileSync("zip", ["-ry", path.join(workspace, zipPath), packageName], { stdio: "inherit", cwd: buildDir });
 
 	// Clean up temp directories.
 	fs.rmSync(buildDir, { recursive: true, force: true });

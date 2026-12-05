@@ -44,7 +44,9 @@ export function importGpgIfNeeded({ gpg_private_key, gpg_passphrase }) {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 	if (!keyid) throw new Error("No secret key imported");
-	setupNonInteractiveGpg({ gpg_passphrase });
+	// The wrapper reads the passphrase from the environment (set above); the
+	// setup needs no argument of its own.
+	setupNonInteractiveGpg();
 	return keyid;
 }
 

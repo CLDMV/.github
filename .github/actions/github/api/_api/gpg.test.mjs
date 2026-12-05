@@ -231,7 +231,10 @@ try {
 						child.stdin.end(body);
 					});
 				} catch (error) {
-					out = Buffer.concat([Buffer.from("Status: 500 Internal Server Error\r\n\r\n"), Buffer.from(String(error))]);
+					// The response carries a fixed message only — an error stack
+					// goes to the test's stderr, never to the HTTP client.
+					console.error(String(error.stack || error));
+					out = Buffer.from("Status: 500 Internal Server Error\r\n\r\nInternal Server Error");
 				}
 				const sep = out.indexOf("\r\n\r\n");
 				const text = out.subarray(0, sep).toString();
