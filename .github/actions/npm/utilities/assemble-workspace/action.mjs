@@ -79,11 +79,18 @@ function gitConfigs(root) {
 					const cfg = join(gitPath, "config");
 					if (existsSync(cfg)) found.push(cfg);
 				} else if (entry.isFile()) {
-					// A worktree or submodule checkout: the .git file points at
-					// the real git dir elsewhere.
+					// A submodule-style or worktree checkout: the .git file
+					// points at the real git dir elsewhere. A worktree's gitdir
+					// has no config of its own — its `commondir` file points at
+					// the shared config in the main repo — so follow that when
+					// the config isn't beside the gitdir.
 					const match = readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
 					if (match) {
-						const gitdir = isAbsolute(match[1]) ? match[1] : join(dir, match[1]);
+						let gitdir = isAbsolute(match[1]) ? match[1] : join(dir, match[1]);
+						if (!existsSync(join(gitdir, "config")) && existsSync(join(gitdir, "commondir"))) {
+							const common = readFileSync(join(gitdir, "commondir"), "utf8").trim();
+							gitdir = isAbsolute(common) ? common : join(gitdir, common);
+						}
 						const cfg = join(gitdir, "config");
 						if (existsSync(cfg)) found.push(cfg);
 					}
@@ -100,28 +107,44 @@ function gitConfigs(root) {
 }
 
 /**
- * The `http.<url>/.extraheader` entries in a git config file — the form
- * actions/checkout (persist-credentials, the default) uses to leave a
- * checkout credential behind.
+ * The `http.<url>/.extraheader` entries reachable from a git config file,
+ * following its `include.path` / `includeIf.<condition>.path` references:
+ * since actions/checkout v6 the persisted checkout credential lives in a
+ * separate file under the runner temp dir and .git/config only points at it,
+ * and `git config --file --list` does not follow includes. Include paths are
+ * resolved the way git does: absolute, or relative to the including file's
+ * directory.
  */
-function listExtraheaders(cfg) {
-	const out = execFileSync("git", ["config", "--file", cfg, "--list", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-	return out
-		.split("\0")
-		.filter(Boolean)
-		.map((entry) => {
-			const nl = entry.indexOf("\n");
-			return { key: entry.slice(0, nl), value: entry.slice(nl + 1) };
-		})
-		.filter(({ key }) => key.startsWith("http.") && key.endsWith(".extraheader"));
+function extraheaderEntries(cfg) {
+	const entries = [];
+	const queue = [cfg];
+	const seen = new Set();
+	while (queue.length) {
+		const file = queue.shift();
+		if (seen.has(file)) continue;
+		seen.add(file);
+		const out = execFileSync("git", ["config", "--file", file, "--list", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		for (const pair of out.split("\0").filter(Boolean)) {
+			const nl = pair.indexOf("\n");
+			const key = pair.slice(0, nl);
+			const value = pair.slice(nl + 1);
+			if (/^include(?:if\..+)?\.path$/i.test(key)) {
+				const inc = isAbsolute(value) ? value : join(dirname(file), value);
+				if (existsSync(inc)) queue.push(inc);
+			} else if (key.startsWith("http.") && key.endsWith(".extraheader")) {
+				entries.push({ file, key, value });
+			}
+		}
+	}
+	return entries;
 }
 
 function unsetConfigKey(cfg, key) {
 	execFileSync("git", ["config", "--file", cfg, "--unset-all", key], { stdio: ["ignore", "pipe", "inherit"] });
 }
 
-function setConfigKey(cfg, key, value) {
-	execFileSync("git", ["config", "--file", cfg, key, value], { stdio: ["ignore", "pipe", "inherit"] });
+function addConfigKey(cfg, key, value) {
+	execFileSync("git", ["config", "--file", cfg, "--add", key, value], { stdio: ["ignore", "pipe", "inherit"] });
 }
 
 try {
@@ -192,27 +215,37 @@ try {
 	if (getBooleanInput("install", true)) {
 		enableCorepack();
 		// actions/checkout (persist-credentials, the default) leaves the
-		// workflow token as an `http.<url>/.extraheader` entry in the calling
-		// checkout's .git/config, and that checkout is moved into the umbrella
-		// above. Drop those entries for the duration of the install and restore
+		// workflow token as an `http.<url>/.extraheader` entry reachable from
+		// the calling checkout's .git/config — since checkout v6 the entry
+		// itself lives in a separate config file under the runner temp dir
+		// that .git/config references with an include — and that checkout is
+		// moved into the umbrella above. Drop those entries (in the config and
+		// every included file) for the duration of the install and restore
 		// them afterwards, so no checkout carries a persisted credential while
 		// the install runs. (The fetched repos are authenticated per-command
-		// via authArgs, so they never have one.) The unset loop sits inside the
-		// try so an unset that fails partway still restores every entry unset
-		// before it.
+		// via authArgs, so they never have one.) The unset loop sits inside
+		// the try so an unset that fails partway still restores every entry
+		// unset before it.
 		const saved = [];
 		try {
 			for (const cfg of gitConfigs(root)) {
-				for (const { key, value } of listExtraheaders(cfg)) {
-					unsetConfigKey(cfg, key);
-					saved.push({ cfg, key, value });
+				// A key can carry several values: unset each (file, key) once,
+				// and re-add every value on restore.
+				const unsetDone = new Set();
+				for (const { file, key, value } of extraheaderEntries(cfg)) {
+					const k = `${file}\0${key}`;
+					if (!unsetDone.has(k)) {
+						unsetConfigKey(file, key);
+						unsetDone.add(k);
+					}
+					saved.push({ file, key, value });
 				}
 			}
 			const args = installArgs();
 			console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);
 			execFileSync("pnpm", args, { cwd: realpathSync(root), stdio: "inherit", env: installEnv(process.env, env) });
 		} finally {
-			for (const { cfg, key, value } of saved) setConfigKey(cfg, key, value);
+			for (const { file, key, value } of saved) addConfigKey(file, key, value);
 		}
 	}
 

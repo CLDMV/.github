@@ -15,12 +15,15 @@
 
 import { sh, exec, getInput, setOutput, appendSummary, debugLog } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
+import { cloneAuthArgs, plainUrl } from "./clone-auth.mjs";
 import { mkdtempSync, rmSync, mkdirSync, existsSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { execFileSync } from "node:child_process";
 
 const token = getInput("token");
 const debug = getInput("debug") === "true";
+const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 
 // ──────────────────────────────────────────────────────────────────────
 // Step 1 — short-circuit on missing token (the fork-PR case).
@@ -150,8 +153,15 @@ function pathToSuffix(p) {
 	return p.replace(/\/$/, "").replace(/\//g, "-");
 }
 
-function tokenUrl(repoFullName) {
-	return `https://x-access-token:${token}@github.com/${repoFullName}.git`;
+/**
+ * Clone `repoFullName` into `dest`, authenticating the one command with a
+ * process-level extraheader (clone-auth.mjs) so the token never lands in the
+ * clone's .git/config the way a tokenized remote URL would.
+ */
+function cloneRepo(repoFullName, dest, extraArgs = []) {
+	execFileSync("git", [...cloneAuthArgs(serverUrl, token), "clone", ...extraArgs, "--quiet", plainUrl(serverUrl, repoFullName), dest], {
+		stdio: "inherit"
+	});
 }
 
 async function fetchConsolidated() {
@@ -160,7 +170,7 @@ async function fetchConsolidated() {
 
 	try {
 		try {
-			exec(`git clone --quiet "${tokenUrl(embeddedRepo)}" "${tmpDir}"`);
+			cloneRepo(embeddedRepo, tmpDir);
 		} catch {
 			throw new Error(`Failed to clone ${embeddedRepo} (check that the bot App is installed on this repo)`);
 		}
@@ -205,7 +215,7 @@ async function fetchPerPath() {
 		const repoFullName = `${owner}/${parentName}-${suffix}`;
 
 		try {
-			exec(`git clone --no-checkout --quiet "${tokenUrl(repoFullName)}" "${cleanPath}"`);
+			cloneRepo(repoFullName, cleanPath, ["--no-checkout"]);
 		} catch {
 			throw new Error(`Failed to clone ${repoFullName} for gitlink '${path}' (check bot App installation and that the repo exists)`);
 		}

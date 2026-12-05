@@ -171,8 +171,6 @@ writeFileSync(join(bin, "corepack"), "#!/bin/sh\nexit 0\n");
 writeFileSync(
 	join(bin, "pnpm"),
 	// The 5th field counts persisted extraheader credentials left in the
-	// caller checkout's .git/config while the install runs (must be 0).
-	// The 5th field counts persisted extraheader credentials left in the
 	// caller checkout's git config while the install runs (must be 0). `git -C`
 	// resolves a `.git` pointer file the way git itself does, so the count is
 	// right for both a normal checkout and a worktree/submodule-style one.
@@ -188,8 +186,21 @@ function runAction(inputs, extraEnv = {}, opts = {}) {
 	const workspace = join(dir, "work", "claude-launcher");
 	makeRepo(workspace, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "feat/x");
 	// Simulate what actions/checkout (persist-credentials, the default) leaves
-	// in a checkout: a persisted extraheader credential in .git/config.
-	g(workspace, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdA==");
+	// in a checkout: an inline extraheader credential (older checkouts), plus
+	// the v6 layout where the credential lives in a separate config file the
+	// checkout's .git/config references with an includeIf line. The included
+	// file carries two values on one key, for the multi-value restore.
+	g(
+		workspace,
+		"config",
+		"http.https://example.com/.extraheader",
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
+	);
+	const credFile = join(dir, "checkout-cred");
+	writeFileSync(credFile, "");
+	g(workspace, "config", `includeIf.gitdir:${workspace}/.path`, credFile);
+	g(workspace, "config", "--file", credFile, "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDI=");
+	g(workspace, "config", "--file", credFile, "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDM=");
 	if (opts.gitPointerFile) {
 		// Simulate a worktree/submodule-style checkout: .git is a file pointing
 		// at the real git dir elsewhere on disk.
@@ -255,7 +266,7 @@ try {
 	eq(
 		"the caller checkout's persisted extraheader is restored after the install",
 		g(join(root, "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader").toString().trim(),
-		"AUTHORIZATION: basic dGVzdA=="
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
 	);
 	eq(
 		"outputs name the root and member dir",
@@ -296,7 +307,7 @@ try {
 		g(join(join(stale.runnerTemp, "cldmv-workspace"), "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader")
 			.toString()
 			.trim(),
-		"AUTHORIZATION: basic dGVzdA=="
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
 	);
 	runPost(stale.state);
 	eq("post restores the checkout after a failed install", lstatSync(stale.workspace).isSymbolicLink(), false);
@@ -314,7 +325,7 @@ try {
 		)
 			.toString()
 			.trim(),
-		"AUTHORIZATION: basic dGVzdA=="
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
 	);
 	runPost(noInstall.state);
 
@@ -328,7 +339,7 @@ try {
 	eq(
 		"the pointer-file checkout's extraheader is restored after the install",
 		g(join(pointerRoot, "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader").toString().trim(),
-		"AUTHORIZATION: basic dGVzdA=="
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
 	);
 	runPost(pointer.state);
 	eq("post restores the pointer-file checkout too", lstatSync(pointer.workspace).isDirectory(), true);
