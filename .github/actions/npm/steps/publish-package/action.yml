@@ -23,7 +23,9 @@ inputs:
     required: true
     default: "auto"
   publish-command:
-    description: "Primary publish command to execute"
+    description: "Primary publish command to execute. Runs inside the job that holds
+      the registry token, against the downloaded package directory — pass it only
+      what a publish needs."
     required: true
   dry-run:
     description: "Dry run mode - validate everything but don't publish"

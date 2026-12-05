@@ -464,6 +464,8 @@ function scanFile(filePath, text, violations) {
 		}
 	});
 	checkPersistedCredentials(filePath, root, violations);
+	checkIdTokenRepoCode(filePath, root, violations);
+	checkPackPublishIgnoreScripts(filePath, root, violations);
 }
 
 /** Fails the run when an allowlist entry no longer matches any violating job. */
@@ -478,8 +480,18 @@ function checkDeadAllowlistEntries(violations) {
 // Repo code is anything that executes the repo's scripts or installs its
 // dependencies: any `run:` step, or a `uses:` of an action that runs package
 // manager or test/build commands against the checkout.
-const REPO_CODE_USES = /run-tests|build-project|install-dependencies|workspace-install|build-and-test|assemble-workspace|create-package/;
+// `create-package` runs `npm pack` (the packed package's lifecycle scripts
+// execute); `create-package-files` only reads already-built files into
+// tar/zip archives, so it is not repo code and only `create-package@` counts.
+const REPO_CODE_USES = /run-tests|build-project|install-dependencies|workspace-install|build-and-test|assemble-workspace|create-package@/;
 const CHECKOUT_USES = /actions\/checkout@|steps\/checkout-code/;
+
+// A `run:` step is repo code when it invokes the package manager (or a bare
+// pnpm/yarn script), the project's scripts, a build tool, or an interpreter
+// over a local file — the same surface a repo-code action covers, inline.
+// pack/publish/version commands are rule (b)'s surface, not repo code here.
+const REPO_CODE_RUN =
+	/\b(?:npm|pnpm|yarn)\s+(?:install|ci|test|run)\b|\b(?:npm\s+exec|npx)\b|\b(?:pnpm|yarn)\s+(?!run\b|pack\b|publish\b|version\b)\S+|\bnode\s+(?:\.\/|scripts\/)|\bmake\b|\bbash\s+(?:\.\/|\/)/;
 
 /**
  * Jobs whose checkout may keep persisted credentials, with the reason. Keyed
@@ -507,12 +519,9 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "installs and builds the docs site with a persisted checkout; the gh-pages push clones with its own token-bearing URL"
 	},
 	{
-		match: /^reusable-publishing\.yml:create-release$/,
-		reason: "installs and builds the release artifacts with a persisted checkout; release pushes authenticate with their own App token"
-	},
-	{
 		match: /^reusable-publishing\.yml:publish-extras$/,
-		reason: "installs and builds the satellite packages with a persisted checkout; the publishes authenticate with their own tokens"
+		reason:
+			"publishes the satellite packages through their own publish composites, whose checkouts persist the workflow token; the publishes authenticate with their own tokens"
 	},
 	{
 		match: /^reusable-publishing\.yml:detect-version$/,
@@ -715,6 +724,174 @@ function checkPersistedCredentials(filePath, root, violations) {
 				continue;
 			}
 			violations.push(`${filePath}: job '${jobName}' runs repo code with persisted checkout credentials (${usesEntry.val.value})`);
+		}
+	}
+}
+
+// ── Credentials never share a job with the repo's code ──────────────────────
+
+/**
+ * The write scopes a job's `permissions:` block grants, falling back to the
+ * workflow-level block when the job declares none.
+ * @private
+ */
+function grantedScopes(job, workflowLevel) {
+	const permEntry = job && job.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+	const src = permEntry || workflowLevel;
+	const granted = new Set();
+	if (!src) return granted;
+	for (const { key, val } of src.val.entries) {
+		const value = val && val.t === "scalar" ? val.value.trim() : "";
+		if (value === "write" || value === "read-write") granted.add(String(key));
+	}
+	return granted;
+}
+
+/** Whether a parsed YAML node's scalar text mentions `secrets.` anywhere. */
+function nodeMentionsSecrets(node) {
+	if (!node || typeof node !== "object") return false;
+	if (node.t === "scalar") return /secrets[.[]/.test(node.value || "");
+	if (node.t === "map") return node.entries.some(({ val }) => nodeMentionsSecrets(val));
+	if (node.t === "seq") return node.items.some(nodeMentionsSecrets);
+	return false;
+}
+
+/**
+ * Rule (a) findings that are accepted, with the reason. Keyed like the
+ * persisted-credentials allowlist. An entry that no longer matches a live
+ * violation fails the run.
+ * @private
+ */
+const ID_TOKEN_REPO_CODE_ALLOWLIST = [];
+
+/** Fails the run when a rule-(a) allowlist entry no longer matches. */
+function checkDeadIdTokenAllowlistEntries(violations) {
+	for (const entry of ID_TOKEN_REPO_CODE_ALLOWLIST) {
+		if (!entry.used) violations.push(`stale id-token repo-code allowlist entry: ${entry.match} (${entry.reason})`);
+	}
+}
+
+/**
+ * Rule (a): a job holding `id-token: write` — an npm trusted-publishing
+ * identity — runs no repo-code action (install / build / test / pack). The
+ * job's own publish command is governed by rule (b) instead.
+ * @private
+ */
+function checkIdTokenRepoCode(filePath, root, violations) {
+	const workflowLevel = root.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+	const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+	if (!jobs) return;
+	const isWorkflowCall = (() => {
+		const on = root.entries.find((e) => e.key === "on" || e.key === true);
+		if (!on || !on.val || on.val.t !== "map") return false;
+		return on.val.entries.some(({ key }) => key === "workflow_call");
+	})();
+	for (const { key: jobName, val: job } of jobs.val.entries) {
+		if (!job || job.t !== "map") continue;
+		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+		if (!stepsEntry) continue;
+		// A reusable workflow with no permissions of its own inherits the
+		// CALLER's grant — which may include id-token — so such a job counts
+		// as possibly holding it.
+		const jobPerms = job.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+		const scopes = grantedScopes(job, workflowLevel);
+		const possiblyIdToken = scopes.has("id-token") || (isWorkflowCall && !jobPerms && !workflowLevel);
+		if (!possiblyIdToken) continue;
+		const all = [];
+		collectSteps(stepsEntry.val.items, new Set(), all, undefined);
+		for (const { step } of all) {
+			const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+			const runEntry = step.entries.find((e) => e.key === "run" && e.val && e.val.t === "scalar");
+			const violation =
+				usesEntry && REPO_CODE_USES.test(usesEntry.val.value)
+					? `${filePath}: job '${jobName}' runs repo code (${usesEntry.val.value}) while holding id-token: write`
+					: runEntry && REPO_CODE_RUN.test(runEntry.val.value)
+						? `${filePath}: job '${jobName}' runs a repo-code script while holding id-token: write`
+						: "";
+			if (!violation) continue;
+			const allowed = ID_TOKEN_REPO_CODE_ALLOWLIST.find((a) => a.match.test(`${path.relative(here, filePath)}:${jobName}`));
+			if (allowed) {
+				allowed.used = true;
+				continue;
+			}
+			violations.push(violation);
+		}
+	}
+}
+
+/**
+ * The pack/publish/version surface: the package managers, a manager held in
+ * a shell variable (`$PM pack`, `${PM} pack`), and flags between the
+ * manager and the subcommand (`npm --silent pack`).
+ * @private
+ */
+const PACK_PUBLISH_VERSION = /(?:^|\s)(?:npm|pnpm|yarn|\$\{?\w+\}?)\s+(?:--[^\s]+\s+)*(pack|publish|version)\b/;
+
+/**
+ * Whether the command segment (split on &&, ||, ; and |) that runs the
+ * pack/publish/version command carries `--ignore-scripts` as its own token.
+ * `--ignore-scripts=false` does not count.
+ * @private
+ */
+function commandSegmentHasIgnoreScripts(line) {
+	for (const segment of String(line).split(/\s*(?:&&|\|\||;|\|)\s*/)) {
+		if (!PACK_PUBLISH_VERSION.test(segment)) continue;
+		if (/(?:^|\s)--ignore-scripts(?!=)(?:\s|$)/.test(segment)) return true;
+		return false;
+	}
+	return false;
+}
+
+/**
+ * Rule (b): every `npm|pnpm|yarn pack|publish|version` command in a job that
+ * holds a credential runs with the ignore-scripts flag or the matching env
+ * var — the command runs inside a job whose token is in reach, so the packed
+ * or published package's lifecycle scripts get no code execution there.
+ * @private
+ */
+function checkPackPublishIgnoreScripts(filePath, root, violations) {
+	const workflowLevel = root.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+	const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+	if (!jobs) return;
+	for (const { key: jobName, val: job } of jobs.val.entries) {
+		if (!job || job.t !== "map") continue;
+		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+		if (!stepsEntry) continue;
+		const all = [];
+		collectSteps(stepsEntry.val.items, new Set(), all, undefined);
+		const granted = grantedScopes(job, workflowLevel);
+		const holdsCredential =
+			granted.has("id-token") ||
+			granted.size > 0 ||
+			nodeMentionsSecrets(job) ||
+			all.some(({ step }) =>
+				step.entries.some((e) => e.key === "uses" && e.val && e.val.t === "scalar" && /create-(github-)?app-token/.test(e.val.value))
+			);
+		if (!holdsCredential) continue;
+		const jobEnvEntry = job.entries.find((e) => e.key === "env" && e.val && e.val.t === "map");
+		for (const { step } of all) {
+			const runEntry = step.entries.find((e) => e.key === "run" && e.val && e.val.t === "scalar");
+			if (!runEntry) continue;
+			const stepEnvEntry = step.entries.find((e) => e.key === "env" && e.val && e.val.t === "map");
+			const envIgnore = [jobEnvEntry, stepEnvEntry].some(
+				(envEntry) =>
+					envEntry &&
+					envEntry.val.entries.some(({ key, val }) => {
+						const value = val && val.t === "scalar" ? val.value.trim().toLowerCase() : "";
+						// npm/pnpm honor the npm_config_ignore_scripts env var; Yarn
+						// Berry honors YARN_ENABLE_SCRIPTS=false.
+						return (key === "npm_config_ignore_scripts" && value === "true") || (key === "YARN_ENABLE_SCRIPTS" && value === "false");
+					})
+			);
+			for (const line of runEntry.val.value.split("\n")) {
+				if (line.trim().startsWith("#")) continue; // comments are not commands
+				const match = line.match(PACK_PUBLISH_VERSION);
+				if (!match) continue;
+				if (commandSegmentHasIgnoreScripts(line) || envIgnore) continue;
+				violations.push(
+					`${filePath}: job '${jobName}' runs '${match[0].trim()}' with the credential in reach and without the ignore-scripts flag`
+				);
+			}
 		}
 	}
 }
@@ -1093,6 +1270,240 @@ ok(
 	JSON.stringify(violationsFor("x/.github/workflows/w.yml", usesStepEnvScalarFixture))
 );
 
+const idTokenRepoCodeFixture = `
+on:
+    workflow_call:
+permissions:
+    contents: read
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - name: Build
+              uses: org/actions/build-project@v1
+            - name: Create release
+              run: echo done
+`;
+ok(
+	"fixture: a job holding id-token: write running an install/build/pack action is flagged",
+	violationsFor("x/.github/workflows/w.yml", idTokenRepoCodeFixture).some((v) =>
+		v.includes("runs repo code (org/actions/build-project@v1) while holding id-token: write")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", idTokenRepoCodeFixture))
+);
+
+const idTokenCleanFixture = `
+on:
+    workflow_call:
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - name: Publish
+              run: npm publish --ignore-scripts
+`;
+ok(
+	"fixture: an id-token job whose only commands are the publish itself passes",
+	violationsFor("x/.github/workflows/w.yml", idTokenCleanFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", idTokenCleanFixture))
+);
+
+const idTokenRunCodeFixture = `
+on:
+    workflow_call:
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - name: Build
+              run: npm run build:ci
+`;
+ok(
+	"fixture: a job holding id-token: write running an inline repo-code script is flagged",
+	violationsFor("x/.github/workflows/w.yml", idTokenRunCodeFixture).some((v) =>
+		v.includes("runs a repo-code script while holding id-token: write")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", idTokenRunCodeFixture))
+);
+
+const packNoIgnoreFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - name: Pack
+              run: npm pack ./dist-packages/x --pack-destination out
+`;
+ok(
+	"fixture: npm pack with the credential in reach and no ignore-scripts is flagged",
+	violationsFor("x/.github/workflows/w.yml", packNoIgnoreFixture).some((v) =>
+		v.includes("runs 'npm pack' with the credential in reach and without the ignore-scripts flag")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", packNoIgnoreFixture))
+);
+
+const pmVarPackFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Pack
+              env:
+                PM: pnpm
+              run: $PM pack ./dist-packages/x --pack-destination out
+`;
+ok(
+	"fixture: a pack held in a shell variable is flagged",
+	violationsFor("x/.github/workflows/w.yml", pmVarPackFixture).some((v) => v.includes("runs '$PM pack' with the credential in reach")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", pmVarPackFixture))
+);
+
+const flaggedPackFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - name: Pack
+              run: npm --silent pack ./dist-packages/x --pack-destination out
+`;
+ok(
+	"fixture: npm --silent pack with the credential in reach and no ignore-scripts is flagged",
+	violationsFor("x/.github/workflows/w.yml", flaggedPackFixture).some((v) =>
+		v.includes("runs 'npm --silent pack' with the credential in reach")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", flaggedPackFixture))
+);
+
+const disabledFlagFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            id-token: write
+        steps:
+            - name: Pack
+              run: npm pack ./dist-packages/x --ignore-scripts=false
+`;
+ok(
+	"fixture: --ignore-scripts=false does not satisfy the rule",
+	violationsFor("x/.github/workflows/w.yml", disabledFlagFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", disabledFlagFixture))
+);
+
+const otherSegmentFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Pack
+              run: npm ci && npm pack ./dist-packages/x
+`;
+ok(
+	"fixture: the flag in a different && segment does not satisfy the rule",
+	violationsFor("x/.github/workflows/w.yml", otherSegmentFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", otherSegmentFixture))
+);
+
+const yarnBerryEnvFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Pack
+              env:
+                YARN_ENABLE_SCRIPTS: "false"
+              run: yarn pack ./dist-packages/x
+`;
+ok(
+	"fixture: YARN_ENABLE_SCRIPTS=false satisfies the rule",
+	violationsFor("x/.github/workflows/w.yml", yarnBerryEnvFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", yarnBerryEnvFixture))
+);
+
+const commentOnlyFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Pack
+              run: |
+                # npm pack was moved to the unprivileged pack job
+                echo done
+`;
+ok(
+	"fixture: a pack that only appears in a comment is ignored",
+	violationsFor("x/.github/workflows/w.yml", commentOnlyFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", commentOnlyFixture))
+);
+
+const packEnvIgnoreFixture = `
+on:
+    workflow_call:
+jobs:
+    extras:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Pack
+              env:
+                npm_config_ignore_scripts: "true"
+              run: pnpm pack ./dist-packages/x --pack-destination out
+`;
+ok(
+	"fixture: the ignore-scripts env satisfies the rule",
+	violationsFor("x/.github/workflows/w.yml", packEnvIgnoreFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", packEnvIgnoreFixture))
+);
+
+const unprivilegedPackFixture = `
+on:
+    workflow_call:
+jobs:
+    pack:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Pack
+              run: npm pack ./dist-packages/x --pack-destination out
+`;
+ok(
+	"fixture: npm pack in a job with no credential at all passes",
+	violationsFor("x/.github/workflows/w.yml", unprivilegedPackFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", unprivilegedPackFixture))
+);
+
 const allowlistEscapeFixture = `
 jobs:
     build:
@@ -1205,9 +1616,133 @@ const collectActions = (dir) => {
 };
 collectActions(actionsDir);
 
+// ── Reusable job permissions must be within every caller's grant ────────────
+// GitHub rejects a called workflow at startup when any job in it asks for a
+// scope the caller didn't grant — even a job that will be skipped.
+
+const LEVELS = { read: 1, write: 2 };
+const parsePermissionBlock = (node) => {
+	const scopes = new Map();
+	if (!node || node.t !== "map") return scopes;
+	for (const { key, val } of node.entries) {
+		const value = val && val.t === "scalar" ? val.value.trim() : "";
+		if (
+			key === "contents" ||
+			key === "packages" ||
+			key === "pages" ||
+			key === "id-token" ||
+			key === "attestations" ||
+			key === "issues" ||
+			key === "pull-requests" ||
+			key === "actions" ||
+			key === "checks" ||
+			key === "deployments" ||
+			key === "statuses" ||
+			key === "discussions" ||
+			key === "security-events"
+		) {
+			if (value === "read" || value === "write") scopes.set(key, LEVELS[value]);
+		}
+	}
+	return scopes;
+};
+const isContentsReadOnly = (scopes) => scopes.size === 1 && scopes.get("contents") === LEVELS.read;
+
+function checkReusablePermissionSubsets(violations) {
+	// Caller grants: every workflow (own workflows + examples) that calls a
+	// reusable, keyed by the reusable's file name. A caller with no
+	// permissions of its own inherits the default token (permissive), so it
+	// covers everything.
+	const callerGrants = new Map(); // reusable file base name -> Map[] (one per distinct caller grant)
+	const collect = (dir) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const p = path.join(dir, entry.name);
+			if (entry.isDirectory()) collect(p);
+			else if (entry.name.endsWith(".yml") || entry.name.endsWith(".yaml")) {
+				let root;
+				try {
+					root = parseYaml(readFileSync(p, "utf8"));
+				} catch {
+					continue;
+				}
+				const wfPerms = root.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+				const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+				if (!jobs) continue;
+				for (const { val: job } of jobs.val.entries) {
+					if (!job || job.t !== "map") continue;
+					// A reusable call sits at the JOB level (`jobs.<name>.uses:`);
+					// steps can also call reusables (workflow-level `uses:`), so
+					// check both.
+					const jobUses = job.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+					const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+					const usesValues = [];
+					if (jobUses) usesValues.push(jobUses.val.value);
+					for (const step of stepsEntry ? stepsEntry.val.items : []) {
+						if (!step || step.t !== "map") continue;
+						const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+						if (usesEntry) usesValues.push(usesEntry.val.value);
+					}
+					for (const usesValue of usesValues) {
+						const match = usesValue.match(/\.github\/workflows\/(reusable-[\w-]+)\.yml@/);
+						if (!match) continue;
+						const jobPerms = job.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+						const block = jobPerms || wfPerms;
+						const grant = block ? parsePermissionBlock(block.val) : null;
+						const list = callerGrants.get(`${match[1]}.yml`) || [];
+						// Deduplicate identical grant shapes (many callers share one).
+						const key = grant ? JSON.stringify([...grant.entries()]) : "default";
+						if (!list.some((g) => g.key === key)) list.push({ key, grant });
+						callerGrants.set(`${match[1]}.yml`, list);
+					}
+				}
+			}
+		}
+	};
+	collect(workflowsDir);
+	collect(path.join(here, "..", "..", "examples"));
+
+	for (const name of readdirSync(workflowsDir).sort()) {
+		if (!name.startsWith("reusable-") || !(name.endsWith(".yml") || name.endsWith(".yaml"))) continue;
+		const grants = callerGrants.get(name);
+		if (!grants) continue; // no caller template on this branch — nothing to check against
+		let root;
+		try {
+			root = parseYaml(readFileSync(path.join(workflowsDir, name), "utf8"));
+		} catch {
+			continue;
+		}
+		const wfPerms = root.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+		const blocks = [];
+		if (wfPerms) blocks.push(["<workflow-level>", parsePermissionBlock(wfPerms.val)]);
+		const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+		if (jobs) {
+			for (const { key: jobName, val: job } of jobs.val.entries) {
+				if (!job || job.t !== "map") continue;
+				const permEntry = job.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+				if (permEntry) blocks.push([jobName, parsePermissionBlock(permEntry.val)]);
+			}
+		}
+		for (const [jobName, scopes] of blocks) {
+			if (isContentsReadOnly(scopes)) continue; // a subset of any grant
+			for (const { grant } of grants) {
+				if (!grant) continue; // a permissive (default-token) caller covers everything
+				for (const [scope, level] of scopes) {
+					if ((grant.get(scope) || 0) < level) {
+						violations.push(
+							`${path.join(workflowsDir, name)}: job '${jobName}' asks for ${scope}: ${level === LEVELS.write ? "write" : "read"} that a documented caller does not grant`
+						);
+					}
+				}
+			}
+		}
+	}
+}
+
 const violations = [];
 for (const file of files) scanFile(file, readFileSync(file, "utf8"), violations);
+checkReusablePermissionSubsets(violations);
 checkDeadAllowlistEntries(violations);
+checkDeadIdTokenAllowlistEntries(violations);
 
 if (violations.length) {
 	console.log(`\n${violations.length} credential-scope violation(s):`);
