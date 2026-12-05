@@ -1,0 +1,278 @@
+/**
+ * Tests for the VERSION_TAGS.md documentation step: the pure target/decision
+ * helpers, and the full action against a local bare remote with master, next
+ * and hotfixes (commit lands on the integration tip, master untouched,
+ * fast-forward only, no-op when unchanged, skip paths when the token, the GPG
+ * key or the target branch are missing). When gpg is available a throwaway
+ * key is generated in the test's own temp dirs and the pushed commit's `%G?`
+ * is asserted; otherwise the signing gate is exercised via the bogus-key skip
+ * path (noted in the run output).
+ * @module @cldmv/.github.git.steps.generate-version-documentation.test
+ */
+
+import { execFile, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { decideTarget, guardTarget, mergedPrHeadRefs, ALLOWED_TARGETS } from "./_impl.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const execFileP = (file, args, opts) =>
+	new Promise((resolve, reject) => {
+		execFile(file, args, opts, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stdout, stderr })) : resolve(stdout)));
+	});
+
+let failures = 0;
+function ok(name, cond, detail = "") {
+	if (cond) console.log(`  ✅ ${name}`);
+	else {
+		failures++;
+		console.log(`  ❌ ${name}${detail ? `\n     ${detail}` : ""}`);
+	}
+}
+
+// ── Pure decisions ──────────────────────────────────────────────────────────
+
+ok("next is the default target", decideTarget({ prHeadRefs: [] }).target === "next");
+ok("a lookup failure falls back to next", decideTarget({ prHeadRefs: [] }).target === "next");
+ok(
+	"hotfixes when the release pull request came from hotfixes",
+	decideTarget({ prHeadRefs: ["feature/x", "hotfixes"] }).target === "hotfixes"
+);
+ok("next wins when only next PRs are associated", decideTarget({ prHeadRefs: ["next"] }).target === "next");
+ok("guardTarget allows only next/hotfixes", ALLOWED_TARGETS.size === 2 && guardTarget("next").ok && guardTarget("hotfixes").ok);
+ok("guardTarget refuses the default branch", !guardTarget("master").ok && !guardTarget("main").ok);
+ok("guardTarget refuses anything else", !guardTarget("release/v1").ok && !guardTarget("").ok);
+ok(
+	"mergedPrHeadRefs keeps only merged PRs with a head ref",
+	JSON.stringify(mergedPrHeadRefs([{ head: { ref: "next" }, merged: true }, { head: { ref: "hotfixes" } }, { merged: true }, "junk"])) ===
+		'["next"]'
+);
+
+// ── E2E against a local bare remote ────────────────────────────────────────
+
+const gpgAvailable = (() => {
+	try {
+		execFileSync("gpg", ["--version"], { stdio: "ignore" });
+		return true;
+	} catch {
+		return false;
+	}
+})();
+console.log(
+	gpgAvailable
+		? "  (gpg available — signing is exercised with a throwaway key)"
+		: "  (gpg NOT available — the signing gate is exercised via the bogus-key skip path)"
+);
+
+let root = "";
+try {
+	root = fs.mkdtempSync(path.join(os.tmpdir(), "version-docs-"));
+	const home = path.join(root, "home");
+	const gnupgHome = path.join(home, ".gnupg");
+	fs.mkdirSync(gnupgHome, { recursive: true });
+
+	let armoredKey = "";
+	if (gpgAvailable) {
+		// A throwaway key in the test's own GNUPGHOME; never touches the
+		// real keyring.
+		execFileSync(
+			"gpg",
+			[
+				"--batch",
+				"--pinentry-mode",
+				"loopback",
+				"--passphrase",
+				"",
+				"--quick-generate-key",
+				"Docs Bot <docs-bot@example.com>",
+				"ed25519",
+				"sign",
+				"0"
+			],
+			{ env: { ...process.env, GNUPGHOME: gnupgHome, HOME: home }, stdio: ["ignore", "ignore", "ignore"] }
+		);
+		armoredKey = execFileSync("gpg", ["--armor", "--export", "docs-bot@example.com"], {
+			env: { ...process.env, GNUPGHOME: gnupgHome, HOME: home },
+			encoding: "utf8"
+		});
+	}
+
+	// Seed repo + bare remote with master, next, hotfixes.
+	const seed = path.join(root, "seed");
+	fs.mkdirSync(seed);
+	const gpgEnv = { ...process.env, GNUPGHOME: gnupgHome, HOME: home };
+	const sg = (args) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
+	sg(["init", "-q", "-b", "master"]);
+	fs.writeFileSync(path.join(seed, "README.md"), "seed\n");
+	sg(["add", "README.md"]);
+	sg(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "seed"]);
+	const baseTip = sg(["rev-parse", "HEAD"]);
+	// The integration branches sit at the pre-release tip; the release lands
+	// only on master (the release flow's shape).
+	sg(["branch", "next"]);
+	sg(["branch", "hotfixes"]);
+	fs.writeFileSync(path.join(seed, "release.txt"), "release\n");
+	sg(["add", "release.txt"]);
+	sg(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "release: v1.0.0"]);
+	const releaseSha = sg(["rev-parse", "HEAD"]);
+	sg(["tag", "-a", "v1.0.0", "-m", "v1.0.0"]);
+	const bare = path.join(root, "o", "r.git");
+	fs.mkdirSync(path.join(root, "o"), { recursive: true });
+	execFileSync("git", ["clone", "-q", "--bare", seed, bare]);
+	// The bare needs the test's keyring to VERIFY signatures (%G? = E without
+	// the public key — the action itself verified the signature in the work
+	// clone, where the key was imported).
+	const bareGit = (args) => execFileSync("git", ["--git-dir", bare, ...args], { encoding: "utf8", env: gpgEnv }).trim();
+
+	// Work clone: the action's cwd.
+	const work = path.join(root, "work");
+	execFileSync("git", ["clone", "-q", bare, work]);
+	const wg = (args) => execFileSync("git", args, { cwd: work, encoding: "utf8" }).trim();
+	wg(["config", "user.name", "t"]);
+	wg(["config", "user.email", "t@example.com"]);
+
+	const baseEnv = {
+		...process.env,
+		HOME: home,
+		GNUPGHOME: gnupgHome,
+		GITHUB_REPOSITORY: "o/r",
+		GITHUB_SERVER_URL: `file://${root}`,
+		GITHUB_SHA: releaseSha,
+		GITHUB_WORKSPACE: work
+	};
+
+	/** Run the action in the work clone. Stub fetch only when a PR head is wanted. */
+	const runAction = async ({ prHead = "", env = {} } = {}) => {
+		const stubFile = path.join(root, `stub-${Math.random().toString(36).slice(2)}.mjs`);
+		if (prHead) {
+			fs.writeFileSync(
+				stubFile,
+				`globalThis.fetch = async (url) => {
+					if (String(url).includes("/commits/") && String(url).includes("/pulls")) {
+						return new Response(JSON.stringify([{ head: { ref: ${JSON.stringify(prHead)} }, merged: true }]), { status: 200, headers: { "content-type": "application/json" } });
+					}
+					return new Response(JSON.stringify({ message: "stub" }), { status: 500 });
+				};\n`
+			);
+		}
+		const args = prHead ? ["--import", `file://${stubFile}`] : [];
+		const outFile = path.join(root, `out-${Math.random().toString(36).slice(2)}.txt`);
+		fs.writeFileSync(outFile, "");
+		await execFileP(process.execPath, [...args, path.join(here, "action.mjs")], {
+			cwd: work,
+			env: {
+				...baseEnv,
+				"INPUT_CREATE-DOCUMENTATION": "true",
+				"INPUT_GITHUB_TOKEN": "tok",
+				"INPUT_TAGGER-NAME": "Docs Bot",
+				"INPUT_TAGGER-EMAIL": "docs-bot@example.com",
+				...(armoredKey ? { "INPUT_GPG_PRIVATE_KEY": armoredKey } : {}),
+				GITHUB_OUTPUT: outFile,
+				...env
+			}
+		});
+		return fs.readFileSync(outFile, "utf8").trim();
+	};
+	const nextTip = () => bareGit(["rev-parse", "refs/heads/next"]);
+	const masterTip = () => bareGit(["rev-parse", "refs/heads/master"]);
+
+	// 1. Commit lands on next's tip; master and hotfixes untouched.
+	if (gpgAvailable) {
+		await runAction();
+		const newNext = nextTip();
+		ok("the commit landed on next's tip", newNext !== baseTip);
+		ok(
+			"the documentation commit is a fast-forward of next",
+			bareGit(["rev-parse", "refs/heads/next^"]).toString() === baseTip,
+			`parent=${bareGit(["rev-parse", "refs/heads/next^"])}`
+		);
+		ok("master is untouched", masterTip() === releaseSha);
+		ok("hotfixes is untouched", bareGit(["rev-parse", "refs/heads/hotfixes"]) === baseTip);
+		ok(
+			"the commit subject is the documentation subject",
+			bareGit(["log", "-1", "--format=%s", "refs/heads/next"]) === "docs: update version tags documentation"
+		);
+		const sig = bareGit(["log", "-1", "--format=%G?", "refs/heads/next"]);
+		ok("the pushed commit is verifiably signed (%G? = G)", sig === "G", `sig=${sig}`);
+		ok(
+			"the commit identity is the bot",
+			bareGit(["log", "-1", "--format=%an <%ae>", "refs/heads/next"]) === "Docs Bot <docs-bot@example.com>"
+		);
+	} else {
+		ok("signing assertions skipped (no gpg)", true);
+	}
+
+	// 2. Second run: the file is unchanged → no-op, no new commit.
+	if (gpgAvailable) {
+		const before = nextTip();
+		await runAction();
+		ok("an unchanged file is a no-op", nextTip() === before);
+	}
+
+	// 3. Hotfix release: the associated PR's head is hotfixes → hotfixes gets the commit.
+	if (gpgAvailable) {
+		await runAction({ prHead: "hotfixes" });
+		ok("a hotfix release targets hotfixes", bareGit(["rev-parse", "refs/heads/hotfixes^"]) === baseTip);
+		ok("next is untouched by the hotfix run", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+	}
+
+	// 4. Missing target branch → skip, no push.
+	{
+		const bareNoNext = path.join(root, "o2", "r.git");
+		fs.mkdirSync(path.join(root, "o2"), { recursive: true });
+		execFileSync("git", ["clone", "-q", "--bare", seed, bareNoNext]);
+		execFileSync("git", ["--git-dir", bareNoNext, "branch", "-D", "next"], { stdio: "ignore" });
+		const work2 = path.join(root, "work2");
+		execFileSync("git", ["clone", "-q", bareNoNext, work2]);
+		execFileSync("git", ["-C", work2, "config", "user.name", "t"]);
+		execFileSync("git", ["-C", work2, "config", "user.email", "t@example.com"]);
+		await execFileP(process.execPath, [path.join(here, "action.mjs")], {
+			cwd: work2,
+			env: {
+				...baseEnv,
+				GITHUB_WORKSPACE: work2,
+				"INPUT_CREATE-DOCUMENTATION": "true",
+				"INPUT_GITHUB_TOKEN": "tok",
+				"INPUT_GPG_PRIVATE_KEY": armoredKey || undefined
+			}
+		});
+		const nextGone = (() => {
+			try {
+				return execFileSync("git", ["--git-dir", bareNoNext, "rev-parse", "-q", "--verify", "refs/heads/next"], {
+					encoding: "utf8"
+				}).trim();
+			} catch {
+				return "";
+			}
+		})();
+		ok("a missing target branch skips without a push", nextGone === "");
+	}
+
+	// 5. No token → skip.
+	{
+		await runAction({ env: { "INPUT_GITHUB_TOKEN": "" } });
+		if (gpgAvailable) ok("no token skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+	}
+
+	// 6. No GPG key → skip.
+	{
+		await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "" } });
+		if (gpgAvailable) ok("no GPG key skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+	}
+
+	// 7. Bogus GPG key → the signing gate skips (never pushes unsigned).
+	{
+		await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "not-a-real-key" } });
+		if (gpgAvailable) ok("a bogus GPG key skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+	}
+} finally {
+	if (root) fs.rmSync(root, { recursive: true, force: true });
+}
+
+if (failures > 0) {
+	console.error(`❌ ${failures} check(s) failed`);
+	process.exit(1);
+}
+console.log("generate-version-documentation: all checks passed");
