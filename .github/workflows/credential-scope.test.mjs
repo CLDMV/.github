@@ -540,14 +540,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "summarizes tag-health results from a persisted checkout; the job pushes nothing"
 	},
 	{
-		match: /^reusable-tag-health\.yml:unified-update-major-minor$/,
-		reason: "checks out with a persisted credential to align the major version tags; tag pushes authenticate with their own App token"
-	},
-	{
-		match: /^reusable-tag-health\.yml:unified-fix-orphaned-tags$/,
-		reason: "checks out with a persisted credential to fix orphaned tags; tag pushes authenticate with their own App token"
-	},
-	{
 		match: /^workflow-hotfixes-release\.yml:create$/,
 		reason: "checks out with a persisted credential to assemble the release PR; PR writes go through the API with their own token"
 	},
