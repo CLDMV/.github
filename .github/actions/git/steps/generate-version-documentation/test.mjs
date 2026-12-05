@@ -265,6 +265,15 @@ try {
 	// 7. Bogus GPG key → the signing gate skips (never pushes unsigned).
 	{
 		await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "not-a-real-key" } });
+
+		// 7b. No bot identity → skip, even with a valid token and key: the
+		// documentation commit is never made under the runner's identity.
+		{
+			await runAction({ env: { "INPUT_TAGGER-NAME": "" } });
+			if (gpgAvailable) ok("an empty tagger name skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+			await runAction({ env: { "INPUT_TAGGER-EMAIL": "" } });
+			if (gpgAvailable) ok("an empty tagger email skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+		}
 		if (gpgAvailable) ok("a bogus GPG key skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
 	}
 
