@@ -1,6 +1,6 @@
 # Lint & format: post-merge CI autofix + precommit hook
 
-CLDMV CI applies lint and format fixes **post-merge, on the integration branch** — when a feature PR squash-merges into `next` (or `hotfixes`), CI runs the fixers and opens (or updates) one rolling **pull request** per integration branch carrying the fixes. Nothing commits straight to `next` / `hotfixes`. It does **not** run on feature PRs and **not** on the release to `master`. A local **precommit hook** gives developers fast feedback by reporting and failing (never writing). Both are graceful: a repo with no lint/format scripts is unaffected.
+CLDMV CI applies lint and format fixes **post-merge, on the integration branch** — when a feature PR merges into `next` (or `hotfixes`), CI runs the fixers and opens (or updates) one rolling **pull request** per integration branch carrying the fixes. Nothing commits straight to `next` / `hotfixes`. It does **not** run on feature PRs and **not** on the release to `master`. A local **precommit hook** gives developers fast feedback by reporting and failing (never writing). Both are graceful: a repo with no lint/format scripts is unaffected.
 
 ## How the CI autofix works
 

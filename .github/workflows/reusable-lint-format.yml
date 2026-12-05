@@ -3,7 +3,7 @@ name: "🎨 Lint & Format (Reusable)"
 
 # Reusable workflow: lint + format AUTOFIX, run POST-MERGE on an integration
 # branch (next / hotfixes) — never on feature PRs and never on the release to
-# master. When a feature PR squash-merges into next/hotfixes, this applies safe
+# master. When a feature PR merges into next/hotfixes, this applies safe
 # fixes (prettier --write, eslint --fix), commits them bot-signed onto a rolling
 # autofix branch (style/autofix for next, style/autofix-hotfixes for hotfixes)
 # and force-pushes it, keeping ONE pull request per integration branch up to

@@ -276,13 +276,13 @@ jobs:
             # browser_test_command: "npm run test:browser"
             # browser_install_command: "npx playwright install --with-deps chromium-headless-shell"  # optional, runs before the build
             # ── Lint & format (autofix gate) ──────────────────────────────────
-            # The lint-format job applies safe fixes (prettier --write, eslint --fix)
-            # and opens them as a pull request into the integration branch; on fork
-            # PRs / integration branches it runs the check variants and fails with a
-            # fix hint. Every command uses `--if-present`, so a repo with no such
-            # script is a graceful
-            # no-op. Add the scripts to package.json to opt in; override a command for
-            # a monorepo-aware invocation; or set empty ("") to disable that phase.
+            # The lint-format job applies safe fixes (prettier --write, eslint
+            # --fix) and opens them as a pull request into the integration branch;
+            # on fork PRs / integration branches it runs the check variants and
+            # fails with a fix hint. Every command uses `--if-present`, so a repo
+            # with no such script is a graceful no-op. Add the scripts to
+            # package.json to opt in; override a command for a monorepo-aware
+            # invocation; or set empty ("") to disable that phase.
             format_command: ${{ github.event.inputs.format_command || 'npm run format --if-present' }}
             lint_fix_command: ${{ github.event.inputs.lint_fix_command || 'npm run lint:fix --if-present' }}
             lint_command: ${{ github.event.inputs.lint_command || 'npm run lint --if-present' }}
