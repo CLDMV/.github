@@ -418,6 +418,29 @@ try {
 		"AUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
 	);
 	runPost(outside.state);
+
+	console.log("end to end — only a real App token is revoked:");
+	writeFileSync(pnpmLog, "");
+	const revoke = runAction({
+		"workspace-repo": "CLDMV/electron",
+		"workspace-members": "CLDMV/rummage",
+		token: "tok",
+		"revoke-token": "true"
+	});
+	eq("the App-token run exits 0", revoke.res.status, 0);
+	eq(
+		"…and revokes the token after the fetches (the file:// server has no API, so the revoke warns)",
+		revoke.res.stdout.includes("::warning::installation token revoke failed"),
+		true
+	);
+	const noRevoke = runAction({
+		"workspace-repo": "CLDMV/electron",
+		"workspace-members": "CLDMV/rummage",
+		token: "tok",
+		"revoke-token": "false"
+	});
+	eq("the GitHub-token-fallback run exits 0", noRevoke.res.status, 0);
+	eq("…and does not revoke", noRevoke.res.stdout.includes("installation token revoke"), false);
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

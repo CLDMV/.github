@@ -7,11 +7,13 @@
 
 /**
  * The REST API base for a git server URL (github.com → api.github.com, a
- * GitHub Enterprise Server host keeps its own /api/v3).
+ * GitHub Enterprise Server host keeps its own /api/v3). GITHUB_API_URL wins
+ * when the runner provides it.
  * @param {string} serverUrl
  * @returns {string}
  */
 export function apiBase(serverUrl) {
+	if (process.env.GITHUB_API_URL) return String(process.env.GITHUB_API_URL).replace(/\/+$/, "");
 	const base = String(serverUrl || "https://github.com").replace(/\/+$/, "");
 	if (base === "https://github.com" || base === "http://github.com") return "https://api.github.com";
 	return `${base}/api/v3`;

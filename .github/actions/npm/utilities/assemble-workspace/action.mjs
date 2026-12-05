@@ -231,46 +231,51 @@ try {
 	// Saved first so the post step cleans up a half-assembled umbrella too.
 	saveState("root", root);
 
-	// 1. umbrella
-	console.log(`📦 Assembling ${plan.umbrella.owner}/${plan.umbrella.repo} at ${root}`);
-	const fetched = [fetchRepo(serverUrl, token, plan.umbrella, root)];
-	if (!existsSync(join(root, "pnpm-lock.yaml"))) {
-		throw new Error(
-			`${plan.umbrella.owner}/${plan.umbrella.repo} has no pnpm-lock.yaml at its root; a frozen install needs the committed umbrella lockfile`
-		);
-	}
-	if (!existsSync(join(root, "pnpm-workspace.yaml"))) {
-		throw new Error(`${plan.umbrella.owner}/${plan.umbrella.repo} has no pnpm-workspace.yaml at its root`);
-	}
-
-	// 2. members
-	for (const m of plan.members) {
-		const dest = join(root, m.path);
-		if (nonEmptyDir(dest)) throw new Error(`'${m.path}' already exists in the umbrella; it can't take ${m.owner}/${m.repo}`);
-		fetched.push(fetchRepo(serverUrl, token, m, dest));
-	}
-
-	// 3. the calling repo's checkout
-	if (nonEmptyDir(memberDir)) throw new Error(`workspace-path '${plan.callerPath}' already exists in the umbrella`);
-	rmSync(memberDir, { recursive: true, force: true });
-	mkdirSync(dirname(memberDir), { recursive: true });
+	// The fetches and the checkout move are the only consumers of the App
+	// token: whatever happens to them, the token is revoked in the finally
+	// below, before the install (and any repo code) runs. Only a real App
+	// token may be revoked (the revoke-token input); a GitHub-token fallback
+	// must stay valid. A failed revoke warns and continues.
+	const fetched = [];
 	try {
-		renameSync(workspace, memberDir);
-	} catch (error) {
-		if (error.code !== "EXDEV") throw error;
-		cpSync(workspace, memberDir, { recursive: true, verbatimSymlinks: true });
-		rmSync(workspace, { recursive: true, force: true });
-	}
-	symlinkSync(memberDir, workspace, "dir");
-	saveState("workspace", workspace);
-	saveState("member_dir", memberDir);
-	console.log(`  ✓ ${process.env.GITHUB_REPOSITORY} (this checkout) → ${memberDir}`);
-	console.log(`  ↪ ${workspace} now links to it; later steps run from the member's folder`);
+		// 1. umbrella
+		console.log(`📦 Assembling ${plan.umbrella.owner}/${plan.umbrella.repo} at ${root}`);
+		fetched.push(fetchRepo(serverUrl, token, plan.umbrella, root));
+		if (!existsSync(join(root, "pnpm-lock.yaml"))) {
+			throw new Error(
+				`${plan.umbrella.owner}/${plan.umbrella.repo} has no pnpm-lock.yaml at its root; a frozen install needs the committed umbrella lockfile`
+			);
+		}
+		if (!existsSync(join(root, "pnpm-workspace.yaml"))) {
+			throw new Error(`${plan.umbrella.owner}/${plan.umbrella.repo} has no pnpm-workspace.yaml at its root`);
+		}
 
-	// The App token was only needed for the fetches above; revoke it before
-	// the install (and any repo code) runs. A failed revoke warns and
-	// continues.
-	await revokeInstallationToken(fetch, serverUrl, token);
+		// 2. members
+		for (const m of plan.members) {
+			const dest = join(root, m.path);
+			if (nonEmptyDir(dest)) throw new Error(`'${m.path}' already exists in the umbrella; it can't take ${m.owner}/${m.repo}`);
+			fetched.push(fetchRepo(serverUrl, token, m, dest));
+		}
+
+		// 3. the calling repo's checkout
+		if (nonEmptyDir(memberDir)) throw new Error(`workspace-path '${plan.callerPath}' already exists in the umbrella`);
+		rmSync(memberDir, { recursive: true, force: true });
+		mkdirSync(dirname(memberDir), { recursive: true });
+		try {
+			renameSync(workspace, memberDir);
+		} catch (error) {
+			if (error.code !== "EXDEV") throw error;
+			cpSync(workspace, memberDir, { recursive: true, verbatimSymlinks: true });
+			rmSync(workspace, { recursive: true, force: true });
+		}
+		symlinkSync(memberDir, workspace, "dir");
+		saveState("workspace", workspace);
+		saveState("member_dir", memberDir);
+		console.log(`  ✓ ${process.env.GITHUB_REPOSITORY} (this checkout) → ${memberDir}`);
+		console.log(`  ↪ ${workspace} now links to it; later steps run from the member's folder`);
+	} finally {
+		if (getBooleanInput("revoke-token")) await revokeInstallationToken(fetch, serverUrl, token);
+	}
 
 	// 4. frozen install at the umbrella root
 	if (getBooleanInput("install", true)) {

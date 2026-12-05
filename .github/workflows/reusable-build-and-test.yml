@@ -261,6 +261,9 @@ jobs:
         steps:
             - name: Checkout code
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  # The docs job pushes nothing; it needs no checkout credential.
+                  persist-credentials: "false"
             - name: Setup Node.js
               uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
             - name: Install dependencies

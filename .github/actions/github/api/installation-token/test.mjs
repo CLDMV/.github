@@ -25,9 +25,13 @@ function eq(name, got, want) {
 	}
 }
 
+delete process.env.GITHUB_API_URL;
 eq("github.com maps to the public API", apiBase("https://github.com"), "https://api.github.com");
 eq("a trailing slash is normalized", apiBase("https://github.com/"), "https://api.github.com");
 eq("an Enterprise host keeps its own API path", apiBase("https://ghe.example.com"), "https://ghe.example.com/api/v3");
+process.env.GITHUB_API_URL = "http://ghe.example.com/api/v3";
+eq("GITHUB_API_URL wins over the server-URL mapping", apiBase("https://github.com"), "http://ghe.example.com/api/v3");
+delete process.env.GITHUB_API_URL;
 
 const requests = [];
 const server = createServer((req, res) => {

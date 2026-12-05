@@ -25,6 +25,10 @@ inputs:
     description: "Run the frozen pnpm install after assembling (default true)."
     required: false
     default: "true"
+  revoke-token:
+    description: "Whether the fetch token came from the bot App (create-app-token's using_app_token output). The token is revoked after the fetches only when true — a GitHub-token fallback must not be revoked."
+    required: false
+    default: ""
 
 outputs:
   root:

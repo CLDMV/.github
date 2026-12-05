@@ -116,9 +116,12 @@ runs:
         token: ${{ steps.embedded-tests-token.outputs.token }}
 
     # The token was only needed for the fetch above; revoke it before any
-    # install or repo code runs. Warns, never fails the job.
+    # install or repo code runs — but only a real App token: the token output
+    # falls back to the workflow's GITHUB_TOKEN when no App secrets exist,
+    # and that one must not be revoked. Warns, never fails the job.
     - name: Revoke the embedded-tests App token
-      if: always()
+      if: always() && steps.embedded-tests-token.outputs.using_app_token == 'true'
+      shell: bash
       env:
         EMBEDDED_TESTS_TOKEN: ${{ steps.embedded-tests-token.outputs.token }}
       run: node "${{ github.action_path }}/revoke-embedded-token.mjs"
