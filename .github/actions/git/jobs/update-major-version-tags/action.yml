@@ -153,17 +153,16 @@ runs:
     - name: Generate version documentation
       if: inputs.create-documentation == 'true' && steps.update-tags.outputs.updated == 'true'
       uses: CLDMV/.github/.github/actions/git/steps/generate-version-documentation@v4
-      env:
-        # The VERSION_TAGS.md commit is deliberately pushed as the workflow
-        # GITHUB_TOKEN (unsigned, `action@github.com`, straight to the default
-        # branch) — the identity it had before this change set. Moving it to the
-        # App token is a behaviour change that waits on the maintainer's
-        # decision; until then the documentation push keeps the default-token
-        # identity on purpose.
-        GITHUB_TOKEN: ${{ github.token }}
-        GH_TOKEN: ${{ github.token }}
       with:
         create-documentation: ${{ inputs.create-documentation }}
+        # The job's App token (contents + workflows): the documentation commit
+        # is bot-signed and pushed to the integration branch with it — never
+        # with the workflow token, and never unsigned.
+        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN }}
+        tagger-name: ${{ inputs.tagger_name }}
+        tagger-email: ${{ inputs.tagger_email }}
+        gpg_private_key: ${{ inputs.gpg_private_key }}
+        gpg_passphrase: ${{ inputs.gpg_passphrase }}
 
     - name: Create summary
       shell: bash

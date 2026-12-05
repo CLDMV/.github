@@ -20,6 +20,21 @@ inputs:
     description: "Whether to create version documentation"
     required: false
     default: "true"
+  github_token:
+    description: "The job's App token (contents write). Documentation commits are never pushed with the workflow token or unsigned."
+    required: false
+  tagger-name:
+    description: "Bot identity for the signed documentation commit"
+    required: false
+  tagger-email:
+    description: "Bot identity for the signed documentation commit"
+    required: false
+  gpg_private_key:
+    description: "ASCII-armored bot GPG private key for the signed commit (absent = skip with a warning)"
+    required: false
+  gpg_passphrase:
+    description: "Passphrase for the bot GPG key (if protected)"
+    required: false
 
 runs:
   using: "node24"
