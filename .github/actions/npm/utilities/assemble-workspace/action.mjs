@@ -26,6 +26,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	readdirSync,
+	readFileSync,
 	renameSync,
 	symlinkSync,
 	cpSync,
@@ -33,7 +34,7 @@ import {
 	appendFileSync,
 	realpathSync
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { getInput, getBooleanInput, setOutputs, appendSummary } from "../../../common/common/core.mjs";
 import { enableCorepack } from "../corepack/enable.mjs";
 import { buildPlan, parseEnv, repoUrl, authArgs, installArgs, installEnv } from "./workspace.mjs";
@@ -72,15 +73,26 @@ function gitConfigs(root) {
 	const found = [];
 	const walk = (dir) => {
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (entry.name === ".git") {
+				const gitPath = join(dir, entry.name);
+				if (entry.isDirectory()) {
+					const cfg = join(gitPath, "config");
+					if (existsSync(cfg)) found.push(cfg);
+				} else if (entry.isFile()) {
+					// A worktree or submodule checkout: the .git file points at
+					// the real git dir elsewhere.
+					const match = readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
+					if (match) {
+						const gitdir = isAbsolute(match[1]) ? match[1] : join(dir, match[1]);
+						const cfg = join(gitdir, "config");
+						if (existsSync(cfg)) found.push(cfg);
+					}
+				}
+				continue;
+			}
 			if (!entry.isDirectory()) continue;
 			if (entry.name === "node_modules") continue;
-			const path = join(dir, entry.name);
-			if (entry.name === ".git") {
-				const cfg = join(path, "config");
-				if (existsSync(cfg)) found.push(cfg);
-			} else {
-				walk(path);
-			}
+			walk(join(dir, entry.name));
 		}
 	};
 	walk(root);
@@ -185,15 +197,17 @@ try {
 		// above. Drop those entries for the duration of the install and restore
 		// them afterwards, so no checkout carries a persisted credential while
 		// the install runs. (The fetched repos are authenticated per-command
-		// via authArgs, so they never have one.)
+		// via authArgs, so they never have one.) The unset loop sits inside the
+		// try so an unset that fails partway still restores every entry unset
+		// before it.
 		const saved = [];
-		for (const cfg of gitConfigs(root)) {
-			for (const { key, value } of listExtraheaders(cfg)) {
-				unsetConfigKey(cfg, key);
-				saved.push({ cfg, key, value });
-			}
-		}
 		try {
+			for (const cfg of gitConfigs(root)) {
+				for (const { key, value } of listExtraheaders(cfg)) {
+					unsetConfigKey(cfg, key);
+					saved.push({ cfg, key, value });
+				}
+			}
 			const args = installArgs();
 			console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);
 			execFileSync("pnpm", args, { cwd: realpathSync(root), stdio: "inherit", env: installEnv(process.env, env) });

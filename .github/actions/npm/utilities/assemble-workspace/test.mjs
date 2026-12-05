@@ -6,7 +6,18 @@
  * @module @cldmv/.github.npm.utilities.assemble-workspace.test
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, lstatSync, realpathSync, chmodSync } from "node:fs";
+import {
+	mkdtempSync,
+	mkdirSync,
+	writeFileSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	existsSync,
+	lstatSync,
+	realpathSync,
+	chmodSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -25,6 +36,14 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 let failures = 0;
+function check(name, condition, detail) {
+	if (condition) {
+		console.log(`  ✅ ${name}`);
+	} else {
+		failures++;
+		console.log(`  ❌ ${name}${detail ? `\n     ${detail}` : ""}`);
+	}
+}
 function eq(name, got, want) {
 	const g = JSON.stringify(got);
 	const w = JSON.stringify(want);
@@ -153,20 +172,30 @@ writeFileSync(
 	join(bin, "pnpm"),
 	// The 5th field counts persisted extraheader credentials left in the
 	// caller checkout's .git/config while the install runs (must be 0).
-	`#!/bin/sh\nn=$(git config --file "$PWD/claude-launcher/.git/config" --get-all 'http.https://example.com/.extraheader' 2>/dev/null | wc -l)\nprintf '%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$*" "$ELECTRON_SKIP_BINARY_DOWNLOAD" "$CLDMV_SKIP_FROZEN_LOCKFILE" "$n" >> "${pnpmLog}"\nexit "\${PNPM_EXIT:-0}"\n`
+	// The 5th field counts persisted extraheader credentials left in the
+	// caller checkout's git config while the install runs (must be 0). `git -C`
+	// resolves a `.git` pointer file the way git itself does, so the count is
+	// right for both a normal checkout and a worktree/submodule-style one.
+	`#!/bin/sh\nn=$(git -C "$PWD/claude-launcher" config --get-all 'http.https://example.com/.extraheader' 2>/dev/null | wc -l)\nprintf '%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$*" "$ELECTRON_SKIP_BINARY_DOWNLOAD" "$CLDMV_SKIP_FROZEN_LOCKFILE" "$n" >> "${pnpmLog}"\nexit "\${PNPM_EXIT:-0}"\n`
 );
 chmodSync(join(bin, "corepack"), 0o755);
 chmodSync(join(bin, "pnpm"), 0o755);
 
 let run = 0;
 /** Fresh caller checkout + runner dirs; runs action.mjs with the given inputs. */
-function runAction(inputs, extraEnv = {}) {
+function runAction(inputs, extraEnv = {}, opts = {}) {
 	const dir = join(tmp, `run${++run}`);
 	const workspace = join(dir, "work", "claude-launcher");
 	makeRepo(workspace, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "feat/x");
 	// Simulate what actions/checkout (persist-credentials, the default) leaves
 	// in a checkout: a persisted extraheader credential in .git/config.
 	g(workspace, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdA==");
+	if (opts.gitPointerFile) {
+		// Simulate a worktree/submodule-style checkout: .git is a file pointing
+		// at the real git dir elsewhere on disk.
+		renameSync(join(workspace, ".git"), join(dir, "real-git"));
+		writeFileSync(join(workspace, ".git"), `gitdir: ${join(dir, "real-git")}\n`);
+	}
 	const runnerTemp = join(dir, "_temp");
 	mkdirSync(runnerTemp);
 	const files = { GITHUB_STATE: join(dir, "state"), GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") };
@@ -288,6 +317,21 @@ try {
 		"AUTHORIZATION: basic dGVzdA=="
 	);
 	runPost(noInstall.state);
+
+	console.log("end to end — a .git pointer-file checkout (worktree / submodule style):");
+	writeFileSync(pnpmLog, "");
+	const pointer = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage" }, {}, { gitPointerFile: true });
+	const pointerRoot = join(pointer.runnerTemp, "cldmv-workspace");
+	eq("pointer-file checkout exits 0", pointer.res.status, 0);
+	const pointerLogLine = readFileSync(pnpmLog, "utf8").trim().split("\n").pop();
+	check("the pointer-file checkout's config is cleared during the install", pointerLogLine.endsWith("|0"), pointerLogLine);
+	eq(
+		"the pointer-file checkout's extraheader is restored after the install",
+		g(join(pointerRoot, "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader").toString().trim(),
+		"AUTHORIZATION: basic dGVzdA=="
+	);
+	runPost(pointer.state);
+	eq("post restores the pointer-file checkout too", lstatSync(pointer.workspace).isDirectory(), true);
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

@@ -18,11 +18,12 @@
 // workflows and action.yml files use: block mappings, block sequences
 // (including the compact `- key: value` form), block scalars (|, >, with the
 // -/+ chomping suffixes), single-line and multi-line quoted scalars, plain
-// scalars, and full-line and trailing comments. It does NOT cover: flow
-// collections ({a: b}, [a, b] — none of the scanned files use them for `env`
-// or `run`), YAML anchors and aliases, explicit tags, multiple documents, or
-// tab indentation. Parsing a file that used one of those would throw and fail
-// the test loudly rather than pass silently. Run: node credential-scope.test.mjs
+// scalars including their more-indented continuation lines, flow collections
+// spanning lines, and full-line and trailing comments. YAML anchors, aliases,
+// explicit tags and multiple documents are outside the subset and make the
+// parser throw, so a file using them fails the run loudly instead of being
+// scanned partially. Tab-indented files are also outside the subset. Run:
+// node credential-scope.test.mjs
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -84,9 +85,16 @@ export function parseYaml(text) {
 	const lines = text.split(/\r?\n/);
 	let i = 0;
 
-	// A plain (or flow) scalar's value can continue on more-indented lines.
-	function consumePlainContinuation(indent) {
-		while (i < lines.length && !isSkippable(lines[i]) && indentOf(lines[i]) > indent) i++;
+	// A plain scalar's value continues on more-indented lines; those lines are
+	// part of the value and must stay in it, or a `${{ }}` expression on one
+	// would be invisible to the checks.
+	function appendPlainContinuation(node, indent) {
+		while (i < lines.length && !isSkippable(lines[i]) && indentOf(lines[i]) > indent) {
+			const text = lines[i].trim();
+			const comment = plainScalarCommentStart(text);
+			node.value += "\n" + (comment === -1 ? text : text.slice(0, comment));
+			i++;
+		}
 	}
 
 	function parseNode(indent) {
@@ -104,7 +112,7 @@ export function parseYaml(text) {
 			const startLine = i + 1;
 			i++;
 			const node = parseScalarInline(text, startLine);
-			if (!/^["'[{]/.test(text)) consumePlainContinuation(ind);
+			if (!/^["'[{]/.test(text)) appendPlainContinuation(node, ind);
 			return node;
 		}
 		return parseMapping(ind);
@@ -144,6 +152,8 @@ export function parseYaml(text) {
 			const keyMatch = text.match(/^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^:#]+?)):(?:\s+(.*))?$/);
 			if (!keyMatch) throw new Error(`line ${i + 1}: not a mapping entry: ${text}`);
 			const key = keyMatch[1] ?? keyMatch[2] ?? keyMatch[3].trim();
+			if (keyMatch[3] && /^[&*!]/.test(key))
+				throw new Error(`line ${i + 1}: anchor, alias or tag on a mapping key is outside the parser subset`);
 			const rest = keyMatch[4] ?? "";
 			const line = i + 1;
 			i++;
@@ -154,7 +164,7 @@ export function parseYaml(text) {
 				val = parseBlockScalar(ind, rest, line);
 			} else {
 				val = parseScalarInline(rest, line);
-				if (!/^["'[{]/.test(rest)) consumePlainContinuation(indent);
+				if (!/^["'[{]/.test(rest)) appendPlainContinuation(val, indent);
 			}
 			node.entries.push({ key, val, line });
 		}
@@ -210,6 +220,10 @@ export function parseYaml(text) {
 			if (depth > 0) throw new Error(`line ${line}: unterminated flow collection`);
 			return { t: "scalar", value, line };
 		}
+		const trimmed = text.trim();
+		if (/^[&*!]/.test(trimmed)) {
+			throw new Error(`line ${line}: anchor, alias or tag '${trimmed.split(/\s/)[0]}' is outside the parser subset`);
+		}
 		const comment = plainScalarCommentStart(text);
 		const value = comment === -1 ? text : text.slice(0, comment);
 		return { t: "scalar", value: value.trim(), line };
@@ -264,8 +278,51 @@ export function parseYaml(text) {
 
 // ── Credential-scope checks over the parsed tree ────────────────────────────
 
-const KEY_MATERIAL = /private[-_]?key|passphrase|secrets\./i;
-const EXPRESSION = /\$\{\{([^}]*)\}\}/g;
+const KEY_MATERIAL = /private[-_]?key|passphrase|secrets[.[]/i;
+
+/**
+ * `${{ ... }}` expressions in a script, scanned quote-aware so a `}}` inside
+ * a string literal doesn't end the expression early (a `[^}]*` regex would
+ * truncate there and hide whatever follows it).
+ */
+function extractExpressions(text) {
+	const out = [];
+	for (let j = 0; j < text.length; j++) {
+		if (text[j] !== "$" || text[j + 1] !== "{" || text[j + 2] !== "{") continue;
+		let k = j + 3;
+		let quote = "";
+		let content = "";
+		while (k < text.length) {
+			const ch = text[k];
+			if (quote) {
+				content += ch;
+				if (quote === '"' && ch === "\\") {
+					content += text[k + 1] ?? "";
+					k += 2;
+					continue;
+				}
+				if (ch === quote) quote = "";
+				k++;
+				continue;
+			}
+			if (ch === "'" || ch === '"') {
+				quote = ch;
+				content += ch;
+				k++;
+				continue;
+			}
+			if (ch === "}" && text[k + 1] === "}") {
+				k += 2;
+				break;
+			}
+			content += ch;
+			k++;
+		}
+		out.push(content);
+		j = k - 1;
+	}
+	return out;
+}
 
 function walk(node, path, visit) {
 	if (!node) return;
@@ -301,15 +358,15 @@ function scanFile(filePath, text, violations) {
 		if (isEnvNode(entry, filePath)) {
 			for (const { key, val, line } of entry.val.entries) {
 				const value = val && val.t === "scalar" ? val.value : "";
-				if (/secrets\./.test(value)) {
-					violations.push(`${filePath}:${line}: secrets. in a job-level or workflow-level env: entry '${key}'`);
+				if (/secrets[.[]/.test(value)) {
+					violations.push(`${filePath}:${line}: secrets. or secrets[ in a job-level or workflow-level env: entry '${key}'`);
 				}
 			}
 		}
 		if (entry.key === "run" && entry.val && entry.val.t === "scalar") {
-			for (const match of entry.val.value.matchAll(EXPRESSION)) {
-				if (KEY_MATERIAL.test(match[1])) {
-					violations.push(`${filePath}:${entry.val.line}: key material in a run: expression '${match[0]}'`);
+			for (const expression of extractExpressions(entry.val.value)) {
+				if (KEY_MATERIAL.test(expression)) {
+					violations.push(`${filePath}:${entry.val.line}: key material in a run: expression '${expression.trim()}'`);
 				}
 			}
 		}
@@ -474,6 +531,81 @@ jobs:
               run: echo hi
 `;
 ok("fixture: a multi-line double-quoted scalar parses", violationsFor("x/.github/workflows/w.yml", multilineQuotedFixture).length === 0);
+
+const anchorFixture = `
+jobs:
+    build:
+        env: &bot
+            BOT_APP_CLIENT_ID: \${{ secrets.BOT_APP_CLIENT_ID }}
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: an anchored env mapping throws instead of scanning partially",
+	violationsFor("x/.github/workflows/w.yml", anchorFixture).length === 1 &&
+		/parse error/.test(violationsFor("x/.github/workflows/w.yml", anchorFixture)[0]),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", anchorFixture))
+);
+
+const aliasFixture = `
+env: &bot
+    GPG_PRIVATE_KEY: \${{ secrets.GPG_PRIVATE_KEY }}
+jobs:
+    build:
+        env: *bot
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: an aliased env mapping throws instead of dropping it from the tree",
+	violationsFor("x/.github/workflows/w.yml", aliasFixture).length === 1 &&
+		/parse error/.test(violationsFor("x/.github/workflows/w.yml", aliasFixture)[0]),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", aliasFixture))
+);
+
+const plainContinuationFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: echo hi &&
+                  echo \${{ secrets.BOT_APP_PRIVATE_KEY }}
+`;
+ok(
+	"fixture: a plain run: scalar's continuation lines are scanned",
+	violationsFor("x/.github/workflows/w.yml", plainContinuationFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", plainContinuationFixture))
+);
+
+const bracketSecretFixture = `
+jobs:
+    build:
+        env:
+            BOT_APP_CLIENT_ID: \${{ secrets['BOT_APP_CLIENT_ID'] }}
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: secrets[ bracket syntax in a job-level env is flagged",
+	violationsFor("x/.github/workflows/w.yml", bracketSecretFixture).length === 1
+);
+
+const bracesInExpressionFixture = `
+jobs:
+    build:
+        steps:
+            - name: Step
+              run: |
+                  KEY="\${{ join('}}', secrets.BOT_APP_PRIVATE_KEY) }}"
+`;
+ok(
+	"fixture: an expression containing }} in a string literal is not truncated",
+	violationsFor("x/.github/workflows/w.yml", bracesInExpressionFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", bracesInExpressionFixture))
+);
 
 // ── Scan the repo ───────────────────────────────────────────────────────────
 
