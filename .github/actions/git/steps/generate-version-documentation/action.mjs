@@ -10,6 +10,9 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { getInput, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 import { importGpgIfNeeded, configureGitIdentity } from "../../../github/api/_api/gpg.mjs";
@@ -87,14 +90,6 @@ function renderVersionTagsDoc() {
 	return lines.join("\n") + "\n";
 }
 
-/** Whether VERSION_TAGS.md needs committing: new, modified, or staged. */
-function docDiffers() {
-	// git diff alone misses a brand-new (untracked) file; status covers
-	// untracked, modified and staged.
-	const status = git(["status", "--porcelain", "--", "VERSION_TAGS.md"]);
-	return status.length > 0;
-}
-
 /**
  * Decide the target branch from the merged pull requests associated with the
  * release commit. A lookup failure falls back to the default target.
@@ -155,12 +150,24 @@ export async function run({
 	if (!token) return skip("no App token was provided");
 	if (!gpgPrivateKey) return skip("no bot GPG key is configured — the documentation commit is never pushed unsigned");
 
+	if (!taggerName || !taggerEmail)
+		return skip("no bot identity is configured — the documentation commit is never made under the runner's identity");
 	const { owner, repo } = parseRepo(repository);
 	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 	const authEnv = { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) };
-	const gitIn = (args, opts = {}) => git(args, { cwd, ...opts });
-	const gitInCapturing = (args, opts = {}) => gitCapturing(args, { cwd, ...opts });
 
+	try {
+		return await work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, sha, cwd, authEnv, skip });
+	} catch (e) {
+		// A documentation update never fails the release: an unexpected
+		// failure (a dirty tree, a signing or commit error, anything else)
+		// warns and skips — the next run redoes the work.
+		return skip((e.message || String(e)).split("\n")[0]);
+	}
+}
+
+/** The actual work, split out so run() can guarantee the never-fail wrap. */
+async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, sha, cwd, authEnv, skip }) {
 	const { target, reason: targetReason } = await resolveTarget({ token, owner, repo, sha });
 	const guard = guardTarget(target);
 	if (!guard.ok) return skip(guard.reason);
@@ -171,7 +178,7 @@ export async function run({
 	// missing on the remote, or any other fetch error) means nothing can be
 	// documented on it this run — the next run redoes the work.
 	const fetchTarget = () => {
-		const r = gitInCapturing(["fetch", "origin", `+refs/heads/${target}:refs/remotes/origin/${target}`], { env: authEnv });
+		const r = gitCapturing(["fetch", "origin", `+refs/heads/${target}:refs/remotes/origin/${target}`], { cwd, env: authEnv });
 		if (!r.ok) {
 			console.log(`::warning::Could not fetch ${target} (${(r.stderr || "").trim().split("\n")[0]}) — skipping the documentation update`);
 			return false;
@@ -180,7 +187,7 @@ export async function run({
 	};
 	const targetRef = () => {
 		try {
-			return gitIn(["rev-parse", "--verify", "-q", `refs/remotes/origin/${target}`]);
+			return git(["rev-parse", "--verify", "-q", `refs/remotes/origin/${target}`], { cwd });
 		} catch {
 			return "";
 		}
@@ -193,44 +200,67 @@ export async function run({
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		if (!fetchTarget()) return "skipped";
 		if (!targetRef()) return skip(`the ${target} branch does not exist on the remote`);
-		// Work on the integration branch's tip, detached — never on the
-		// release commit.
-		gitIn(["checkout", "--detach", `refs/remotes/origin/${target}`]);
 
-		fs.writeFileSync("VERSION_TAGS.md", renderVersionTagsDoc(), "utf8");
-		if (!docDiffers()) {
-			console.log(`ℹ️ VERSION_TAGS.md on ${target} is already up to date — nothing to commit.`);
-			return "noop";
-		}
-		gitIn(["add", "VERSION_TAGS.md"]);
+		// All work happens in a TEMPORARY worktree on the target's tip: the
+		// release job's own checkout is never switched, dirtied or committed
+		// to. The worktree shares this repo's refs and config, so the tags
+		// renderVersionTagsDoc reads are the same ones.
+		const worktree = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `version-tags-${randomUUID()}`);
+		execFileSync("git", ["worktree", "add", "--detach", worktree, `refs/remotes/origin/${target}`], {
+			cwd,
+			stdio: ["ignore", "inherit", "inherit"]
+		});
+		try {
+			const wt = (args, opts = {}) => git(args, { cwd: worktree, ...opts });
+			const wtCapturing = (args, opts = {}) => gitCapturing(args, { cwd: worktree, ...opts });
+			fs.writeFileSync(path.join(worktree, "VERSION_TAGS.md"), renderVersionTagsDoc(), "utf8");
+			// A brand-new (untracked) file is invisible to git diff alone;
+			// status covers untracked, modified and staged.
+			if (wt(["status", "--porcelain", "--", "VERSION_TAGS.md"]).length === 0) {
+				console.log(`ℹ️ VERSION_TAGS.md on ${target} is already up to date — nothing to commit.`);
+				return "noop";
+			}
+			wt(["add", "VERSION_TAGS.md"]);
 
-		const keyid = importGpgIfNeeded({ gpg_private_key: gpgPrivateKey, gpg_passphrase: gpgPassphrase });
-		configureGitIdentity({ tagger_name: taggerName, tagger_email: taggerEmail, keyid, enableSign: true });
-		gitIn(["commit", "-S", "-m", "docs: update version tags documentation"]);
+			const keyid = importGpgIfNeeded({ gpg_private_key: gpgPrivateKey, gpg_passphrase: gpgPassphrase });
+			// configureGitIdentity writes the repo-LOCAL config (shared by
+			// every worktree) from process.cwd() — the job's checkout. Same
+			// repo, same config file, so the identity applies inside the
+			// worktree; it never writes global or system config.
+			configureGitIdentity({ tagger_name: taggerName, tagger_email: taggerEmail, keyid, enableSign: true });
+			wt(["commit", "-S", "-m", "docs: update version tags documentation"]);
 
-		// A signature that the branch's rules would reject must never be
-		// pushed: verify the commit is signed the way the pushable-signature
-		// gate requires.
-		const sigStatus = gitIn(["log", "-1", "--format=%G?"]);
-		if (!isPushableSignature(sigStatus)) {
-			return skip(`the documentation commit is not verifiably signed (git '%G?' = '${sigStatus || "<empty>"}') — nothing was pushed`);
-		}
+			// A signature that the branch's rules would reject must never be
+			// pushed: verify the commit is signed the way the pushable-signature
+			// gate requires.
+			const sigStatus = wt(["log", "-1", "--format=%G?"]);
+			if (!isPushableSignature(sigStatus)) {
+				return skip(`the documentation commit is not verifiably signed (git '%G?' = '${sigStatus || "<empty>"}') — nothing was pushed`);
+			}
 
-		const push = gitInCapturing(["push", "origin", `HEAD:refs/heads/${target}`], { env: authEnv });
-		if (push.ok) {
-			console.log(`🚀 VERSION_TAGS.md committed and pushed to ${target} (fast-forward).`);
-			return "committed";
-		}
-		const nonFastForward = /\[rejected\]|fetch first|non-fast-forward|updates were rejected/i.test(push.stderr);
-		if (!nonFastForward || attempt === maxAttempts) {
+			const push = wtCapturing(["push", "origin", `HEAD:refs/heads/${target}`], { env: authEnv });
+			if (push.ok) {
+				console.log(`🚀 VERSION_TAGS.md committed and pushed to ${target} (fast-forward).`);
+				return "committed";
+			}
+			const nonFastForward = /\[rejected\]|fetch first|non-fast-forward|updates were rejected/i.test(push.stderr);
+			if (!nonFastForward || attempt === maxAttempts) {
+				console.log(
+					`::warning::Pushing VERSION_TAGS.md to ${target} was refused (${(push.stderr || "").trim().split("\n")[0]}) — nothing was pushed; the next run redoes the work.`
+				);
+				return "skipped";
+			}
 			console.log(
-				`::warning::Pushing VERSION_TAGS.md to ${target} was refused (${(push.stderr || "").trim().split("\n")[0]}) — nothing was pushed; the next run redoes the work.`
+				`⚠️ ${target} moved while this run was working — re-fetching and remaking the commit (attempt ${attempt + 1}/${maxAttempts}).`
 			);
-			return "skipped";
+		} finally {
+			try {
+				execFileSync("git", ["worktree", "remove", "--force", worktree], { cwd, stdio: ["ignore", "ignore", "ignore"] });
+			} catch {
+				// best-effort cleanup; a leftover worktree is removed by the
+				// next run's add or by the runner's temp cleanup.
+			}
 		}
-		console.log(
-			`⚠️ ${target} moved while this run was working — re-fetching and remaking the commit (attempt ${attempt + 1}/${maxAttempts}).`
-		);
 	}
 	return "skipped";
 }

@@ -267,8 +267,81 @@ try {
 		await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "not-a-real-key" } });
 		if (gpgAvailable) ok("a bogus GPG key skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
 	}
+
+	// 8. A dirty release checkout + a failing commit: the step warns and
+	// skips, the job's checkout (HEAD and working tree) is untouched, and the
+	// temporary worktree is removed.
+	{
+		const work3 = path.join(root, "work3");
+		execFileSync("git", ["clone", "-q", bare, work3]);
+		execFileSync("git", ["-C", work3, "config", "user.name", "t"]);
+		execFileSync("git", ["-C", work3, "config", "user.email", "t@example.com"]);
+		fs.writeFileSync(path.join(work3, "uncommitted.txt"), "the release job's own dirty state\n");
+		const headBefore = execFileSync("git", ["-C", work3, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+		await execFileP(process.execPath, [path.join(here, "action.mjs")], {
+			cwd: work3,
+			// A failing commit: a bogus GPG key makes the sign step throw inside
+			// the work() body — the never-fail wrap turns it into a skip.
+			env: {
+				...baseEnv,
+				GITHUB_WORKSPACE: work3,
+				"INPUT_CREATE-DOCUMENTATION": "true",
+				"INPUT_GITHUB_TOKEN": "tok",
+				"INPUT_GPG_PRIVATE_KEY": gpgAvailable ? "not-a-real-key" : ""
+			}
+		});
+		ok(
+			"a dirty checkout + a failing commit skips without failing",
+			execFileSync("git", ["-C", work3, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() === headBefore
+		);
+		ok(
+			"the release checkout's dirty file is untouched",
+			fs.readFileSync(path.join(work3, "uncommitted.txt"), "utf8").includes("the release job's own dirty state")
+		);
+		ok("VERSION_TAGS.md never landed in the release checkout", !fs.existsSync(path.join(work3, "VERSION_TAGS.md")));
+		const worktrees = execFileSync("git", ["-C", work3, "worktree", "list"], { encoding: "utf8" });
+		ok("the temporary worktree was removed", !/version-tags-/.test(worktrees), worktrees.trim());
+	}
 } finally {
 	if (root) fs.rmSync(root, { recursive: true, force: true });
+}
+
+// ── The opt-in pass-through chain ───────────────────────────────────────────
+// The flag must survive every hop: the publish template and local-publish set
+// it, workflow-publish forwards it, reusable-publishing declares it and
+// forwards it to the job composite, and the composite passes it to the step.
+// A break anywhere silently turns the feature off for everyone.
+{
+	const repoRoot = path.join(here, "..", "..", "..", "..", "..");
+	const readWf = (f) => fs.readFileSync(path.join(repoRoot, ".github", "workflows", f), "utf8");
+	const readEx = (f) => fs.readFileSync(path.join(repoRoot, f), "utf8");
+	const template = readEx("examples/individual-repo-workflows/core-cicd/publish.yml");
+	const localPublish = readWf("local-publish.yml");
+	const workflowPublish = readWf("workflow-publish.yml");
+	const publishing = readWf("reusable-publishing.yml");
+	const composite = fs.readFileSync(path.join(here, "..", "..", "jobs", "update-major-version-tags", "action.yml"), "utf8");
+
+	ok("the publish template passes create_documentation: true", /create_documentation: true/.test(template));
+	ok("local-publish passes create_documentation: true", /create_documentation: true/.test(localPublish));
+	ok(
+		"workflow-publish forwards create_documentation to reusable-publishing",
+		/create_documentation: \$\{\{ inputs\.create_documentation \}\}/.test(workflowPublish) &&
+			/reusable-publishing\.yml@/.test(workflowPublish)
+	);
+	ok("reusable-publishing declares create_documentation (default false)", /create_documentation:[\s\S]*?default: false/.test(publishing));
+	ok(
+		"reusable-publishing forwards create-documentation to the job composite",
+		/create-documentation: \$\{\{ inputs\.create_documentation \}\}/.test(publishing) && /update-major-version-tags@v4/.test(publishing)
+	);
+	ok(
+		"the job composite passes create-documentation to the step",
+		/create-documentation: \$\{\{ inputs\.create-documentation \}\}/.test(composite) && /generate-version-documentation@v4/.test(composite)
+	);
+	ok("the step's default is false", /default: "false"/.test(fs.readFileSync(path.join(here, "action.yml"), "utf8")));
+	ok(
+		"reusable-tag-health's create_documentation stays declared (no docs step there yet)",
+		/create_documentation:[\s\S]*?default: false/.test(readWf("reusable-tag-health.yml"))
+	);
 }
 
 if (failures > 0) {
