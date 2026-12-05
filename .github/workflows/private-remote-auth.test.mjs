@@ -77,10 +77,6 @@ try {
 	const releaseSha = sg(["rev-parse", "HEAD"]);
 
 	backend = http.createServer(async (req, res) => {
-		fs.appendFileSync(
-			"/tmp/priv-all.log",
-			`${req.method} auth=${req.rawHeaders.some((h, i) => i % 2 === 0 && h.toLowerCase() === "authorization")} ${req.url.split("?")[1] || ""}\n`
-		);
 		// The private repo: a missing or wrong Authorization header → refused
 		// (like a real private repo, which also rejects WRONG credentials).
 		let authOk = false;
@@ -95,10 +91,6 @@ try {
 				else reads.refused++;
 			}
 			if (!authOk) {
-				fs.appendFileSync(
-					path.join(os.tmpdir(), "priv-refused.log"),
-					`${req.method} ${req.url} auth=${JSON.stringify(req.rawHeaders.filter((h, i) => i % 2 === 0))}\n`
-				);
 				res.writeHead(401, { "Content-Type": "text/plain", "WWW-Authenticate": "Basic realm=private" });
 				res.end("credentials required");
 				return;
@@ -163,7 +155,6 @@ try {
 	wg(["config", "user.name", "t"]);
 	wg(["config", "user.email", "t@example.com"]);
 
-	fs.appendFileSync("/tmp/priv-all.log", "=== anon\n");
 	// Anonymous reads must fail — the harness itself is the negative control.
 	let anonFailed = false;
 	try {
@@ -173,7 +164,6 @@ try {
 	}
 	ok("the harness refuses anonymous reads (401)", anonFailed);
 
-	fs.appendFileSync("/tmp/priv-all.log", "=== seed\n");
 	// Seed the branches on the server (through the auth'd credential), from
 	// the seed repo itself.
 	sg(["remote", "add", "origin", remote]);
@@ -215,7 +205,6 @@ try {
 		});
 		return fs.readFileSync(outFile, "utf8");
 	};
-	fs.appendFileSync("/tmp/priv-all.log", "=== guard-auth\n");
 	const guardOut = await runGuard(guardScript);
 	ok("the real Guard script sees next on a private remote", /next-exists=true/.test(guardOut), guardOut);
 	// Mutation: strip the Guard's GIT_CONFIG_* authentication — the private
@@ -224,7 +213,6 @@ try {
 		.split("\n")
 		.filter((l) => !/GIT_CONFIG_(COUNT|KEY_0|VALUE_0|KEY_1|VALUE_1)=/.test(l))
 		.join("\n");
-	fs.appendFileSync("/tmp/priv-all.log", "=== guard-stripped\n");
 	const strippedOut = await runGuard(strippedGuard);
 	ok("removing the Guard's env auth makes the private read fail (next-exists=false)", /next-exists=false/.test(strippedOut), strippedOut);
 
@@ -287,7 +275,6 @@ try {
 		}
 		return { outputs: fs.readFileSync(outFile, "utf8"), authed: reads.authed, refused: reads.refused, error };
 	};
-	fs.appendFileSync("/tmp/priv-all.log", "=== reset-main\n");
 	const { outputs, error } = await runReset();
 	ok("the real reset action completed on the private remote", /result=reset/.test(outputs), outputs || error);
 	ok(
@@ -308,7 +295,6 @@ try {
 	);
 	ok("mutation A changed the target fetch", mutatedA !== original);
 	fs.writeFileSync(actionPath, mutatedA);
-	fs.appendFileSync("/tmp/priv-all.log", "=== mutA\n");
 	try {
 		await execFileP("git", ["push", "-q", "origin", `+${baseTip}:refs/heads/next`], { cwd: work, env: authEnv });
 		const { error: errA, refused: refusedA } = await runReset();
@@ -330,7 +316,6 @@ try {
 	);
 	ok("mutation B changed the audit fetch", mutatedB !== original);
 	fs.writeFileSync(actionPath, mutatedB);
-	fs.appendFileSync("/tmp/priv-all.log", "=== mutB\n");
 	try {
 		// next behind again, so the run takes the reset path and reaches the
 		// audit fetch.
