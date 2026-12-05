@@ -303,7 +303,15 @@ jobs:
                   # Never run anything from the checked-out branch.
                   git config --global core.hooksPath /dev/null
 
-                  remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+                  # The remote URL carries no credential: the fetch and push
+                  # authenticate through git's config-from-environment mechanism
+                  # (GIT_CONFIG_*), so the token stays out of the process argv
+                  # and out of .git/config.
+                  remote="https://github.com/${REPO}.git"
+                  basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+                  export GIT_CONFIG_COUNT=1
+                  export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+                  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
                   git fetch --quiet "$remote" "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || fail "Could not fetch \`${BASE_REF}\`. Nothing was changed."
                   base_sha=$(git rev-parse "refs/remotes/origin/${BASE_REF}")
                   [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || fail "The checkout does not match the PR head. Nothing was changed."
