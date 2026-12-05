@@ -147,7 +147,7 @@ The `build-and-test` composite ([`actions/npm/jobs/build-and-test/action.yml`](.
     token: ${{ steps.embedded-tests-token.outputs.token }}
 ```
 
-`reusable-build-and-test.yml`'s `build-and-test` job exposes the bot App secrets as env vars (`BOT_APP_CLIENT_ID` / `BOT_APP_PRIVATE_KEY`) at the job level so `create-app-token` picks them up via its existing env fallback. No new secrets plumbing inside the composite itself.
+`reusable-build-and-test.yml` passes the bot App secrets to the `build-and-test` composite as inputs (`app-client-id` / `app-private-key`), and the composite hands them to the two token-minting paths only: the `create-app-token` step that mints the embedded-tests token, and the workspace install (umbrella mode). No step-level or job-level `env:` block carries them.
 
 ### Change 3: new Node action `fetch-embedded-repos`
 

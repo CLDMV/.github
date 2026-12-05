@@ -110,9 +110,18 @@ try {
 		// Nothing to stash is fine.
 	}
 
+	// Fetches and pushes both go through the token-bearing remote URL: the
+	// checkout may not carry a usable credential (the workspace install
+	// removes persisted checkout credentials before this runs, and token-free
+	// checkouts never had one).
+	const remote = `https://x-access-token:${botToken}@github.com/${repository}.git`;
+
 	let fetched = false;
 	try {
-		git(["fetch", "origin", badgesBranch], { stdio: "ignore" });
+		// Fetching by URL (not `origin`) leaves no remote-tracking ref, so the
+		// branch checkout goes via FETCH_HEAD.
+		git(["fetch", remote, badgesBranch], { stdio: "ignore" });
+		git(["checkout", "-B", badgesBranch, "FETCH_HEAD"], { stdio: "inherit" });
 		fetched = true;
 	} catch {
 		fetched = false;
@@ -138,7 +147,6 @@ try {
 	// advance the branch tip between our fetch and our push, rejecting ours
 	// as non-fast-forward. On that rejection, re-sync onto the latest tip and
 	// replay our badge on top so a concurrent loser never drops its badge.
-	const remote = `https://x-access-token:${botToken}@github.com/${repository}.git`;
 	const maxAttempts = 5;
 	/** Synchronous, dependency-free sleep so retries don't collide in lockstep. */
 	const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -198,7 +206,7 @@ try {
 			// just-made commit) and let the loop replay our badge file on the new
 			// base — distinct per-branch filenames guarantee a clean replay.
 			sleepSync(200 + Math.floor(Math.random() * 400));
-			git(["fetch", "origin", badgesBranch], { stdio: "ignore" });
+			git(["fetch", remote, badgesBranch], { stdio: "ignore" });
 			git(["reset", "--hard", "FETCH_HEAD"], { stdio: "inherit" });
 		}
 	}

@@ -65,11 +65,19 @@ inputs:
     required: false
     default: ""
   workspace-app-client-id:
-    description: "Umbrella workspace mode: bot App client ID for the extra checkouts. Empty = env.BOT_APP_CLIENT_ID."
+    description: "Older name for the workspace-install App client ID. Kept working; prefer app-client-id."
     required: false
     default: ""
   workspace-app-private-key:
-    description: "Umbrella workspace mode: bot App private key for the extra checkouts. Empty = env.BOT_APP_PRIVATE_KEY."
+    description: "Older name for the workspace-install App private key. Kept working; prefer app-private-key."
+    required: false
+    default: ""
+  app-client-id:
+    description: "Bot App client ID, consumed only by the token-minting steps (embedded-tests fetch token, workspace install). Empty = workspace-app-client-id, then env.BOT_APP_CLIENT_ID."
+    required: false
+    default: ""
+  app-private-key:
+    description: "Bot App private key, consumed only by the token-minting steps (embedded-tests fetch token, workspace install). Empty = workspace-app-private-key, then env.BOT_APP_PRIVATE_KEY."
     required: false
     default: ""
 
@@ -78,6 +86,12 @@ runs:
   steps:
     - name: Checkout code
       uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      with:
+        # No later step in this job reads the persisted checkout credential:
+        # the embedded-tests fetch and the workspace install mint their own
+        # scoped App tokens, and nothing here pushes with git. The checkout
+        # therefore leaves no credential behind on any path.
+        persist-credentials: "false"
 
     # When enabled, mint an App token then detect anonymous gitlinks in HEAD
     # and clone the matching private repos. Runs after checkout (gitlinks must
@@ -88,12 +102,29 @@ runs:
       if: inputs.enable-embedded-tests == 'true'
       id: embedded-tests-token
       uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+      with:
+        client_id: ${{ inputs.app-client-id || inputs.workspace-app-client-id }}
+        private_key: ${{ inputs.app-private-key || inputs.workspace-app-private-key }}
+        # The token only clones the embedded test repos: contents read, nothing
+        # else.
+        permission_contents_read: "true"
 
     - name: Fetch embedded private tests
       if: inputs.enable-embedded-tests == 'true'
       uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@v4
       with:
         token: ${{ steps.embedded-tests-token.outputs.token }}
+
+    # The token was only needed for the fetch above; revoke it before any
+    # install or repo code runs — but only a real App token: the token output
+    # falls back to the workflow's GITHUB_TOKEN when no App secrets exist,
+    # and that one must not be revoked. Warns, never fails the job.
+    - name: Revoke the embedded-tests App token
+      if: always() && steps.embedded-tests-token.outputs.using_app_token == 'true'
+      shell: bash
+      env:
+        EMBEDDED_TESTS_TOKEN: ${{ steps.embedded-tests-token.outputs.token }}
+      run: node "${{ github.action_path }}/revoke-embedded-token.mjs"
 
     - name: Setup Node.js
       uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
@@ -110,8 +141,8 @@ runs:
 
     # Umbrella workspace mode (opt-in): assemble the umbrella pnpm workspace
     # around this checkout and install frozen from its lockfile. The App
-    # credentials come from the inputs, else the job env (BOT_APP_CLIENT_ID /
-    # BOT_APP_PRIVATE_KEY, which reusable-build-and-test sets).
+    # credentials come from the composite inputs (app-client-id /
+    # app-private-key, with the older workspace-app-* names still accepted).
     - name: Install dependencies (umbrella workspace)
       if: inputs.workspace-repo != ''
       uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
@@ -120,8 +151,8 @@ runs:
         workspace-path: ${{ inputs.workspace-path }}
         workspace-members: ${{ inputs.workspace-members }}
         install-env: ${{ inputs.workspace-install-env }}
-        app-client-id: ${{ inputs.workspace-app-client-id || env.BOT_APP_CLIENT_ID }}
-        app-private-key: ${{ inputs.workspace-app-private-key || env.BOT_APP_PRIVATE_KEY }}
+        app-client-id: ${{ inputs.app-client-id || inputs.workspace-app-client-id || env.BOT_APP_CLIENT_ID }}
+        app-private-key: ${{ inputs.app-private-key || inputs.workspace-app-private-key || env.BOT_APP_PRIVATE_KEY }}
 
     - name: Get Node.js Version
       id: get_node_version
