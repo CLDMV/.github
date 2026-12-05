@@ -35,6 +35,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseYaml } from "./yaml-subset.mjs";
+import { literalWith, stepExcludedByInputs } from "./step-inputs.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workflowsDir = here;
@@ -132,39 +133,6 @@ function collectCheckouts(steps, visited, out, callerInputs = {}) {
 		visited.add(key);
 		collectCheckouts(compositeSteps(dir), visited, out, inputs);
 	}
-}
-
-/**
- * The literal `with:` values a step passes to a composite. Expressions are
- * left out: their value isn't known statically.
- */
-function literalWith(step) {
-	const withNode = step?.entries?.find((e) => e.key === "with" && e.val && e.val.t === "map");
-	const inputs = {};
-	for (const e of withNode?.val.entries || []) {
-		if (e.val?.t === "scalar" && !String(e.val.value).includes("${{")) inputs[e.key] = String(e.val.value);
-	}
-	return inputs;
-}
-
-/**
- * True when a composite step can't run for the inputs its caller passed: a
- * top-level `&&` clause of its `if:` reads `inputs.<name> == '<value>'` and
- * the caller passed a different literal value for <name>. Anything else
- * (an `||`, an expression input, no `if:`) counts as reachable.
- */
-function stepExcludedByInputs(step, callerInputs) {
-	const ifNode = step?.entries?.find((e) => e.key === "if" && e.val && e.val.t === "scalar");
-	if (!ifNode) return false;
-	const cond = String(ifNode.val.value)
-		.trim()
-		.replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1");
-	if (cond.includes("||")) return false;
-	for (const clause of cond.split("&&")) {
-		const m = /^\s*inputs\.([\w-]+)\s*==\s*'([^']*)'\s*$/.exec(clause);
-		if (m && Object.hasOwn(callerInputs, m[1]) && callerInputs[m[1]] !== m[2]) return true;
-	}
-	return false;
 }
 
 function listWorkflows() {

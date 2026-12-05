@@ -39,6 +39,7 @@ const actionsDir = path.join(here, "..", "actions");
 // ── Workflow YAML parsing (shared parser: yaml-subset.mjs) ──────────────────
 
 import { parseYaml } from "./yaml-subset.mjs";
+import { literalWith, stepExcludedByInputs } from "./step-inputs.mjs";
 
 // ── Credential-scope checks over the parsed tree ────────────────────────────
 
@@ -230,6 +231,32 @@ function scanFile(filePath, text, violations) {
 }
 
 /**
+ * Like collectSteps, but follows each composite only into the steps that can
+ * run for the literal inputs its caller passes: a composite with two modes
+ * contributes only the steps of the mode the job calls it in. Used by rules
+ * R3 and R4, which judge what a job actually executes.
+ * @private
+ */
+function collectReachableSteps(steps, visited, out, callerInputs = {}) {
+	for (const step of steps || []) {
+		if (!step || step.t !== "map") continue;
+		if (stepExcludedByInputs(step, callerInputs)) continue;
+		out.push({ step });
+		const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+		const uses = usesEntry ? usesEntry.val.value : "";
+		if (/\.github\/workflows\//.test(uses)) continue; // a called workflow's own jobs are scanned directly
+		const inner = actionSteps(uses);
+		if (!inner) continue;
+		const inputs = literalWith(step);
+		// Keyed on the inputs too: one composite called in two modes runs different steps each time.
+		const key = `${uses}\0${JSON.stringify(inputs)}`;
+		if (visited.has(key)) continue;
+		visited.add(key);
+		collectReachableSteps(inner, visited, out, inputs);
+	}
+}
+
+/**
  * A shared notion of "this job holds a credential": a write scope granted to
  * it (or the workflow), secrets referenced anywhere in it, or a token-minting
  * step inside it. Used by rules R3 and R4.
@@ -350,7 +377,7 @@ function checkCacheInCredentialJobs(filePath, root, violations) {
 		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
 		if (!stepsEntry) continue;
 		const all = [];
-		collectSteps(stepsEntry.val.items, new Set(), all, undefined);
+		collectReachableSteps(stepsEntry.val.items, new Set(), all);
 		if (!jobHoldsCredential(job, all, grantedScopes(job, workflowLevel), root)) continue;
 		for (const { step } of all) {
 			const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
@@ -413,7 +440,7 @@ function checkArtifactExecutionInCredentialJobs(filePath, root, violations) {
 		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
 		if (!stepsEntry) continue;
 		const all = [];
-		collectSteps(stepsEntry.val.items, new Set(), all, undefined);
+		collectReachableSteps(stepsEntry.val.items, new Set(), all);
 		if (!jobHoldsCredential(job, all, grantedScopes(job, workflowLevel), root)) continue;
 		let downloadPaths = [];
 		let seenDownload = false;
@@ -1313,6 +1340,35 @@ ok(
 	"fixture: package-manager-cache: false disables the auto-cache",
 	violationsFor("x/.github/workflows/w.yml", cacheDisabledFixture).length === 0,
 	JSON.stringify(violationsFor("x/.github/workflows/w.yml", cacheDisabledFixture))
+);
+
+const modeFixture = (mode) => `
+on:
+    workflow_call:
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Release PR
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
+              with:
+                  mode: ${mode}
+                  build-command: npm run build
+                  build-cache-paths: dist
+`;
+ok(
+	"fixture: a credential job calling a two-mode composite in its cache-free mode is not flagged",
+	!violationsFor("x/.github/workflows/w.yml", modeFixture("publish")).some((v) => v.includes("while holding a credential")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", modeFixture("publish")))
+);
+ok(
+	"fixture: the same composite called in its caching mode is flagged",
+	violationsFor("x/.github/workflows/w.yml", modeFixture("prepare")).some((v) =>
+		v.includes("restores a cache (actions/cache or build-cache)")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", modeFixture("prepare")))
 );
 
 const artifactExecutionFixture = `
