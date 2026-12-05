@@ -548,24 +548,8 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "checks out with a persisted credential to align the major version tags; tag pushes authenticate with their own App token"
 	},
 	{
-		match: /^reusable-tag-health\.yml:unified-fix-orphaned-releases$/,
-		reason: "checks out with a persisted credential to fix orphaned releases; release writes go through the API with their own App token"
-	},
-	{
 		match: /^reusable-tag-health\.yml:unified-fix-orphaned-tags$/,
 		reason: "checks out with a persisted credential to fix orphaned tags; tag pushes authenticate with their own App token"
-	},
-	{
-		match: /^reusable-tag-health\.yml:unified-fix-bot-signatures$/,
-		reason: "checks out with a persisted credential to re-sign bot tags; tag pushes authenticate with their own App token"
-	},
-	{
-		match: /^reusable-tag-health\.yml:unified-fix-unsigned-tags$/,
-		reason: "checks out with a persisted credential to sign unsigned tags; tag pushes authenticate with their own App token"
-	},
-	{
-		match: /^reusable-tag-health\.yml:unified-fix-misaligned-major-tags$/,
-		reason: "checks out with a persisted credential to realign major version tags; tag pushes authenticate with their own App token"
 	},
 	{
 		match: /^workflow-hotfixes-release\.yml:create$/,
