@@ -40,7 +40,7 @@
 
 import { execFileSync } from "node:child_process";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { approveAndEnableAutoMerge, enforceCommitGate, postOrUpdateCommitGateComment } from "../../api/_api/auto-merge.mjs";
+import { approveAndEnableAutoMerge, enforceCommitGate } from "../../api/_api/auto-merge.mjs";
 import { buildRemoteUrl, redactToken } from "../../../git/steps/force-reset-branch/action.mjs";
 import { getInput, setOutputs, getBooleanInput } from "../../../common/common/core.mjs";
 
@@ -468,12 +468,37 @@ export async function main() {
 	// else — a rebased or hand-edited Dependabot branch — fail the check and
 	// need a human; that is intended. A failing check leaves the PR exactly
 	// where it is: no redirect, no cherry-pick, no approval, one comment.
-	const gate = await enforceCommitGate({ token, owner, repo, prNumber, prNodeId: pr.node_id, allowedLogins: [userLogin] });
+	const gate = await enforceCommitGate({
+		token,
+		owner,
+		repo,
+		prNumber,
+		prNodeId: pr.node_id,
+		allowedLogins: [userLogin],
+		commentIntro: `🤖 This PR was not redirected to \`${targetBase}\`: not every commit comes from an allowed bot account or carries GitHub's verification.`
+	});
 	if (!gate.ok) {
+		// The gate already posted (or refreshed) the ONE gate comment for a
+		// genuine check failure. An incomplete check — rate-limited listing,
+		// head moved between the listing and the read, too many commits —
+		// posts nothing and FAILS the run: the redirector only fires while the
+		// PR opens, so nobody re-checks it later; a red X is the signal for a
+		// human.
+		if (gate.rateLimited || gate.moved || gate.tooMany) {
+			setOutputs({
+				redirected: "false",
+				"new-base": baseRef,
+				skipped: "false",
+				"skip-reason": "commit-check-incomplete",
+				"replacement-pr": ""
+			});
+			throw new Error(
+				`PR #${prNumber}: the commit check could not complete (${gate.rateLimited ? "rate-limited listing" : gate.tooMany ? "too many commits" : "the head moved while checking"}); refusing to redirect a partially checked PR.`
+			);
+		}
 		console.log(
 			`⏭️  PR #${prNumber}: not every commit comes from an allowed bot account (${gate.failures.length} failing) — no redirect, no cherry-pick.`
 		);
-		await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: gate.failures, allowedLogins: [userLogin] });
 		setOutputs({
 			redirected: "false",
 			"new-base": baseRef,

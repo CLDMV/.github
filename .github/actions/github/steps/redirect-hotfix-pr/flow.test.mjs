@@ -43,10 +43,10 @@ const depCommit = (sha, author = "dependabot[bot]", committer = "web-flow", veri
 /** Build the local git landscape: a bare remote with `hotfixes` and the PR's commit chain. */
 function makeLandscape(W) {
 	const bare = join(W, "remote.git");
-	execFileSync("git", ["init", "-q", "--bare", "-b", "master", bare], { env: gitEnv(W) });
+	execFileSync("git", ["init", "-q", "--bare", "-b", "master", bare], { env: gitEnv(W), cwd: W });
 	// Seed `hotfixes`.
 	const seed = join(W, "seed");
-	execFileSync("git", ["init", "-q", "-b", "master", seed], { env: gitEnv(W) });
+	execFileSync("git", ["init", "-q", "-b", "master", seed], { env: gitEnv(W), cwd: W });
 	writeFileSync(join(seed, "seed.txt"), "seed\n");
 	commitAll(seed, W, "seed");
 	execFileSync("git", ["-C", seed, "branch", "hotfixes"], { env: gitEnv(W) });
@@ -76,8 +76,8 @@ function gitEnv(home) {
 }
 
 function commitAll(dir, home, message) {
-	execFileSync("git", ["-C", dir, "add", "-A"], { env: gitEnv(home) });
-	execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message], { env: gitEnv(home) });
+	execFileSync("git", ["-C", dir, "add", "-A"], { env: gitEnv(home), cwd: home });
+	execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message], { env: gitEnv(home), cwd: home });
 }
 
 let calls = [];
@@ -102,8 +102,8 @@ async function runMain(W, bare, responder, outputName) {
 	respond = responder;
 	const work = join(W, `work-${outputName}`);
 	mkdirSync(work, { recursive: true });
-	execFileSync("git", ["init", "-q", "-b", "master", work], { env: gitEnv(W) });
-	execFileSync("git", ["-C", work, "remote", "add", "origin", bare], { env: gitEnv(W) });
+	execFileSync("git", ["init", "-q", "-b", "master", work], { env: gitEnv(W), cwd: W });
+	execFileSync("git", ["-C", work, "remote", "add", "origin", bare], { env: gitEnv(W), cwd: W });
 	const outputFile = join(W, `out-${outputName}`);
 	writeFileSync(outputFile, "");
 	const eventFile = join(W, `event-${outputName}`);
@@ -114,6 +114,7 @@ async function runMain(W, bare, responder, outputName) {
 	const envBackup = { ...process.env };
 	const cwdBackup = process.cwd();
 	process.chdir(work);
+	eq(process.cwd().startsWith(W + "/"), true, "the test's git work runs inside its own temp directory");
 	process.env.GITHUB_REPOSITORY = `${OWNER}/${REPO}`;
 	process.env.GITHUB_TOKEN = TOKEN;
 	process.env.GITHUB_OUTPUT = outputFile;
@@ -260,6 +261,12 @@ try {
 			({ method, url }) => {
 				if (method === "GET" && url === api("/pulls/1")) return json(200, prPayload(sha2));
 				if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(sha1), depCommit(sha2)]);
+				if (method === "GET" && url.includes("/activity?ref=")) {
+					return json(200, [
+						{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: sha1 },
+						{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: sha2 }
+					]);
+				}
 				if (method === "GET" && url.includes("/issues/1/comments")) return json(200, []);
 				if (method === "POST" && url.includes("/issues/1/comments")) return json(201, { id: 1 });
 				if (method === "POST" && url === api("/pulls"))
@@ -301,6 +308,36 @@ try {
 			calls.some((c) => c.method === "POST" && c.url === api("/issues/1/comments") && c.body?.body?.includes(COMMIT_GATE_SENTINEL)),
 			false,
 			"no gate comment on a passing gate"
+		);
+
+		console.log("incomplete check: the run fails with a red X, no comment:");
+		calls = [];
+		let threw = "";
+		try {
+			await runMain(
+				W,
+				bare,
+				({ method, url }) => {
+					if (method === "GET" && url === api("/pulls/1"))
+						return json(200, { ...prPayload(sha2), head: { ref: "dependabot/npm_and_yarn/x-2.0.0", sha: "e".repeat(40) } });
+					if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(sha1), depCommit(sha2)]);
+					throw new Error(`unexpected ${method} ${url}`);
+				},
+				"moved"
+			);
+		} catch (error) {
+			threw = error.message;
+		}
+		eq(threw.includes("the head moved while checking"), true, "a moved head fails the run loudly");
+		eq(
+			calls.some((c) => c.method === "POST" && c.url.includes("/issues/1/comments")),
+			false,
+			"an incomplete check posts no comment"
+		);
+		eq(
+			readFileSync(join(W, "out-moved"), "utf8").includes("skip-reason=commit-check-incomplete"),
+			true,
+			"the outputs name the incomplete check"
 		);
 	} finally {
 		rmSync(W, { recursive: true, force: true });

@@ -11,13 +11,14 @@
 
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../api/_api/core.mjs";
-import { approveAndEnableAutoMerge, enforceCommitGate } from "../../api/_api/auto-merge.mjs";
+import { approveAndEnableAutoMerge, enforceCommitGate, protectDependabotPR } from "../../api/_api/auto-merge.mjs";
 import { isProtectedBase } from "./_impl.mjs";
 
 try {
 	const bumpTypesRaw = getInput("bump_types") || "patch,minor";
 	const mergeMethodInput = (getInput("merge_method") || "merge").toLowerCase();
 	const alsoActorsRaw = getInput("also_for_actors") || "";
+	const disableOnly = (getInput("disable_only") || "").toLowerCase() === "true";
 	const requireBP = (getInput("require_branch_protection") || "true").toLowerCase() === "true";
 	const token = getInput("github_token", { required: true });
 
@@ -60,6 +61,15 @@ try {
 		);
 	}
 	const prNumber = pr.number;
+
+	// Protection mode (the caller's actor gate declined this run): no
+	// approval, no comment — turn auto-merge off and dismiss the bot's own
+	// approval so the PR cannot ride an earlier review to a merge.
+	if (disableOnly) {
+		await protectDependabotPR({ token, owner, repo, prNumber, prNodeId: pr.node_id });
+		appendSummary(`🔒 PR #${prNumber}: auto-merge turned off and the bot approval dismissed; the PR needs a fresh commit check.`);
+		process.exit(0);
+	}
 
 	// Re-fetch the PR for its LIVE state. `event.pull_request` (read from
 	// GITHUB_EVENT_PATH) is a snapshot frozen when the run first triggered, and a
@@ -122,11 +132,12 @@ try {
 		allowedLogins: exemptActors
 	});
 	if (!gate.ok) {
-		// A rate-limited listing or a head that moved between the listing and
-		// the gate's read leaves the PR only PARTIALLY checked: skip without
-		// approving — the next run re-checks. A genuine check failure has
-		// already turned auto-merge off and posted the gate comment.
-		if (gate.rateLimited || gate.moved) {
+		// A rate-limited listing, a head that moved between the listing and
+		// the gate's read, or a listing too large to check leaves the PR only
+		// PARTIALLY checked: skip without approving — the next run re-checks.
+		// A genuine check failure has already turned auto-merge off and posted
+		// the gate comment.
+		if (gate.rateLimited || gate.moved || gate.tooMany) {
 			console.log(`⏭️  PR #${prNumber}: the commit check is incomplete; skipping — the next run re-checks.`);
 			appendSummary(`ℹ️ PR #${prNumber}: commit check incomplete; nothing approved this run.`);
 			process.exit(0);

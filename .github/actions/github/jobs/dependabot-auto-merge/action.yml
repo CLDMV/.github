@@ -21,6 +21,10 @@ inputs:
       are merge-only. The action narrows this to a method the target branch permits."
     required: false
     default: "merge"
+  disable_only:
+    description: "Protection mode: only turn auto-merge off and dismiss the bot's own approval — never approve, never comment. Used by the reusable when the run was not triggered by an allowed bot."
+    required: false
+    default: "false"
   also_for_actors:
     description: "Comma-sep additional bot logins to auto-merge (e.g. 'renovate[bot]')"
     required: false

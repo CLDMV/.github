@@ -143,16 +143,20 @@ export const COMMIT_GATE_SENTINEL = "<!-- dependabot-commit-gate -->";
  *   passes; each failure names the short SHA and the reason.
  */
 export function checkDependabotCommits(commits, allowedLogins) {
-	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean));
+	// GitHub logins are case-insensitive; compare normalized on both sides.
+	// `web-flow` is never allowed as an AUTHOR regardless of configuration —
+	// it is the identity GitHub commits Dependabot's changes AS, so it may
+	// only appear as committer.
+	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean).map((login) => String(login).toLowerCase()));
 	const list = Array.isArray(commits) ? commits : [];
 	const failures = [];
 	for (const commit of list) {
 		const sha = String(commit?.sha || "").slice(0, 7) || "unknown";
-		const author = commit?.author?.login || "";
-		const committer = commit?.committer?.login || "";
+		const author = String(commit?.author?.login || "").toLowerCase();
+		const committer = String(commit?.committer?.login || "").toLowerCase();
 		const verified = commit?.commit?.verification?.verified === true;
 		const reasons = [];
-		if (!allowed.has(author)) reasons.push(`author ${author || "<none>"} is not an allowed bot account`);
+		if (author === "web-flow" || !allowed.has(author)) reasons.push(`author ${author || "<none>"} is not an allowed bot account`);
 		if (committer !== "web-flow" && !allowed.has(committer))
 			reasons.push(`committer ${committer || "<none>"} is not an allowed bot account or web-flow`);
 		if (!verified) reasons.push("the commit carries no GitHub verification");
@@ -170,14 +174,42 @@ export function checkDependabotCommits(commits, allowedLogins) {
  * @param {string[]} allowedLogins
  * @returns {string}
  */
-export function buildCommitGateComment(failures, allowedLogins) {
+export function buildCommitGateComment(
+	failures,
+	allowedLogins,
+	intro = "🤖 Auto-merge is off for this PR: not every commit comes from an allowed bot account or carries GitHub's verification."
+) {
 	const lines = (Array.isArray(failures) ? failures : []).map((f) => `- \`${f.sha}\` — ${f.reason}`);
 	return [
 		COMMIT_GATE_SENTINEL,
-		"🤖 Auto-merge is off for this PR: not every commit comes from an allowed bot account or carries GitHub's verification.",
+		intro,
 		"",
 		...lines,
 		"",
 		`Allowed accounts: ${allowedLogins.join(", ")} — plus \`web-flow\` as committer (GitHub commits Dependabot's changes). Once every commit qualifies, the next run re-checks.`
 	].join("\n");
+}
+
+/**
+ * Whether every push on the PR's head branch came from an allowed bot
+ * account. The repository activity feed lists every push and force-push on a
+ * branch with the account that performed it — commit metadata alone can name
+ * a bot while the push itself came from someone else's credentials.
+ * @public
+ * @param {Array<object>} entries - `GET /repos/{o}/{r}/activity?ref=...`
+ *   entries (activity_type, actor, before, after).
+ * @param {string[]} allowedLogins - Logins allowed to push (case-insensitive).
+ * @returns {{ ok: boolean, failures: Array<{ sha: string, reason: string }> }}
+ */
+export function checkPushActors(entries, allowedLogins) {
+	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean).map((login) => String(login).toLowerCase()));
+	const list = Array.isArray(entries) ? entries : [];
+	const failures = [];
+	for (const entry of list) {
+		const login = String(entry?.actor?.login || "").toLowerCase();
+		if (!allowed.has(login)) {
+			failures.push({ sha: String(entry?.after || "").slice(0, 7) || "unknown", reason: `pushed by ${login || "<none>"}` });
+		}
+	}
+	return { ok: failures.length === 0, failures };
 }

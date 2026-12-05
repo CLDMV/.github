@@ -13,6 +13,7 @@ import {
 	isAlreadyMergeableError,
 	isProtectedBase,
 	checkDependabotCommits,
+	checkPushActors,
 	buildCommitGateComment,
 	COMMIT_GATE_SENTINEL
 } from "./_impl.mjs";
@@ -127,12 +128,6 @@ eq(isProtectedBase("trunk", ""), false, "unknown default + non-conventional base
 eq(isProtectedBase("master", "next"), true, "master always protected even if default is 'next'");
 eq(isProtectedBase("", "master"), false, "empty base → not protected (handled elsewhere)");
 
-if (failures) {
-	console.error(`\n${failures} test(s) failed.`);
-	process.exit(1);
-}
-console.log("\nAll tests passed.");
-
 console.log("\ncheckDependabotCommits:");
 const depCommit = (sha, author, committer, verified = true) => ({
 	sha,
@@ -207,3 +202,33 @@ const comment = buildCommitGateComment([{ sha: "abc1234", reason: "author someon
 eq(comment.startsWith(COMMIT_GATE_SENTINEL), true, "comment starts with the sentinel");
 eq(comment.includes("`abc1234` — author someone-else is not an allowed bot account"), true, "comment names the failing SHA and reason");
 eq(comment.includes("dependabot[bot]"), true, "comment names the allowed accounts");
+
+console.log("\ncheckPushActors:");
+eq(
+	checkPushActors(
+		[
+			{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: "a".repeat(40) },
+			{ activity_type: "force_push", actor: { login: "DEPENDABOT[BOT]" }, after: "b".repeat(40) }
+		],
+		["dependabot[bot]"]
+	),
+	{ ok: true, failures: [] },
+	"creation and force-push from the bot (any case) → ok"
+);
+eq(
+	checkPushActors([{ activity_type: "push", actor: { login: "someone-else" }, after: "c".repeat(40) }], ["dependabot[bot]"]),
+	{ ok: false, failures: [{ sha: "ccccccc", reason: "pushed by someone-else" }] },
+	"a push by a foreign account is named"
+);
+eq(
+	checkPushActors([{ activity_type: "push", actor: { login: "Web-Flow" }, after: "d".repeat(40) }], ["dependabot[bot]"]),
+	{ ok: false, failures: [{ sha: "ddddddd", reason: "pushed by web-flow" }] },
+	"web-flow pushing directly is not allowed"
+);
+eq(checkPushActors([], ["dependabot[bot]"]), { ok: true, failures: [] }, "an empty activity feed passes (the commit checks still apply)");
+
+if (failures) {
+	console.error(`\n${failures} test(s) failed.`);
+	process.exit(1);
+}
+console.log("\nAll tests passed.");

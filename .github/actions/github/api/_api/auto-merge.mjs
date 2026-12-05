@@ -17,6 +17,7 @@ import {
 	chooseMergeMethod,
 	isAlreadyMergeableError,
 	checkDependabotCommits,
+	checkPushActors,
 	buildCommitGateComment,
 	COMMIT_GATE_SENTINEL
 } from "../../jobs/dependabot-auto-merge/_impl.mjs";
@@ -141,14 +142,14 @@ export async function approveAndEnableAutoMerge({
 	);
 
 	const mutation = `
-		mutation EnableAutoMerge($prId: ID!, $method: PullRequestMergeMethod!) {
-			enablePullRequestAutoMerge(input: { pullRequestId: $prId, mergeMethod: $method }) {
+		mutation EnableAutoMerge($prId: ID!, $method: PullRequestMergeMethod!, $headOid: GitObjectID!) {
+			enablePullRequestAutoMerge(input: { pullRequestId: $prId, mergeMethod: $method, expectedHeadOid: $headOid }) {
 				pullRequest { autoMergeRequest { enabledAt } }
 			}
 		}
 	`;
 	try {
-		await graphql(token, mutation, { prId: prNodeId, method: mergeMethod.toUpperCase() });
+		await graphql(token, mutation, { prId: prNodeId, method: mergeMethod.toUpperCase(), headOid: headSha });
 		return { outcome: "auto-merge-enabled", bump, mergeMethod };
 	} catch (autoMergeError) {
 		// Only fall back to a direct merge when auto-merge couldn't queue *because
@@ -216,10 +217,17 @@ export async function disablePullRequestAutoMerge(token, prNodeId) {
  * @param {string[]} opts.allowedLogins
  * @returns {Promise<void>}
  */
-export async function postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures, allowedLogins }) {
-	const body = buildCommitGateComment(failures, allowedLogins);
+export async function postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures, allowedLogins, intro }) {
+	const body = buildCommitGateComment(failures, allowedLogins, intro);
 	const { items: comments } = await paginate(`/issues/${prNumber}/comments`, { token, owner, repo });
-	const existing = comments.find((c) => typeof c?.body === "string" && c.body.includes(COMMIT_GATE_SENTINEL));
+	// Only refresh a comment the bot itself posted: a user quoting the
+	// sentinel in their own comment must never become the refresh target.
+	const existing = comments.find(
+		(c) =>
+			typeof c?.body === "string" &&
+			c.body.includes(COMMIT_GATE_SENTINEL) &&
+			(c.user?.type === "Bot" || Boolean(c.performed_via_github_app))
+	);
 	if (existing) {
 		await api("PATCH", `/issues/comments/${existing.id}`, { body }, { token, owner, repo });
 		return;
@@ -244,7 +252,7 @@ export async function postOrUpdateCommitGateComment({ token, owner, repo, prNumb
  * @param {string[]} opts.allowedLogins
  * @returns {Promise<{ ok: true, headSha: string, commits: Array<object> } | { ok: false, failures: Array<{ sha: string, reason: string }> }>}
  */
-export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId, allowedLogins }) {
+export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId, allowedLogins, commentIntro }) {
 	const { items: commits, rateLimitedOut } = await paginate(`/pulls/${prNumber}/commits`, { token, owner, repo });
 	// A rate-limited listing is a PARTIAL listing: an all-allowed prefix must
 	// never approve the PR. Skip — the next run re-checks.
@@ -254,10 +262,16 @@ export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId
 		);
 		return { ok: false, rateLimited: true, failures: [] };
 	}
+	// A Dependabot PR carries one commit per update; a listing this long is
+	// not what a Dependabot update looks like — too many commits to check.
+	if (commits.length >= 250) {
+		console.log(`ℹ️ PR #${prNumber}: ${commits.length} commits is too many to check; skipping.`);
+		return { ok: false, tooMany: true, failures: [] };
+	}
 	const check = checkDependabotCommits(commits, allowedLogins);
 	if (!check.ok) {
 		await disablePullRequestAutoMerge(token, prNodeId);
-		await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: check.failures, allowedLogins });
+		await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: check.failures, allowedLogins, intro: commentIntro });
 		return { ok: false, failures: check.failures };
 	}
 	// The head must still be the last listed commit: a push that landed between
@@ -273,7 +287,60 @@ export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId
 		);
 		return { ok: false, moved: true, headSha, commits, failures: [] };
 	}
+	// Commit metadata alone can name a bot: check WHO pushed. The repository
+	// activity feed lists every push and force-push on the head branch with
+	// the account that performed it; every one of them must be an allowed bot
+	// account.
+	const { items: activity, rateLimitedOut: activityLimited } = await paginate(
+		`/activity?ref=${encodeURIComponent(`refs/heads/${live.head?.ref || ""}`)}`,
+		{ token, owner, repo }
+	);
+	if (activityLimited) {
+		console.log(
+			`ℹ️ PR #${prNumber}: the push-activity listing hit the rate-limit floor after ${activity.length} entries; skipping rather than approving a partially checked PR.`
+		);
+		return { ok: false, rateLimited: true, failures: [] };
+	}
+	const pushCheck = checkPushActors(activity, allowedLogins);
+	if (!pushCheck.ok) {
+		await disablePullRequestAutoMerge(token, prNodeId);
+		await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: pushCheck.failures, allowedLogins, intro: commentIntro });
+		return { ok: false, failures: pushCheck.failures };
+	}
 	// The listed commits travel with the result so a caller that acts on them
 	// (the redirector's cherry-pick) acts on exactly the checked set.
 	return { ok: true, headSha, commits };
+}
+
+/**
+ * Protect a Dependabot PR from merging without a fresh commit check: turn
+ * auto-merge off and dismiss the bot's own approval (which would otherwise
+ * satisfy the review requirement while the head carries unchecked commits).
+ * Never approves and never comments — the caller decides the messaging.
+ * @public
+ * @param {object} opts
+ * @param {string} opts.token
+ * @param {string} opts.owner
+ * @param {string} opts.repo
+ * @param {number} opts.prNumber
+ * @param {string} opts.prNodeId
+ * @returns {Promise<void>}
+ */
+export async function protectDependabotPR({ token, owner, repo, prNumber, prNodeId }) {
+	await disablePullRequestAutoMerge(token, prNodeId);
+	const { items: reviews } = await paginate(`/pulls/${prNumber}/reviews`, { token, owner, repo });
+	for (const review of reviews) {
+		if (review?.user?.type !== "Bot" || review?.state !== "APPROVED") continue;
+		try {
+			await api(
+				"PATCH",
+				`/pulls/${prNumber}/reviews/${review.id}`,
+				{ event: "DISMISS", body: "Dismissing the bot approval: the PR head changed after the bot's commit check." },
+				{ token, owner, repo }
+			);
+			console.log(`🔒 dismissed the bot's approval (review ${review.id})`);
+		} catch (error) {
+			console.log(`ℹ️ Could not dismiss review ${review.id}: ${error.message}`);
+		}
+	}
 }
