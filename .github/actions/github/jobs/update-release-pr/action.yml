@@ -8,15 +8,19 @@
 #
 
 name: "Update Release PR"
-description: "Refresh an open release PR: re-evaluate version against current default branch, regenerate changelog, force-push the version-bump commit, update PR title and labels."
+description: "Refresh an open release PR, in two halves: mode 'prepare' re-evaluates the version and stages the version bump into a patch artifact; mode 'publish' validates that patch, pushes the version-bump commit and updates the PR title, body and labels."
 
 inputs:
+  mode:
+    description: "'prepare' = re-evaluate the version, install, build and upload the bump patch (no token needed). 'publish' = validate the patch, create the signed commit and refresh the PR (token needed)."
+    required: true
   head-ref:
     description: "The release branch to refresh (must have an open release PR)"
     required: true
   pr-number:
-    description: "The PR number to update"
-    required: true
+    description: "The PR number to update (publish half)"
+    required: false
+    default: ""
   package-name:
     description: "NPM package name"
     required: true
@@ -45,8 +49,9 @@ inputs:
     required: false
     default: "lts/*"
   github-token:
-    description: "App-token bearer (contents:write + pull-requests:write required)"
-    required: true
+    description: "App-token bearer (contents:write + pull-requests:write + issues:write required; publish half only)"
+    required: false
+    default: ""
   debug:
     description: "Enable debug logging"
     required: false
@@ -74,51 +79,230 @@ inputs:
 
 outputs:
   new-version:
-    description: "The recalculated version that the PR now targets (empty if no release-worthy commit was found)"
+    description: "The recalculated version that the PR now targets (empty if no release-worthy commit was found; publish half)"
     value: ${{ steps.version.outputs.new-version }}
   should-update:
-    description: "'true' if a release-worthy commit was found and the PR was updated; 'false' otherwise"
-    value: ${{ steps.release-check.outputs.should-create-pr }}
+    description: "'true' if a release-worthy commit was found (the prepare half's check)"
+    value: ${{ inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr || steps.release-check.outputs.should-create-pr }}
   previous-version:
-    description: "The version embedded in the PR title before this refresh (empty when the title doesn't carry one, e.g. first open)."
+    description: "The version embedded in the PR title before this refresh (empty when the title doesn't carry one, e.g. first open; publish half)."
     value: ${{ steps.prev-version.outputs.version }}
   version-changed:
-    description: "'true' when the recalculated version differs from the PR's previous title-encoded version. Use as a gate for release-PR notifications so the changelog-only refreshes don't fan out a fresh announcement."
+    description: "'true' when the recalculated version differs from the PR's previous title-encoded version. Use as a gate for release-PR notifications so the changelog-only refreshes don't fan out a fresh announcement (publish half)."
     value: ${{ steps.prev-version.outputs.changed }}
   deps-only:
-    description: "'true' when the range is deps-only (devDependencies/lockfiles/CI configuration only) and the PR carries the `release: deps-only` hold label."
+    description: "'true' when the range is deps-only (devDependencies/lockfiles/CI configuration only) and the PR carries the `release: deps-only` hold label (publish half)."
     value: ${{ steps.release-check.outputs.deps-only }}
+  has-changes:
+    description: "'true' when the staged bump patch is non-empty (prepare half)"
+    value: ${{ steps.patch.outputs.has-changes }}
 
 runs:
   using: composite
   steps:
-    - name: Checkout PR branch
+    # ───────────────────────────── prepare half ─────────────────────────────
+    - name: Checkout the run's commit
+      if: inputs.mode == 'prepare'
       uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
       with:
-        ref: ${{ inputs.head-ref }}
+        ref: ${{ github.sha }}
         fetch-depth: 0
-
-    - name: Setup Node.js
-      uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
-      with:
-        node-version: ${{ inputs.node-version }}
+        persist-credentials: "false"
 
     # Ensure the resolved base ref is present locally before find-divergence
     # runs merge-base / reads its package.json version.
     - name: Fetch release base branch
-      if: inputs.default-branch != ''
+      if: inputs.mode == 'prepare' && inputs.default-branch != ''
       shell: bash
       env:
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
       run: git fetch origin "$DEFAULT_BRANCH" --quiet || true
 
     - name: Get branch divergence point
-      id: divergence
+      if: inputs.mode == 'prepare'
+      id: divergence-prep
       uses: CLDMV/.github/.github/actions/git/steps/find-divergence@v4
       env:
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
 
     - name: Check release commit type
+      if: inputs.mode == 'prepare'
+      id: release-check-prep
+      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
+      with:
+        base-ref: ${{ steps.divergence-prep.outputs.merge-base }}
+        base-version: ${{ steps.divergence-prep.outputs.base-version }}
+        # Opt-in: when the target version's bot bump is already on the branch,
+        # still emit should-create-pr=true (with bump-already-applied=true) so
+        # we can refresh the changelog/body/labels for the new commit without
+        # re-pushing a duplicate version-bump commit.
+        allow-already-bumped: "true"
+      env:
+        DEBUG: ${{ inputs.debug }}
+
+    - name: Calculate new version
+      if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true'
+      id: version-prep
+      uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
+      with:
+        version-bump: ${{ steps.release-check-prep.outputs.version-bump }}
+        explicit-version: ${{ steps.release-check-prep.outputs.explicit-version }}
+        base-version: ${{ steps.divergence-prep.outputs.base-version }}
+
+    - name: Install dependencies
+      if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true'
+      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+      env:
+        CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
+      with:
+        package-manager: ${{ inputs.package-manager }}
+
+    # Opt-in build cache (docs/conventions/build-cache.md): restore before the
+    # build, save right after it. A no-op when build-cache-paths is empty.
+    - name: Restore build cache
+      if: inputs.mode == 'prepare' && inputs.build-cache-paths != '' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true' && inputs.build-command != ''
+      id: build-cache
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      with:
+        mode: restore
+        paths: ${{ inputs.build-cache-paths }}
+        key-files: ${{ inputs.build-cache-key-files }}
+        build-command: ${{ inputs.build-command }}
+
+    - name: Build package
+      if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true' && inputs.build-command != ''
+      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
+      with:
+        build-command: ${{ inputs.build-command }}
+        environment: production
+
+    - name: Save build cache
+      if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true' && inputs.build-command != '' && steps.build-cache.outputs.save == 'true'
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      with:
+        mode: save
+        paths: ${{ inputs.build-cache-paths }}
+        key: ${{ steps.build-cache.outputs.key }}
+
+    - name: Update package version
+      if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true'
+      uses: CLDMV/.github/.github/actions/npm/steps/update-package-version@v4
+      with:
+        new-version: ${{ steps.version-prep.outputs.new-version }}
+        package-manager: ${{ inputs.package-manager }}
+
+    - name: Restore src/ deleted by build
+      if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true'
+      uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@v4
+
+    # Stage everything — tracked changes AND untracked files, so a stray file
+    # a repo forgot to gitignore shows up here and gets refused loudly by the
+    # publish half's validator instead of silently slipping into the release
+    # commit or silently staying out of it.
+    - name: Stage and export the bump patch
+      if: inputs.mode == 'prepare'
+      id: patch
+      shell: bash
+      env:
+        PATCH_PATH: ${{ runner.temp }}/bump.patch
+      run: |
+        set -euo pipefail
+        git add -A
+        git diff --binary --cached HEAD > "$PATCH_PATH"
+        if [ -s "$PATCH_PATH" ]; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+            echo "📦 Bump patch staged ($(git diff --cached --numstat | wc -l) file(s))"
+        else
+            echo "has-changes=false" >> "$GITHUB_OUTPUT"
+            echo "📦 No changes staged — the bump patch is empty"
+        fi
+
+    - name: Upload the bump patch
+      if: inputs.mode == 'prepare'
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-bump-${{ github.run_id }}
+        path: ${{ runner.temp }}/bump.patch
+        if-no-files-found: error
+        retention-days: 1
+
+    # ───────────────────────────── publish half ─────────────────────────────
+    # Check out the run's commit with no persisted credential and no hooks:
+    # nothing from the repository runs in this job.
+    - name: Checkout the run's commit
+      if: inputs.mode == 'publish'
+      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      with:
+        ref: ${{ inputs.head-ref }}
+        fetch-depth: 0
+        persist-credentials: "false"
+
+    # No hooks; and from here on no git call reads the runner's global or
+    # system config (the two GIT_CONFIG_* vars below).
+    - name: Isolate git configuration
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+      run: git config core.hooksPath /dev/null
+
+    # The base never travels through a job output: both halves of the base
+    # are verified here, and every later step is gated on `ok`.
+    - name: Verify the branch still points at this commit
+      if: inputs.mode == 'publish'
+      id: base-check
+      shell: bash
+      env:
+        BRANCH: ${{ inputs.head-ref }}
+        GH_TOKEN: ${{ github.token }}
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+      run: |
+        set -euo pipefail
+        ok=false
+        if [[ "${GITHUB_REF}" != refs/heads/* ]]; then
+            echo "::notice::This run is not on a branch ref — skipping the release commit."
+        elif [ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]; then
+            echo "::notice::The checkout is not at the run's commit — skipping the release commit."
+        else
+            # The integration branch must still point at the commit the patch
+            # was built against; otherwise the commit would be a fast-forward
+            # of work this run never saw. The remote read authenticates through
+            # git's environment-based config (GIT_CONFIG_*), so private repos
+            # work and the token lands in neither a URL, an argv nor a config
+            # file.
+            GIT_CONFIG_COUNT=1
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            remote_sha=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${BRANCH}" | cut -f1)
+            if [ "$remote_sha" = "${GITHUB_SHA}" ]; then
+                ok=true
+            else
+                echo "::notice::${BRANCH} moved since this run started — skipping the release commit; the next run redoes the work."
+            fi
+        fi
+        echo "ok=$ok" >> "$GITHUB_OUTPUT"
+
+    - name: Download the bump patch
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      uses: actions/download-artifact@v7
+      with:
+        name: release-bump-${{ github.run_id }}
+        path: ${{ runner.temp }}/bump
+
+    - name: Get branch divergence point
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: divergence
+      uses: CLDMV/.github/.github/actions/git/steps/find-divergence@v4
+      env:
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+
+    - name: Check release commit type
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: release-check
       uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
       with:
@@ -131,95 +315,72 @@ runs:
         allow-already-bumped: "true"
       env:
         DEBUG: ${{ inputs.debug }}
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
 
-    # Steps gated only on should-create-pr run regardless of whether the bump
-    # has already been applied — they only read state. Version-mutating steps
-    # below ALSO gate on bump-already-applied != 'true'.
-
+    # The version is computed HERE, from this clean checkout: divergence →
+    # check-release-commit → calculate-version, all git/history reads. The
+    # patch must bump to exactly this version — a build cannot choose it.
     - name: Calculate new version
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true'
       id: version
-      if: steps.release-check.outputs.should-create-pr == 'true'
       uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
       with:
         version-bump: ${{ steps.release-check.outputs.version-bump }}
         explicit-version: ${{ steps.release-check.outputs.explicit-version }}
         base-version: ${{ steps.divergence.outputs.base-version }}
 
-    - name: Install dependencies
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+    # Judge the patch over what git reports about it, apply it, and check the
+    # version fields in the applied tree. An empty patch (the bump was already
+    # applied by an earlier run) validates as a no-op: nothing to commit, the
+    # refresh below just regenerates the PR body and labels.
+    - name: Validate and apply the bump patch
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true'
+      id: validate
+      uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+      with:
+        patch-path: ${{ runner.temp }}/bump/bump.patch
+        expected-version: ${{ steps.version.outputs.new-version }}
       env:
-        CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
-      with:
-        package-manager: ${{ inputs.package-manager }}
-
-    # Opt-in build cache (docs/conventions/build-cache.md): restore before the
-    # build, save right after it. A no-op when build-cache-paths is empty.
-    - name: Restore build cache
-      id: build-cache
-      if: inputs.build-cache-paths != '' && steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true' && inputs.build-command != ''
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
-      with:
-        mode: restore
-        paths: ${{ inputs.build-cache-paths }}
-        key-files: ${{ inputs.build-cache-key-files }}
-        build-command: ${{ inputs.build-command }}
-
-    - name: Build package
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true' && inputs.build-command != ''
-      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
-      with:
-        build-command: ${{ inputs.build-command }}
-        environment: production
-
-    - name: Save build cache
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true' && inputs.build-command != '' && steps.build-cache.outputs.save == 'true'
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
-      with:
-        mode: save
-        paths: ${{ inputs.build-cache-paths }}
-        key: ${{ steps.build-cache.outputs.key }}
-
-    - name: Update package version
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/npm/steps/update-package-version@v4
-      with:
-        new-version: ${{ steps.version.outputs.new-version }}
-        package-manager: ${{ inputs.package-manager }}
-
-    - name: Restore src/ deleted by build
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@v4
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
 
     # A superseded run (the branch moved on while this one was building, #467)
     # stops here: the newer run queued behind it refreshes the release PR.
     - name: Create signed commit
       id: commit
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/github/api/commit@v4
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true'
+      uses: CLDMV/.github/.github/actions/github/api/commit@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
       with:
         commit-message: "chore: bump version to ${{ steps.version.outputs.new-version }}"
+        paths: ${{ steps.validate.outputs.paths }}
         github-token: ${{ inputs.github-token }}
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
 
     - name: Determine display version
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: display-version
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/npm/steps/resolve-version@v4
       with:
         new-version: ${{ steps.version.outputs.new-version }}
 
     - name: Get PR commit range
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: get-pr-range
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/github/steps/get-pr-commit-range@v4
       with:
         github-token: ${{ inputs.github-token }}
         pr-number: ${{ inputs.pr-number }}
 
     - name: Generate updated changelog
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: changelog
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@v4
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
       with:
         commit-range: ${{ steps.get-pr-range.outputs.commit-range }}
         # next/hotfixes → master release PR body groups each section by the
@@ -253,8 +414,8 @@ runs:
     # previous-version (no match) is treated as a change too — covers the
     # first-refresh case where the PR was just opened by create-release-pr.
     - name: Capture previous PR version
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: prev-version
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -275,7 +436,7 @@ runs:
         echo "📋 Previous version: ${prev:-<none>}   New version: $NEW_VERSION   Changed: $changed"
 
     - name: Update PR title and description
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/github/steps/update-pr-changelog@v4
       with:
         github-token: ${{ inputs.github-token }}
@@ -291,11 +452,13 @@ runs:
     # — not just the label corresponding to the bump-type (the highest).
     # Filters bot/merge/release commits + the auto chore-bump (loop noise).
     - name: Compute commit types in PR range
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: pr-types
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       shell: bash
       env:
         RANGE: ${{ steps.get-pr-range.outputs.commit-range }}
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
       run: |
         base="${RANGE%%..*}"
         head="${RANGE##*..}"
@@ -314,16 +477,16 @@ runs:
         echo "📊 commit types in range: ${types:-<none>}"
 
     - name: Compute raw label aliases
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: raw-labels
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/github/steps/compute-label-aliases@v4
       with:
         bump-type: ${{ steps.release-check.outputs.version-bump }}
         types-present: ${{ steps.pr-types.outputs.types }}
 
     - name: Resolve PR label aliases
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: resolved-labels
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/github/steps/resolve-labels@v4
       with:
         aliases: ${{ steps.raw-labels.outputs.labels }}
@@ -334,8 +497,8 @@ runs:
     # The leading `!` sorts the label first in GitHub's alphabetical display
     # so a glance at the PR list shows which lane each release PR is on.
     - name: Append flow label
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: final-labels
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       shell: bash
       env:
         HEAD_REF: ${{ inputs.head-ref }}
@@ -383,7 +546,7 @@ runs:
     # Flow labels are IN the allowlist so the right lane indicator wins if
     # the head-ref ever changes between refreshes.
     - name: Sync PR labels
-      if: steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       uses: CLDMV/.github/.github/actions/github/steps/sync-pr-labels@v4
       with:
         github-token: ${{ inputs.github-token }}
