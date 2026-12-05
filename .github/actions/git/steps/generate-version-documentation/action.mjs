@@ -12,7 +12,6 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { getInput, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 import { importGpgIfNeeded, configureGitIdentity } from "../../../github/api/_api/gpg.mjs";
@@ -204,8 +203,11 @@ async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey
 		// All work happens in a TEMPORARY worktree on the target's tip: the
 		// release job's own checkout is never switched, dirtied or committed
 		// to. The worktree shares this repo's refs and config, so the tags
-		// renderVersionTagsDoc reads are the same ones.
-		const worktree = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `version-tags-${randomUUID()}`);
+		// renderVersionTagsDoc reads are the same ones. The worktree lives
+		// under a PRIVATE parent directory (0700, unique by construction) so
+		// only the runner user can read what it holds.
+		const parent = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "version-tags-"));
+		const worktree = path.join(parent, "wt");
 		execFileSync("git", ["worktree", "add", "--detach", worktree, `refs/remotes/origin/${target}`], {
 			cwd,
 			stdio: ["ignore", "inherit", "inherit"]
@@ -259,6 +261,11 @@ async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey
 			} catch {
 				// best-effort cleanup; a leftover worktree is removed by the
 				// next run's add or by the runner's temp cleanup.
+			}
+			try {
+				fs.rmSync(parent, { recursive: true, force: true });
+			} catch {
+				// best-effort as well — the runner clears its temp directory.
 			}
 		}
 	}

@@ -447,6 +447,8 @@ try {
 		ok("VERSION_TAGS.md never landed in the release checkout", !fs.existsSync(path.join(work3, "VERSION_TAGS.md")));
 		const worktrees = execFileSync("git", ["-C", work3, "worktree", "list"], { encoding: "utf8" });
 		ok("the temporary worktree was removed", !/version-tags-/.test(worktrees), worktrees.trim());
+		const leftoverParents = fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("version-tags-"));
+		ok("the private parent directory was removed", leftoverParents.length === 0, leftoverParents.join(", "));
 	}
 } finally {
 	if (root) fs.rmSync(root, { recursive: true, force: true });
