@@ -1,0 +1,33 @@
+name: "Autofix pull request"
+description: >-
+  Keeps one rolling lint/format autofix pull request per integration branch.
+  On a `dirty` fix state the fixes were already force-pushed to the autofix
+  branch; this opens the pull request if none exists. On a `clean` state it
+  closes the pull request and deletes the autofix branch. Nothing else is
+  touched.
+
+inputs:
+  state:
+    description: "The fix job's state: `dirty` (fixes were applied) or `clean` (nothing to fix)."
+    required: true
+  integration-branch:
+    description: "The integration branch this run is on (`next` or `hotfixes`)."
+    required: true
+  token:
+    description: "Minted token with contents + pull-requests write on this repository."
+    required: true
+
+outputs:
+  autofix-branch:
+    description: "The autofix branch for the integration branch (empty when this ref carries none)."
+    value: ${{ steps.run.outputs.autofix-branch }}
+  action:
+    description: "What was done: open, none, close, delete-branch, or skipped."
+    value: ${{ steps.run.outputs.action }}
+  pr-number:
+    description: "The pull request number (empty when none is open)."
+    value: ${{ steps.run.outputs.pr-number }}
+
+runs:
+  using: node24
+  main: action.mjs
