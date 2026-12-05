@@ -130,10 +130,26 @@ export async function approveAndEnableAutoMerge({
 		}
 		// The commit gate's real guarantee: an approval from an earlier head
 		// must not survive new commits. Without dismiss-stale-reviews a push
-		// by someone else would keep riding the bot's earlier approval.
-		if (!dismissStaleReviewsFromRules(rules)) {
+		// by someone else would keep riding the bot's earlier approval. The
+		// rules endpoint surfaces ruleset rules only — classic branch
+		// protection has its own endpoint, so both sources are checked and
+		// the check fails closed only when NEITHER says on.
+		let classicDismiss = false;
+		try {
+			const protection = await api("GET", `/branches/${encodeURIComponent(baseRef)}/protection`, null, { token, owner, repo });
+			classicDismiss = protection?.required_pull_request_reviews?.dismiss_stale_reviews === true;
+		} catch (err) {
+			if (!isNotFoundError(err.message)) {
+				throw new Error(
+					`Could not read classic branch protection for "${baseRef}" (${err.message}). Refusing to enable auto-merge — the dismiss-stale-reviews state is unknown. Ensure the token has "Administration: read" on the repo, or set require_branch_protection: false to override.`,
+					{ cause: err }
+				);
+			}
+			// 404: the branch has no classic protection; the ruleset rules above decide.
+		}
+		if (!dismissStaleReviewsFromRules(rules) && !classicDismiss) {
 			throw new Error(
-				`Base branch "${baseRef}" does not dismiss stale reviews on push. Refusing to enable auto-merge: an approval from an earlier head could satisfy the review requirement after the head changes. Enable dismiss-stale-reviews on the base branch's ruleset (pull_request rule) or classic branch protection.`
+				`Base branch "${baseRef}" does not dismiss stale reviews on push (neither its ruleset nor classic branch protection does). Refusing to enable auto-merge: an approval from an earlier head could satisfy the review requirement after the head changes. Enable dismiss-stale-reviews on the base branch's ruleset (pull_request rule) or classic branch protection.`
 			);
 		}
 		allowedMerge = allowedMergeMethodsFromRules(rules);
@@ -324,11 +340,14 @@ export async function checkPushActivity({
 }) {
 	const waits = [5000, 10000, 20000];
 	for (let attempt = 0; ; attempt++) {
-		const { items, rateLimitedOut, pagesCapped } = await paginateByLink(`/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}`, {
-			token,
-			owner,
-			repo
-		});
+		const { items, rateLimitedOut, pagesCapped } = await paginateByLink(
+			`/activity?ref=${encodeURIComponent(`refs/heads/${headRef}`)}&per_page=100`,
+			{
+				token,
+				owner,
+				repo
+			}
+		);
 		if (rateLimitedOut || pagesCapped) return { ok: false, incomplete: true };
 		const lifetime = entriesUpToBranchCreation(items);
 		const pushCheck = checkPushActors(lifetime, allowedLogins);
@@ -422,18 +441,22 @@ export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId
  * @param {string} opts.prNodeId
  * @returns {Promise<void>}
  */
-export async function protectDependabotPR({ token, owner, repo, prNumber, prNodeId }) {
+export async function protectDependabotPR({ token, owner, repo, prNumber, prNodeId, botLogin, reason }) {
+	const dismissBody =
+		reason === "push"
+			? "Dismissing the bot approval: a commit was pushed by someone other than Dependabot."
+			: reason === "base"
+				? "Dismissing the bot approval: the base branch changed."
+				: "Dismissing the bot approval: the PR head changed after the bot's commit check.";
 	await disablePullRequestAutoMerge(token, prNodeId);
 	const { items: reviews } = await paginate(`/pulls/${prNumber}/reviews`, { token, owner, repo });
 	for (const review of reviews) {
-		if (review?.user?.type !== "Bot" || review?.state !== "APPROVED") continue;
+		const isOwnBot = botLogin
+			? String(review?.user?.login || "").toLowerCase() === botLogin.toLowerCase()
+			: Boolean(review?.performed_via_github_app) || review?.user?.type === "Bot";
+		if (!isOwnBot || review?.state !== "APPROVED") continue;
 		try {
-			await api(
-				"PATCH",
-				`/pulls/${prNumber}/reviews/${review.id}`,
-				{ event: "DISMISS", body: "Dismissing the bot approval: the PR head changed after the bot's commit check." },
-				{ token, owner, repo }
-			);
+			await api("PATCH", `/pulls/${prNumber}/reviews/${review.id}`, { event: "DISMISS", body: dismissBody }, { token, owner, repo });
 			console.log(`🔒 dismissed the bot's approval (review ${review.id})`);
 		} catch (error) {
 			console.log(`ℹ️ Could not dismiss review ${review.id}: ${error.message}`);

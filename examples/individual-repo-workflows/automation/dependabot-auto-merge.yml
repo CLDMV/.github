@@ -27,7 +27,8 @@
 # Re-running this workflow by hand is skipped on purpose: the reusable only
 # acts when the run was triggered by Dependabot itself. To re-check a PR,
 # comment `@dependabot rebase` (or `@dependabot recreate`) on it — Dependabot's
-# own push re-runs this workflow.
+# own push re-runs this workflow. If GitHub's push feed lags past the
+# workflow's retries, auto-merge stays off — `@dependabot rebase` re-runs it.
 #
 # PRs authored by another configured bot (also_for_actors) get the same
 # protection inside the reusable, but this caller only triggers on

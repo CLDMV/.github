@@ -141,9 +141,27 @@ export async function paginateByLink(path, ctx) {
 	const { token, owner, repo, maxPages = 10, rateLimitFloor = 200 } = ctx;
 	const base = owner && repo ? `https://api.github.com/repos/${owner}/${repo}` : "https://api.github.com";
 	let url = `${base}${path}`;
+	const baseOrigin = new URL(url).origin;
 	const items = [];
 	let rateLimitedOut = false;
 	for (let page = 1; page <= maxPages; page++) {
+		// Never send the token to an origin the Link header pointed somewhere
+		// else: a next URL off the API base's origin is refused up front and
+		// the walk reports a partial listing.
+		if (page > 1) {
+			let nextOrigin;
+			try {
+				nextOrigin = new URL(url).origin;
+			} catch {
+				nextOrigin = "?";
+			}
+			if (nextOrigin !== baseOrigin) {
+				console.log(
+					`::warning::Refusing to follow the listing's next URL (origin ${nextOrigin} != ${baseOrigin}); the listing stays partial.`
+				);
+				return { items, rateLimitedOut, pagesCapped: true };
+			}
+		}
 		const res = await fetch(url, {
 			headers: {
 				Authorization: `Bearer ${token}`,

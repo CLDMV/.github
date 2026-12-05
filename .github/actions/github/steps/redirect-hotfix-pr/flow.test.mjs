@@ -278,6 +278,7 @@ try {
 				if (method === "POST" && url === api("/issues/2/labels")) return json(200, {});
 				if (method === "PATCH" && url === api("/pulls/1")) return json(200, {});
 				if (method === "GET" && url === api("/rules/branches/hotfixes")) return json(200, rules);
+				if (method === "GET" && url === api("/branches/hotfixes/protection")) return json(404, { message: "Not Found" });
 				if (method === "POST" && url === api("/pulls/2/reviews")) return json(200, { id: 5 });
 				if (url === "https://api.github.com/graphql") {
 					return json(200, { data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: "x" } } } } });

@@ -249,11 +249,12 @@ export function entriesUpToBranchCreation(entries) {
 }
 
 /**
- * Whether a base branch's effective rules dismiss stale reviews on push —
+ * Whether a base branch's RULESET rules dismiss stale reviews on push —
  * the real guarantee behind the whole commit gate: an approval from an
- * earlier head must not survive new commits. Rulesets surface it on the
- * pull_request rule; classic branch protection on the
- * required_pull_request_reviews rule.
+ * earlier head must not survive new commits. `GET /rules/branches/<b>`
+ * returns ruleset rules only; classic branch protection lives on its own
+ * endpoint and is checked separately (the classic branch below is kept for
+ * direct callers of this helper, but the rules endpoint never produces it).
  * @public
  * @param {unknown} rules - The parsed `GET /rules/branches/<b>` response.
  * @returns {boolean}
