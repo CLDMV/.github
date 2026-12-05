@@ -47,11 +47,6 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Checkout code (full history for tags)
-      uses: actions/checkout@v6
-      with:
-        fetch-depth: 0
-
     - name: Detect orphaned major/minor tags
       id: gather
       run: node $GITHUB_ACTION_PATH/action.mjs
@@ -64,7 +59,7 @@ runs:
       if: ${{ steps.gather.outputs.orphans-found == 'true' && inputs.run_mode == 'fix' }}
       uses: CLDMV/.github/.github/actions/github/api/tag/upsert-batch@v4
       env:
-        GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
       with:
         debug: ${{ inputs.debug }}
         repo: ${{ inputs.repo || github.repository }}

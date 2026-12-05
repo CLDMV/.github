@@ -527,10 +527,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "checks out with a persisted credential and publishes the packages; the publish authenticates with its own token"
 	},
 	{
-		match: /^reusable-publishing\.yml:update-version-tags$/,
-		reason: "checks out with a persisted credential to update the rolling version tags; the push authenticates with its own App token"
-	},
-	{
 		match: /^reusable-release-management\.yml:create-release-pr$/,
 		reason:
 			"checks out with a persisted credential to prepare the release PR; the PR is opened and merged through the API with its own token"

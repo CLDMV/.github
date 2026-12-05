@@ -497,6 +497,8 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job's token is used for.
                   # contents = tag push, release create/edit, asset uploads;
                   # workflows = pushing a tag whose commit's .github/workflows
@@ -655,6 +657,8 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job's token is used for.
                   # contents = tag push, release create/edit, asset uploads;
                   # workflows = pushing a tag whose commit's .github/workflows
