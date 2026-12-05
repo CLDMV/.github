@@ -44,8 +44,13 @@ jobs:
         permissions:
             contents: write
             pull-requests: write
-        # Pre-filter at workflow level so this doesn't spin up for every PR.
-        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        # Pre-filter at workflow level so this doesn't spin up for every PR:
+        # both the actor and the triggering actor must be Dependabot. The
+        # reusable re-checks both actors against its own allowed list (which
+        # also_for_actors extends) before it mints a token or approves
+        # anything, so extending also_for_actors below requires relaxing this
+        # pre-filter to match.
+        if: github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'
         uses: CLDMV/.github/.github/workflows/reusable-dependabot-auto-merge.yml@v4
         with:
             bump_types: "patch,minor"

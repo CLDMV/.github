@@ -63,7 +63,42 @@ jobs:
     automerge:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
+            # Actor gate, first: both the actor and the triggering actor must be
+            # Dependabot (or a configured additional bot) before this workflow
+            # mints a token or approves anything. Whatever else a caller's
+            # trigger filter lets through stops here, with a notice and no
+            # side effects.
+            - name: Verify the triggering actors
+              id: actor-gate
+              shell: bash
+              env:
+                  ACTOR: ${{ github.actor }}
+                  TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+                  ALLOWED_ACTORS: dependabot[bot],${{ inputs.also_for_actors }}
+              run: |
+                  set -euo pipefail
+                  ALLOWED_ACTORS=$(printf '%s' "$ALLOWED_ACTORS" | tr -d ' ')
+                  if [ -z "$ACTOR" ] || [ -z "$TRIGGERING_ACTOR" ]; then
+                      echo "::notice::Dependabot auto-merge skipped: the actor or triggering actor is missing (actor='${ACTOR}', triggering actor='${TRIGGERING_ACTOR}')."
+                      echo "ok=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  ok=true
+                  for who in "$ACTOR" "$TRIGGERING_ACTOR"; do
+                      case ",$ALLOWED_ACTORS," in
+                          *",$who,"*) ;;
+                          *) ok=false ;;
+                      esac
+                  done
+                  if [ "$ok" != "true" ]; then
+                      echo "::notice::Dependabot auto-merge skipped: this run was not triggered by an allowed bot (actor='${ACTOR}', triggering actor='${TRIGGERING_ACTOR}', allowed='${ALLOWED_ACTORS}')."
+                      echo "ok=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  echo "ok=true" >> "$GITHUB_OUTPUT"
+
             - name: Create App token
+              if: steps.actor-gate.outputs.ok == 'true'
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
@@ -74,6 +109,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Approve + enable auto-merge
+              if: steps.actor-gate.outputs.ok == 'true'
               uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
               with:
                   bump_types: ${{ inputs.bump_types }}

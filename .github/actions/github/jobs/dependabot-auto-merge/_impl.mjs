@@ -122,3 +122,62 @@ export function isProtectedBase(baseRef, defaultBranch) {
 	if (defaultBranch && baseRef === defaultBranch) return true;
 	return baseRef === "master" || baseRef === "main";
 }
+
+/** Marker for the single comment the commit gate posts on a PR (refreshed, never duplicated). */
+export const COMMIT_GATE_SENTINEL = "<!-- dependabot-commit-gate -->";
+
+/**
+ * Whether every commit on a PR was authored and committed by an allowed bot
+ * account and carries GitHub's own verification. Dependabot's commits are
+ * authored by `dependabot[bot]` and committed by `web-flow` (GitHub commits
+ * Dependabot's changes as its web-flow identity), and GitHub signs them.
+ * `allowedLogins` widens the author/committer set for other configured bots.
+ *
+ * @public
+ * @param {Array<object>} commits - `GET /pulls/{n}/commits` entries.
+ * @param {string[]} allowedLogins - Logins allowed as author or committer
+ *   (e.g. `dependabot[bot]` plus the configured actors). `web-flow` is always
+ *   allowed as committer only.
+ * @returns {{ ok: boolean, failures: Array<{ sha: string, reason: string }> }}
+ *   `ok` is true only when there is at least one commit and every commit
+ *   passes; each failure names the short SHA and the reason.
+ */
+export function checkDependabotCommits(commits, allowedLogins) {
+	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean));
+	const list = Array.isArray(commits) ? commits : [];
+	const failures = [];
+	for (const commit of list) {
+		const sha = String(commit?.sha || "").slice(0, 7) || "unknown";
+		const author = commit?.author?.login || "";
+		const committer = commit?.committer?.login || "";
+		const verified = commit?.commit?.verification?.verified === true;
+		const reasons = [];
+		if (!allowed.has(author)) reasons.push(`author ${author || "<none>"} is not an allowed bot account`);
+		if (committer !== "web-flow" && !allowed.has(committer))
+			reasons.push(`committer ${committer || "<none>"} is not an allowed bot account or web-flow`);
+		if (!verified) reasons.push("the commit carries no GitHub verification");
+		if (reasons.length > 0) failures.push({ sha, reason: reasons.join("; ") });
+	}
+	return { ok: list.length > 0 && failures.length === 0, failures };
+}
+
+/**
+ * The body of the commit-gate comment: names every failing short SHA and why
+ * it failed, in the same neutral terms the check uses. The sentinel first
+ * line lets a re-run refresh this comment instead of posting another.
+ * @public
+ * @param {Array<{ sha: string, reason: string }>} failures
+ * @param {string[]} allowedLogins
+ * @returns {string}
+ */
+export function buildCommitGateComment(failures, allowedLogins) {
+	const lines = (Array.isArray(failures) ? failures : []).map((f) => `- \`${f.sha}\` — ${f.reason}`);
+	return [
+		COMMIT_GATE_SENTINEL,
+		"🤖 Auto-merge is off for this PR: not every commit comes from an allowed bot account or carries GitHub's verification.",
+		"",
+		...lines,
+		"",
+		`Allowed accounts: ${allowedLogins.join(", ")} — plus \`web-flow\` as committer (GitHub commits Dependabot's changes). Once every commit qualifies, the next run re-checks.`
+	].join("\n");
+}

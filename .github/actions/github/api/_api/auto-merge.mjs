@@ -8,14 +8,17 @@
  * @module @cldmv/.github.github.api._api.auto-merge
  */
 
-import { api } from "./core.mjs";
+import { api, paginate } from "./core.mjs";
 import {
 	parseSemverBump,
 	requiredCheckContextsFromRules,
 	isNotFoundError,
 	allowedMergeMethodsFromRules,
 	chooseMergeMethod,
-	isAlreadyMergeableError
+	isAlreadyMergeableError,
+	checkDependabotCommits,
+	buildCommitGateComment,
+	COMMIT_GATE_SENTINEL
 } from "../../jobs/dependabot-auto-merge/_impl.mjs";
 
 /** GraphQL helper for enablePullRequestAutoMerge (REST has no equivalent). */
@@ -65,6 +68,9 @@ async function graphql(token, query, variables) {
  * @param {string} [opts.mergeMethod] - Preferred method; narrowed to what the ruleset allows.
  * @param {boolean} [opts.requireBranchProtection] - Refuse if the base has no required checks. Default true.
  * @param {string} [opts.approveBody] - Override the approval review body.
+ * @param {string} [opts.commitId] - Pin the approval to this exact head SHA
+ *   (the head the commit check ran against). Omitted only by callers that
+ *   pinned the head themselves.
  * @returns {Promise<{outcome: "skipped", reason: string, bump?: object} |
  *   {outcome: "auto-merge-enabled"|"merged-directly", bump: object, mergeMethod: string}>}
  */
@@ -80,7 +86,8 @@ export async function approveAndEnableAutoMerge({
 	bumpTypes = ["patch", "minor"],
 	mergeMethod: mergeMethodInput = "merge",
 	requireBranchProtection = true,
-	approveBody
+	approveBody,
+	commitId
 }) {
 	const bump = parseSemverBump(prTitle);
 	if (!bump) {
@@ -122,7 +129,14 @@ export async function approveAndEnableAutoMerge({
 	await api(
 		"POST",
 		`/pulls/${prNumber}/reviews`,
-		{ event: "APPROVE", body: approveBody || `Auto-approved by CLDMV-bot: ${bump.type} bump from ${bump.from} to ${bump.to}.` },
+		{
+			event: "APPROVE",
+			body: approveBody || `Auto-approved by CLDMV-bot: ${bump.type} bump from ${bump.from} to ${bump.to}.`,
+			// Pin the approval to the exact head that was checked: a push that
+			// lands between the check and this call dismisses the review
+			// instead of carrying it onto unseen commits.
+			...(commitId ? { commit_id: commitId } : {})
+		},
 		{ token, owner, repo }
 	);
 
@@ -153,4 +167,96 @@ export async function approveAndEnableAutoMerge({
 		}
 		return { outcome: "merged-directly", bump, mergeMethod };
 	}
+}
+
+/**
+ * Turn a PR's auto-merge OFF. Idempotent: when auto-merge was never enabled
+ * (or the PR already merged) the mutation fails and this logs and reports
+ * false instead of throwing.
+ * @public
+ * @param {string} token
+ * @param {string} prNodeId
+ * @returns {Promise<boolean>} True when the disable succeeded.
+ */
+export async function disablePullRequestAutoMerge(token, prNodeId) {
+	try {
+		await graphql(
+			token,
+			`
+				mutation DisableAutoMerge($prId: ID!) {
+					disablePullRequestAutoMerge(input: { pullRequestId: $prId }) {
+						pullRequest {
+							autoMergeRequest {
+								enabledAt
+							}
+						}
+					}
+				}
+			`,
+			{ prId: prNodeId }
+		);
+		return true;
+	} catch (error) {
+		console.log(`ℹ️ Could not disable auto-merge (likely never enabled): ${error.message}`);
+		return false;
+	}
+}
+
+/**
+ * Post the commit-gate comment on a PR, or refresh the existing one: exactly
+ * ONE comment carries the sentinel, so a re-run updates it instead of
+ * stacking duplicates.
+ * @public
+ * @param {object} opts
+ * @param {string} opts.token
+ * @param {string} opts.owner
+ * @param {string} opts.repo
+ * @param {number} opts.prNumber
+ * @param {Array<{ sha: string, reason: string }>} opts.failures
+ * @param {string[]} opts.allowedLogins
+ * @returns {Promise<void>}
+ */
+export async function postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures, allowedLogins }) {
+	const body = buildCommitGateComment(failures, allowedLogins);
+	const { items: comments } = await paginate(`/issues/${prNumber}/comments`, { token, owner, repo });
+	const existing = comments.find((c) => typeof c?.body === "string" && c.body.includes(COMMIT_GATE_SENTINEL));
+	if (existing) {
+		await api("PATCH", `/issues/comments/${existing.id}`, { body }, { token, owner, repo });
+		return;
+	}
+	await api("POST", `/issues/${prNumber}/comments`, { body }, { token, owner, repo });
+}
+
+/**
+ * The commit gate a PR must pass before the bot approves it: every commit
+ * comes from an allowed bot account ( Dependabot's own commits are committed
+ * by `web-flow`) and carries GitHub's verification. On a failing check the
+ * PR's auto-merge is turned off and ONE comment naming the failing short
+ * SHAs is posted or refreshed; nothing is approved. On success the PR's
+ * current head SHA is returned so the caller can approve exactly that head.
+ * @public
+ * @param {object} opts
+ * @param {string} opts.token
+ * @param {string} opts.owner
+ * @param {string} opts.repo
+ * @param {number} opts.prNumber
+ * @param {string} opts.prNodeId
+ * @param {string[]} opts.allowedLogins
+ * @returns {Promise<{ ok: true, headSha: string, commits: Array<object> } | { ok: false, failures: Array<{ sha: string, reason: string }> }>}
+ */
+export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId, allowedLogins }) {
+	const { items: commits } = await paginate(`/pulls/${prNumber}/commits`, { token, owner, repo });
+	const check = checkDependabotCommits(commits, allowedLogins);
+	if (check.ok) {
+		// The head right now is the head the commits were listed at (list and
+		// read are adjacent); the caller re-reads once more immediately before
+		// approving to close the remaining gap. The listed commits travel with
+		// the result so a caller that acts on them (the redirector's
+		// cherry-pick) acts on exactly the checked set.
+		const live = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
+		return { ok: true, headSha: live?.head?.sha || "", commits };
+	}
+	await disablePullRequestAutoMerge(token, prNodeId);
+	await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: check.failures, allowedLogins });
+	return { ok: false, failures: check.failures };
 }

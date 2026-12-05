@@ -40,7 +40,7 @@
 
 import { execFileSync } from "node:child_process";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { approveAndEnableAutoMerge } from "../../api/_api/auto-merge.mjs";
+import { approveAndEnableAutoMerge, enforceCommitGate, postOrUpdateCommitGateComment } from "../../api/_api/auto-merge.mjs";
 import { buildRemoteUrl, redactToken } from "../../../git/steps/force-reset-branch/action.mjs";
 import { getInput, setOutputs, getBooleanInput } from "../../../common/common/core.mjs";
 
@@ -249,11 +249,6 @@ export function isPushableSignature(status) {
 
 async function fetchPR(owner, repo, prNumber, token) {
 	return api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
-}
-
-async function fetchPrCommitShas(owner, repo, prNumber, token) {
-	const commits = await api("GET", `/pulls/${prNumber}/commits?per_page=100`, null, { token, owner, repo });
-	return (commits || []).map((c) => c.sha);
 }
 
 async function patchBase(owner, repo, prNumber, newBase, token) {
@@ -467,7 +462,31 @@ async function main() {
 		);
 	}
 
-	const commitShas = await fetchPrCommitShas(owner, repo, prNumber, token);
+	// The commit gate runs BEFORE anything is cherry-picked: only a PR whose
+	// commits ALL come from an allowed bot account (and carry GitHub's
+	// verification) is redirected. Commits pushed onto the branch by anyone
+	// else — a rebased or hand-edited Dependabot branch — fail the check and
+	// need a human; that is intended. A failing check leaves the PR exactly
+	// where it is: no redirect, no cherry-pick, no approval, one comment.
+	const gate = await enforceCommitGate({ token, owner, repo, prNumber, prNodeId: pr.node_id, allowedLogins: [userLogin] });
+	if (!gate.ok) {
+		console.log(
+			`⏭️  PR #${prNumber}: not every commit comes from an allowed bot account (${gate.failures.length} failing) — no redirect, no cherry-pick.`
+		);
+		await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: gate.failures, allowedLogins: [userLogin] });
+		setOutputs({
+			redirected: "false",
+			"new-base": baseRef,
+			skipped: "false",
+			"skip-reason": "commit-gate-failed",
+			"replacement-pr": ""
+		});
+		return;
+	}
+
+	// Cherry-pick exactly the commits the gate checked — no second listing
+	// that could pick up a commit pushed after the gate ran.
+	const commitShas = gate.commits.map((c) => c.sha);
 	if (commitShas.length === 0) {
 		throw new Error(`PR #${prNumber} has no commits to cherry-pick — refusing to act.`);
 	}
@@ -530,6 +549,7 @@ async function main() {
 			prTitle: newPr.title,
 			prNodeId: newPr.node_id,
 			headSha: pickResult.headSha,
+			commitId: pickResult.headSha,
 			baseRef: targetBase,
 			bumpTypes,
 			mergeMethod,

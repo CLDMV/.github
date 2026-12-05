@@ -11,7 +11,7 @@
 
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../api/_api/core.mjs";
-import { approveAndEnableAutoMerge } from "../../api/_api/auto-merge.mjs";
+import { approveAndEnableAutoMerge, enforceCommitGate } from "../../api/_api/auto-merge.mjs";
 import { isProtectedBase } from "./_impl.mjs";
 
 try {
@@ -108,6 +108,43 @@ try {
 		process.exit(0);
 	}
 
+	// The commit gate: approve only when EVERY commit on the PR comes from an
+	// allowed bot account (Dependabot's own commits are committed by web-flow)
+	// and carries GitHub's verification. A failing check turns auto-merge off,
+	// leaves ONE comment naming the failing commits, and exits 0 — not a CI
+	// failure.
+	const gate = await enforceCommitGate({
+		token,
+		owner,
+		repo,
+		prNumber,
+		prNodeId,
+		allowedLogins: exemptActors
+	});
+	if (!gate.ok) {
+		const names = gate.failures.map((f) => `\`${f.sha}\``).join(", ");
+		console.log(
+			`⏭️  PR #${prNumber}: not every commit comes from an allowed bot account (${gate.failures.length} failing) — nothing approved.`
+		);
+		appendSummary(
+			`⚠️ **Auto-merge declined** — PR #${prNumber}: not every commit comes from an allowed bot account. Failing commits: ${names}. See the PR comment for details.`
+		);
+		process.exit(0);
+	}
+
+	// Approve exactly the head the gate checked: re-read the head right before
+	// approving. If it moved since the commits were listed, skip — the next
+	// synchronize run re-checks the new commits.
+	const freshPr = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
+	const headSha = freshPr?.head?.sha || "";
+	if (!headSha || headSha !== gate.headSha) {
+		console.log(
+			`ℹ️ PR #${prNumber} head moved while checking (${(gate.headSha || "?").slice(0, 7)} → ${headSha.slice(0, 7) || "?"}); skipping — the next run re-checks.`
+		);
+		appendSummary(`ℹ️ PR #${prNumber}: head moved during the check; nothing approved this run.`);
+		process.exit(0);
+	}
+
 	const result = await approveAndEnableAutoMerge({
 		token,
 		owner,
@@ -115,7 +152,8 @@ try {
 		prNumber,
 		prTitle: livePr.title ?? pr.title,
 		prNodeId,
-		headSha: livePr.head?.sha,
+		headSha,
+		commitId: headSha,
 		baseRef,
 		bumpTypes: allowedBumps,
 		mergeMethod: mergeMethodInput,

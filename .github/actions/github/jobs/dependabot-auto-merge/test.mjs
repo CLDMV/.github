@@ -11,7 +11,10 @@ import {
 	allowedMergeMethodsFromRules,
 	chooseMergeMethod,
 	isAlreadyMergeableError,
-	isProtectedBase
+	isProtectedBase,
+	checkDependabotCommits,
+	buildCommitGateComment,
+	COMMIT_GATE_SENTINEL
 } from "./_impl.mjs";
 
 let failures = 0;
@@ -129,3 +132,68 @@ if (failures) {
 	process.exit(1);
 }
 console.log("\nAll tests passed.");
+
+console.log("\ncheckDependabotCommits:");
+const depCommit = (sha, author, committer, verified = true) => ({
+	sha,
+	author: author ? { login: author } : null,
+	committer: committer ? { login: committer } : null,
+	commit: { verification: { verified } }
+});
+const allowed = ["dependabot[bot]"];
+
+eq(
+	checkDependabotCommits([depCommit("a".repeat(40), "dependabot[bot]", "web-flow")], allowed),
+	{ ok: true, failures: [] },
+	"Dependabot-authored, web-flow-committed, verified → ok"
+);
+eq(
+	checkDependabotCommits([depCommit("a".repeat(40), "dependabot[bot]", "dependabot[bot]")], allowed),
+	{ ok: true, failures: [] },
+	"Dependabot as its own committer → ok"
+);
+eq(
+	checkDependabotCommits([depCommit("b".repeat(40), "renovate[bot]", "web-flow")], ["dependabot[bot]", "renovate[bot]"]),
+	{ ok: true, failures: [] },
+	"a configured additional bot as author → ok"
+);
+eq(checkDependabotCommits([depCommit("c".repeat(40), "someone-else", "web-flow")], allowed).ok, false, "foreign author → fails");
+eq(
+	checkDependabotCommits([depCommit("d".repeat(40), "dependabot[bot]", "someone-else")], allowed).failures[0].reason,
+	"committer someone-else is not an allowed bot account or web-flow",
+	"foreign committer → named"
+);
+eq(
+	checkDependabotCommits([depCommit("e".repeat(40), "dependabot[bot]", "web-flow", false)], allowed).failures[0].reason,
+	"the commit carries no GitHub verification",
+	"unverified commit → named"
+);
+eq(
+	checkDependabotCommits(
+		[
+			depCommit("f".repeat(40), "dependabot[bot]", "web-flow"),
+			depCommit("1".repeat(40), "someone-else", "web-flow"),
+			depCommit("2".repeat(40), "dependabot[bot]", "web-flow")
+		],
+		allowed
+	),
+	{ ok: false, failures: [{ sha: "1111111", reason: "author someone-else is not an allowed bot account" }] },
+	"one bad commit of three → only that one listed"
+);
+eq(checkDependabotCommits([], allowed), { ok: false, failures: [] }, "empty commit list → fails");
+eq(
+	checkDependabotCommits([depCommit("g".repeat(40), "web-flow", "web-flow")], allowed).failures[0].reason,
+	"author web-flow is not an allowed bot account",
+	"web-flow as AUTHOR (it is committer-only) → fails"
+);
+eq(
+	checkDependabotCommits([{ sha: "h".repeat(40) }], allowed).failures[0].reason,
+	"author <none> is not an allowed bot account; committer <none> is not an allowed bot account or web-flow; the commit carries no GitHub verification",
+	"a commit with no login info fails on every part"
+);
+
+console.log("\nbuildCommitGateComment:");
+const comment = buildCommitGateComment([{ sha: "abc1234", reason: "author someone-else is not an allowed bot account" }], allowed);
+eq(comment.startsWith(COMMIT_GATE_SENTINEL), true, "comment starts with the sentinel");
+eq(comment.includes("`abc1234` — author someone-else is not an allowed bot account"), true, "comment names the failing SHA and reason");
+eq(comment.includes("dependabot[bot]"), true, "comment names the allowed accounts");
