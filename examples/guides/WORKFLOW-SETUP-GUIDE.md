@@ -242,7 +242,7 @@ Weekly Sunday 04:04 UTC sweep that runs the unified tag-health pipeline: validat
 
 **Required secrets** — bot App credentials, plus GPG signing secrets (default `use_gpg: true`).
 
-**Key inputs** — `create_documentation` (update `VERSION_TAGS.md` if rolling tags moved), `use_gpg` (default `true`).
+**Key inputs** — `create_documentation` (opt-in, default `false`: commit a bot-signed `VERSION_TAGS.md` to `next` — or `hotfixes` for a hotfix release — when rolling tags moved; it reaches the default branch with the following release, and the step skips with a warning when the target branch doesn't exist), `use_gpg` (default `true`).
 
 ---
 
