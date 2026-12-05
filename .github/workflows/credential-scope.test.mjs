@@ -397,6 +397,23 @@ function scanFile(filePath, text, violations) {
 		violations.push(`${filePath}: parse error: ${error.message}`);
 		return;
 	}
+	if (filePath.includes(`${path.sep}actions${path.sep}`)) {
+		// A composite action's run: step must declare its shell; GitHub
+		// rejects the action when it loads without one.
+		const runs = root.entries.find((e) => e.key === "runs" && e.val && e.val.t === "map");
+		const stepsEntry = runs && runs.val.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+		if (stepsEntry) {
+			for (const step of stepsEntry.val.items) {
+				if (!step || step.t !== "map") continue;
+				const runEntry = step.entries.find((e) => e.key === "run" && e.val && e.val.t === "scalar");
+				if (!runEntry) continue;
+				const shellEntry = step.entries.find((e) => e.key === "shell");
+				if (!shellEntry || !shellEntry.val || shellEntry.val.t !== "scalar" || !shellEntry.val.value.trim()) {
+					violations.push(`${filePath}:${runEntry.line}: a composite run: step without shell:`);
+				}
+			}
+		}
+	}
 	walk(root, [], (entry, entryPath) => {
 		entry.path = entryPath;
 		if (isEnvNode(entry, filePath)) {
@@ -449,7 +466,14 @@ function scanFile(filePath, text, violations) {
 	checkPersistedCredentials(filePath, root, violations);
 }
 
-// ── Jobs that run installs or builds must not keep persisted credentials ────
+/** Fails the run when an allowlist entry no longer matches any violating job. */
+function checkDeadAllowlistEntries(violations) {
+	for (const entry of PERSISTED_CREDENTIALS_ALLOWLIST) {
+		if (!entry.used) violations.push(`stale allowlist entry: ${entry.match} (${entry.reason})`);
+	}
+}
+
+// ── Jobs that run repo code must not keep persisted credentials ─────────────
 
 // Repo code is anything that executes the repo's scripts or installs its
 // dependencies: any `run:` step, or a `uses:` of an action that runs package
@@ -459,15 +483,13 @@ const CHECKOUT_USES = /actions\/checkout@|steps\/checkout-code/;
 
 /**
  * Jobs whose checkout may keep persisted credentials, with the reason. Keyed
- * on `<file relative to .github/workflows>:<job name>`.
+ * on `<file relative to .github/workflows>:<job name>`. An entry that no
+ * longer matches any violating job fails the run, so dead exemptions get
+ * removed.
  */
 const PERSISTED_CREDENTIALS_ALLOWLIST = [
 	// Each entry describes what the job runs with a persisted checkout and how
 	// (or whether) it authenticates anything afterwards.
-	{
-		match: /^reusable-build-and-test\.yml:validate-docs$/,
-		reason: "installs dependencies and runs the repo's docs build with a persisted checkout; the job pushes nothing"
-	},
 	{
 		match: /^reusable-bundle-size\.yml:build-base$/,
 		reason: "installs and builds the package to measure its bundle size with a persisted checkout; the job pushes nothing"
@@ -475,10 +497,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 	{
 		match: /^reusable-bundle-size\.yml:build-head$/,
 		reason: "installs and builds the package to measure its bundle size with a persisted checkout; the job pushes nothing"
-	},
-	{
-		match: /^reusable-coverage-badge\.yml:coverage-badge$/,
-		reason: "installs, builds and runs coverage with a persisted checkout; the badge push authenticates with its own App token"
 	},
 	{
 		match: /^reusable-coverage-pr-comment\.yml:coverage-pr-comment$/,
@@ -717,11 +735,34 @@ function checkPersistedCredentials(filePath, root, violations) {
 			if (!usesEntry || !CHECKOUT_USES.test(usesEntry.val.value)) continue;
 			if (persist === "false") continue;
 			const jobKey = `${path.relative(here, filePath)}:${jobName}`;
-			if (PERSISTED_CREDENTIALS_ALLOWLIST.some((a) => a.match.test(jobKey))) continue;
+			const allowed = PERSISTED_CREDENTIALS_ALLOWLIST.find((a) => a.match.test(jobKey));
+			if (allowed) {
+				allowed.used = true;
+				continue;
+			}
 			violations.push(`${filePath}: job '${jobName}' runs repo code with persisted checkout credentials (${usesEntry.val.value})`);
 		}
 	}
 }
+
+// The build-and-test composite revokes its embedded-tests fetch token only
+// when it came from the bot App: create-app-token's token output falls back
+// to the workflow's GITHUB_TOKEN, which must not be revoked.
+const buildAndTestRoot = parseYaml(readFileSync(path.join(actionsDir, "npm/jobs/build-and-test/action.yml"), "utf8"));
+const buildAndTestSteps = buildAndTestRoot.entries
+	.find((e) => e.key === "runs" && e.val && e.val.t === "map")
+	.val.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq").val.items;
+const embeddedRevokeStep = buildAndTestSteps.find(
+	(step) => step && step.t === "map" && step.entries.some((e) => e.key === "run" && e.val && e.val.value.includes("revoke-embedded-token"))
+);
+const embeddedRevokeIf = embeddedRevokeStep && embeddedRevokeStep.entries.find((e) => e.key === "if" && e.val && e.val.t === "scalar");
+ok(
+	"the embedded-tests token revoke only runs for a real App token",
+	Boolean(embeddedRevokeIf) &&
+		embeddedRevokeIf.val.value.includes("using_app_token == 'true'") &&
+		embeddedRevokeIf.val.value.includes("always()"),
+	embeddedRevokeIf ? embeddedRevokeIf.val.value : "no revoke step found"
+);
 
 // ── Parser self-tests (synthetic fixtures) ──────────────────────────────────
 
@@ -1192,6 +1233,7 @@ collectActions(actionsDir);
 
 const violations = [];
 for (const file of files) scanFile(file, readFileSync(file, "utf8"), violations);
+checkDeadAllowlistEntries(violations);
 
 if (violations.length) {
 	console.log(`\n${violations.length} credential-scope violation(s):`);
