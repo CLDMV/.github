@@ -101,21 +101,37 @@ on:
             BOT_GPG_PASSPHRASE:
                 required: false
 
+# Workflow-level: the minimum. The fix job reads the repo and produces the
+# patch; the commit job declares what it needs on the job.
 permissions:
-    contents: write
+    contents: read
 
 jobs:
-    lint-format:
-        name: "🎨 Lint & Format"
+    fix:
+        name: "🎨 Lint & Format (fix + check)"
+        # Runs the install, the fixers and the checks — repo code — so this
+        # job holds no token mint: contents read is all its GITHUB_TOKEN gets,
+        # and the checkout persists no credential. The opt-in umbrella
+        # workspace install briefly holds the bot App key (and a short-lived
+        # org-wide read token minted from it) for its cross-repo fetches; the key is an input to that step only and never
+        # reaches the pnpm child's environment, and the fetch token is revoked
+        # right after the fetches. Its product is a patch (data) that the
+        # commit job validates before applying.
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            dirty: ${{ steps.diff.outputs.dirty }}
         steps:
-            # Check out the integration branch itself (not a detached SHA) so the
-            # autofix commit can be pushed straight back onto it.
-            - name: Checkout
+            # Checked out at the run's commit: the patch is diffed against
+            # HEAD, and the commit job re-checks out the same commit — the
+            # base never travels through a job output, which repo code could
+            # write.
+            - name: Checkout the run's commit
               uses: actions/checkout@v6
               with:
-                  ref: ${{ github.ref_name }}
-                  persist-credentials: false
+                  ref: ${{ github.sha }}
+                  persist-credentials: "false"
 
             - name: Resolve package manager
               id: pm
@@ -189,53 +205,46 @@ jobs:
                   echo "▶ $cmd"
                   eval "$cmd" || true
 
+            # Dirty means tracked changes versus HEAD: `git diff --quiet HEAD`
+            # covers staged and unstaged work and ignores untracked files, so a
+            # stray .eslintcache or build output cannot end up in the patch.
             - name: Detect changes
               id: diff
               shell: bash
               run: |
-                  if [ -n "$(git status --porcelain)" ]; then
-                    echo "dirty=true" >> "$GITHUB_OUTPUT"
-                  else
+                  git add -u
+                  if git diff --quiet HEAD; then
                     echo "dirty=false" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "dirty=true" >> "$GITHUB_OUTPUT"
                   fi
 
-            - name: Generate bot token
-              if: steps.diff.outputs.dirty == 'true'
-              id: bot-token
-              uses: actions/create-github-app-token@v3
-              with:
-                  client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-
-            - name: Import bot GPG key
-              if: steps.diff.outputs.dirty == 'true'
-              uses: crazy-max/ghaction-import-gpg@e89d40939c28e39f97cf32126055eeae86ba74ec # v6.3.0
-              with:
-                  gpg_private_key: ${{ secrets.BOT_GPG_PRIVATE_KEY }}
-                  passphrase: ${{ secrets.BOT_GPG_PASSPHRASE }}
-                  git_user_signingkey: true
-                  git_commit_gpgsign: true
-
-            - name: Commit & push fixes
+            # The patch is the fix job's product: TRACKED modifications only,
+            # as a binary-capable diff against HEAD. An untracked file a
+            # formatter touched is deliberately left out — a new file is not a
+            # formatting change, and staging one would turn the autofix lane
+            # permanently red on any repo with a stray untracked file. The
+            # commit job validates the patch as data before applying.
+            - name: Build the fix patch
               if: steps.diff.outputs.dirty == 'true'
               shell: bash
-              env:
-                  BOT_TOKEN: ${{ steps.bot-token.outputs.token }}
-                  BOT_NAME: ${{ secrets.BOT_NAME }}
-                  BOT_EMAIL: ${{ secrets.BOT_EMAIL }}
-                  BRANCH: ${{ github.ref_name }}
               run: |
-                  git config user.name "$BOT_NAME"
-                  git config user.email "$BOT_EMAIL"
-                  git add -A
-                  git commit -S -m "style: apply automated lint/format fixes"
-                  git push "https://x-access-token:${BOT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${BRANCH}"
-                  echo "::notice::Applied automated lint/format fixes and pushed them onto ${BRANCH}."
+                  git diff --binary HEAD > "${RUNNER_TEMP}/lint-format.patch"
+                  echo "Patch: $(wc -c < "${RUNNER_TEMP}/lint-format.patch") bytes"
+
+            - name: Upload the fix patch
+              if: steps.diff.outputs.dirty == 'true'
+              uses: actions/upload-artifact@v6
+              with:
+                  name: lint-format-patch
+                  path: ${{ runner.temp }}/lint-format.patch
+                  if-no-files-found: error
+                  retention-days: 1
 
             # ── Check (authoritative) ────────────────────────────────────────────
-            # After the write+commit, formatting is clean; this fails the
-            # integration-branch build only on lint problems --fix couldn't
-            # resolve, flagging that unfixable code reached next/hotfixes.
+            # Run on the FIXED tree: formatting is clean by construction; this
+            # fails the integration-branch build only on lint problems --fix
+            # couldn't resolve, flagging that unfixable code reached next/hotfixes.
             - name: Format check
               if: inputs.format_check_command != ''
               shell: bash
@@ -275,3 +284,149 @@ jobs:
                     echo "::error::Lint problems reached ${{ github.ref_name }} that could not be auto-fixed. Fix them at source.";
                     exit 1;
                   }
+
+    commit:
+        name: "🎨 Lint & Format (commit)"
+        # Applies the validated patch and pushes the signed fix commit. Runs
+        # no repo code, no install, no npm cache, no build cache — the patch
+        # is data, and everything it may contain is checked before it lands
+        # in a tree that holds a token.
+        needs: [ fix ]
+        # Runs even when the checks failed: the fixes that were applied are
+        # still committed, and the check failure reports separately.
+        if: ${{ !cancelled() && needs.fix.outputs.dirty == 'true' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        # Nothing from the runner's global or system git config is read by any
+        # git call AFTER the checkout: no hook, alias or setting from the
+        # runner can run here, and no runner setting can affect the commit or
+        # the push. (The nulling is per-step, not job-level: actions/checkout
+        # itself writes safe.directory into the global config and would fail
+        # against a nulled GIT_CONFIG_GLOBAL.)
+        steps:
+            # Check out the run's commit — the same SHA the fix job built the
+            # patch against — with no persisted credential and no hooks:
+            # nothing from the repository runs in this job.
+            - name: Checkout the run's commit
+              uses: actions/checkout@v6
+              with:
+                  ref: ${{ github.sha }}
+                  persist-credentials: "false"
+
+            # No hooks; and from here on no git call reads the runner's global
+            # or system config (the two GIT_CONFIG_* vars below).
+            - name: Isolate git configuration
+              shell: bash
+              env:
+                  GIT_CONFIG_NOSYSTEM: "1"
+                  GIT_CONFIG_GLOBAL: /dev/null
+              run: git config core.hooksPath /dev/null
+
+            # The base never travels through a job output, which repo code
+            # could write: both halves of the base are verified here, and
+            # every later step is gated on `ok`.
+            - name: Verify the branch still points at this commit
+              id: base-check
+              shell: bash
+              env:
+                  BRANCH: ${{ github.ref_name }}
+                  GH_TOKEN: ${{ github.token }}
+                  GIT_CONFIG_NOSYSTEM: "1"
+                  GIT_CONFIG_GLOBAL: /dev/null
+              run: |
+                  set -euo pipefail
+                  ok=false
+                  if [[ "${GITHUB_REF}" != refs/heads/* ]]; then
+                      echo "::notice::This run is not on a branch ref — skipping the autofix commit."
+                  elif [ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]; then
+                      echo "::notice::The checkout is not at the run's commit — skipping the autofix commit."
+                  else
+                      # The integration branch must still point at the commit the
+                      # patch was built against; otherwise the push would be a
+                      # fast-forward of work this run never saw. The remote read
+                      # authenticates through git's environment-based config, so
+                      # private repos work and no token lands in a URL or config.
+                      remote_sha=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)" ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${BRANCH}" | cut -f1)
+                      if [ "$remote_sha" = "${GITHUB_SHA}" ]; then
+                          ok=true
+                      else
+                          echo "::notice::${BRANCH} moved since this run started — skipping the autofix commit; the next run redoes the work."
+                      fi
+                  fi
+                  echo "ok=$ok" >> "$GITHUB_OUTPUT"
+
+            - name: Download the fix patch
+              if: steps.base-check.outputs.ok == 'true'
+              uses: actions/download-artifact@v7
+              with:
+                  name: lint-format-patch
+                  # Outside the checkout: the patch is data and must never be
+                  # committed by the staging below.
+                  path: ${{ runner.temp }}/lint-patch
+
+            - name: Validate and apply the fix patch
+              if: steps.base-check.outputs.ok == 'true'
+              id: apply
+              uses: CLDMV/.github/.github/actions/git/steps/apply-lint-patch@v4
+              with:
+                  patch-path: ${{ runner.temp }}/lint-patch/lint-format.patch
+              env:
+                  GIT_CONFIG_NOSYSTEM: "1"
+                  GIT_CONFIG_GLOBAL: /dev/null
+
+            - name: Generate bot token
+              if: steps.base-check.outputs.ok == 'true'
+              id: bot-token
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Fine-grained mode: the fix commit only needs contents write,
+                  # on this repository.
+                  permission_contents: "true"
+                  repositories: ${{ github.repository }}
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            - name: Import bot GPG key
+              if: steps.base-check.outputs.ok == 'true'
+              uses: crazy-max/ghaction-import-gpg@e89d40939c28e39f97cf32126055eeae86ba74ec # v6.3.0
+              with:
+                  gpg_private_key: ${{ secrets.BOT_GPG_PRIVATE_KEY }}
+                  passphrase: ${{ secrets.BOT_GPG_PASSPHRASE }}
+                  git_user_signingkey: true
+                  git_commit_gpgsign: true
+
+            - name: Commit & push fixes
+              if: steps.base-check.outputs.ok == 'true'
+              shell: bash
+              env:
+                  BOT_TOKEN: ${{ steps.bot-token.outputs.token }}
+                  BOT_NAME: ${{ secrets.BOT_NAME }}
+                  BOT_EMAIL: ${{ secrets.BOT_EMAIL }}
+                  BRANCH: ${{ github.ref_name }}
+                  GIT_CONFIG_NOSYSTEM: "1"
+                  GIT_CONFIG_GLOBAL: /dev/null
+              run: |
+                  set -euo pipefail
+                  git add -u
+                  # The signing key comes from the imported bot keyring, not
+                  # from any config file (global config is /dev/null here).
+                  keyid="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/{print $5; exit}')"
+                  # The push authenticates through git's environment-based
+                  # configuration (GIT_CONFIG_*), so the token never lands in
+                  # a URL, an argv or a config file. Not forced: if the
+                  # integration branch moved since the patch was made, the
+                  # push fails and the next run redoes the work.
+                  export GIT_CONFIG_COUNT=1
+                  export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+                  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$BOT_TOKEN" | base64 -w0)"
+                  git -c user.name="$BOT_NAME" \
+                      -c user.email="$BOT_EMAIL" \
+                      -c user.signingkey="$keyid" \
+                      -c commit.gpgsign=true \
+                      commit -S -m "style: apply automated lint/format fixes"
+                  git push "https://github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
+                  echo "::notice::Applied automated lint/format fixes and pushed them onto ${BRANCH}."

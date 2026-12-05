@@ -84,6 +84,9 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
         registry-url: ${{ inputs.registry-url }}
+        # The publish job holds the registry token: no package-manager cache
+        # an unprivileged job could have written is restored here.
+        package-manager-cache: "false"
 
     - name: Publish to ${{ inputs.registry-name }}
       id: publish

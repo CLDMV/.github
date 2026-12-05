@@ -150,32 +150,33 @@ on:
             BOT_APP_PRIVATE_KEY:
                 required: false
 
-# Workflow-level: edits the PR description body (HTML marker-fenced
-# coverage block). PRs live under the issues API surface, so
-# `pull-requests: write` is what's needed — no `contents: write` since
-# nothing is pushed back to the repo.
+# Workflow-level: the minimum. The build job reads the repo; the publish
+# job declares `pull-requests: write` on the job (PRs live under the issues
+# API surface; nothing is pushed back to the repo).
 permissions:
     contents: read
-    pull-requests: write
 
 jobs:
-    coverage-pr-comment:
-        name: "PR Coverage Badge"
+    coverage-build:
+        name: "PR Coverage Build"
+        # Runs the install, build, type check and coverage — repo code — so
+        # this job holds no token mint: contents read is all its GITHUB_TOKEN
+        # gets, and the checkout persists no credential. The opt-in umbrella
+        # workspace install briefly holds the bot App key (and a short-lived
+        # org-wide read token minted from it) for its cross-repo fetches; the key is an input to that step only and never reaches the
+        # pnpm child's environment, and the fetch token is revoked right after
+        # the fetches.
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
-        # A job-level `permissions:` block REPLACES the workflow-level one
-        # wholesale (Actions does not merge them), so `contents: read` must be
-        # repeated here. Without it the job token runs with `contents: none`
-        # and `actions/checkout` 404s ("Repository not found") on a PRIVATE
-        # repo — public repos read anonymously, which hid this until the first
-        # private v4 consumer's release PR went red.
         permissions:
             contents: read
-            pull-requests: write
-
         steps:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
               uses: actions/checkout@v6
+              with:
+                  # Nothing here authenticates with a stored credential: the
+                  # PR-body edit happens in the publish job with its own token.
+                  persist-credentials: "false"
 
             # ── 2. Runtime ──────────────────────────────────────────────────────
             - name: Resolve package manager
@@ -303,22 +304,76 @@ jobs:
                   echo "▶ $cmd"
                   eval "$cmd"
 
-            # ── 7. App token for PR-body edit attribution ───────────────────────
+            # ── 7. Summary upload ────────────────────────────────────────────────
+            # The publish job receives only the summary and validates it as
+            # data — no repo code runs where a credential is held. Staged under
+            # a fixed name so the artifact's internal layout is not something
+            # the consumer has to guess (upload-artifact roots the artifact at
+            # the least common ancestor of the found paths).
+            - name: Stage the coverage summary
+              if: ${{ !cancelled() }}
+              shell: bash
+              env:
+                  SUMMARY_PATH: ${{ inputs.coverage_summary_path }}
+              run: |
+                  mkdir -p "${RUNNER_TEMP}/summary"
+                  if [ -f "$SUMMARY_PATH" ]; then
+                    cp "$SUMMARY_PATH" "${RUNNER_TEMP}/summary/coverage-summary.json"
+                  else
+                    echo "::error::No coverage summary at $SUMMARY_PATH — the coverage run produced none."
+                    exit 1
+                  fi
+
+            - name: Upload coverage summary
+              if: ${{ !cancelled() }}
+              uses: actions/upload-artifact@v6
+              with:
+                  name: coverage-summary
+                  path: ${{ runner.temp }}/summary
+                  if-no-files-found: error
+                  retention-days: 1
+
+    publish-pr-coverage:
+        name: "PR Coverage Publish"
+        # Publishes the PR-body block from the validated summary artifact: no
+        # repo code, no install, no npm cache, no build cache. Holds only the
+        # pull-requests write the edit needs.
+        needs: [ coverage-build ]
+        if: ${{ !cancelled() && needs.coverage-build.result != 'failure' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            - name: Download coverage summary
+              uses: actions/download-artifact@v7
+              with:
+                  name: coverage-summary
+                  path: summary
+
+            # ── App token for PR-body edit attribution ──────────────────────────
             - name: Create App token (falls back to GITHUB_TOKEN)
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Fine-grained mode: the PR-body edit only needs
+                  # pull-requests write, on this repository.
+                  permission_pull_requests: "true"
+                  repositories: ${{ github.repository }}
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-            # ── 8. Compute coverage and inject the badge block into the PR body ─
+            # ── Compute coverage and inject the badge block into the PR body ────
             - name: Update PR description with coverage badge
               uses: CLDMV/.github/.github/actions/coverage/steps/update-pr-coverage@v4
               with:
-                  coverage-summary-path: ${{ inputs.coverage_summary_path }}
+                  # The summary is data: update-pr-coverage validates it (size
+                  # cap, JSON, expected shape) and builds the block only from
+                  # the validated numbers and fixed strings.
+                  coverage-summary-path: summary/coverage-summary.json
                   node-version: ${{ inputs.node_version }}
                   github-token: ${{ steps.app-token.outputs.token }}
                   repository: ${{ github.repository }}
