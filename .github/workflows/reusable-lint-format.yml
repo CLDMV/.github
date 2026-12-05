@@ -345,9 +345,14 @@ jobs:
                       # The integration branch must still point at the commit the
                       # patch was built against; otherwise the push would be a
                       # fast-forward of work this run never saw. The remote read
-                      # authenticates through git's environment-based config, so
-                      # private repos work and no token lands in a URL or config.
-                      remote_sha=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)" ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${BRANCH}" | cut -f1)
+                      # authenticates through git's environment-based config
+                      # (GIT_CONFIG_*), so private repos work and the token
+                      # lands in neither a URL, an argv nor a config file.
+                      GIT_CONFIG_COUNT=1
+                      GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+                      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+                      export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+                      remote_sha=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${BRANCH}" | cut -f1)
                       if [ "$remote_sha" = "${GITHUB_SHA}" ]; then
                           ok=true
                       else
@@ -417,12 +422,14 @@ jobs:
                   keyid="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/{print $5; exit}')"
                   # The push authenticates through git's environment-based
                   # configuration (GIT_CONFIG_*), so the token never lands in
-                  # a URL, an argv or a config file. Not forced: if the
-                  # integration branch moved since the patch was made, the
-                  # push fails and the next run redoes the work.
+                  # a URL, an argv or a config file. Assign first, export
+                  # separately (SC2155). Not forced: if the integration branch
+                  # moved since the patch was made, the push fails and the
+                  # next run redoes the work.
+                  GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$BOT_TOKEN" | base64 -w0)"
                   export GIT_CONFIG_COUNT=1
                   export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-                  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$BOT_TOKEN" | base64 -w0)"
+                  export GIT_CONFIG_VALUE_0
                   git -c user.name="$BOT_NAME" \
                       -c user.email="$BOT_EMAIL" \
                       -c user.signingkey="$keyid" \
