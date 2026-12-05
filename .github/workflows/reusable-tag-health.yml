@@ -56,7 +56,7 @@ on:
                 description: "Whether to create/update VERSION_TAGS.md"
                 required: false
                 type: boolean
-                default: true
+                default: false
 
             # GPG configuration
             use_gpg:

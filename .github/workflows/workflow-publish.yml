@@ -143,7 +143,7 @@ on:
             create_documentation:
                 required: false
                 type: boolean
-                default: true
+                default: false
                 description: "Whether to create/update VERSION_TAGS.md"
             # Test control options
             skip_performance_tests:
@@ -319,6 +319,7 @@ jobs:
         with:
             runs_on: ${{ inputs.runs_on }}
             package_name: ${{ inputs.package_name }}
+            create_documentation: ${{ inputs.create_documentation }}
             debug: ${{ inputs.debug }}
             dry_run: ${{ inputs.dry_run }}
             # Job control flags - enable the jobs we want to run

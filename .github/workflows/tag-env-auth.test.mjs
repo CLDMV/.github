@@ -77,18 +77,11 @@ console.log("workflow wiring:");
 	for (const [rel, name] of nested) {
 		const text = fs.readFileSync(path.join(here, rel), "utf8");
 		ok(`${name}: no nested actions/checkout`, !text.includes("actions/checkout@"));
-		// The one sanctioned github.token use: the generate-version-documentation
-		// step pushes the VERSION_TAGS.md commit as the default token — the
-		// identity it had before this change set, pending the maintainer's
-		// decision. Any OTHER `${{ github.token }}` or `|| github.token` in a
-		// token env is a fallback and fails.
+		// No `${{ github.token }}` and no `|| github.token` anywhere in a token
+		// env: the version-documentation commit now goes out with the job's App
+		// token like every other token use in the chain.
 		const lines = text.split("\n");
-		let inDocsStep = false;
-		const offenders = lines.filter((l) => {
-			if (/uses: .*generate-version-documentation/.test(l)) inDocsStep = true;
-			if (inDocsStep && /^\s*- name:/i.test(l) && !/generate-version-documentation/.test(l)) inDocsStep = false;
-			return !inDocsStep && (/github_token \|\| github\.token/.test(l) || /\$\{\{ github\.token \}\}/.test(l));
-		});
+		const offenders = lines.filter((l) => /github_token \|\| github\.token/.test(l) || /\$\{\{ github\.token \}\}/.test(l));
 		ok(`${name}: no github.token fallback in the token env`, offenders.length === 0, offenders.join(" | "));
 	}
 }

@@ -47,6 +47,11 @@ on:
                 type: string
 
             # Debug control
+            create_documentation:
+                required: false
+                type: boolean
+                default: false
+                description: "Whether to create/update VERSION_TAGS.md on the integration branch (opt-in)"
             debug:
                 description: "Enable debug logging for troubleshooting"
                 required: false
@@ -649,6 +654,7 @@ jobs:
               uses: CLDMV/.github/.github/actions/git/jobs/update-major-version-tags@v4
               with:
                   debug: ${{ inputs.debug }}
+                  create-documentation: ${{ inputs.create_documentation }}
                   github_token: ${{ steps.app-token.outputs.token }}
                   # Sign whenever the bot GPG key is mapped, not only when use_gpg
                   # is passed: the publish template sets use_gpg only on manual
