@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
-import { getInput, appendSummary } from "../../../common/common/core.mjs";
+import { getInput, appendSummary, gitAuthEnv } from "../../../common/common/core.mjs";
 
 // Redact the access token from the tokenized remote URL wherever it may appear:
 // the echoed command, or an execFileSync Error whose .message/.stderr embeds the
@@ -33,14 +33,20 @@ function showArgs(args) {
 		.join(" ");
 }
 
+// Base environment for every git command: nulled global/system config (the
+// commit must not inherit the caller's git config, e.g. a global commit.gpgsign
+// with no key in this context) and hooks disabled, so nothing from the checked-out
+// branch or the runner's config can run.
+const baseEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
 // Run git with its argv as an array through execFileSync — NO shell — so values
-// interpolated from inputs/env (target_branch, commit_message, the tokenized
-// remote URL, bot identity) are always literal arguments and can never be
-// interpreted as shell syntax (CWE-78/88 command injection).
-function git(args) {
+// interpolated from inputs/env (target_branch, commit_message, bot identity) are
+// always literal arguments and can never be interpreted as shell syntax
+// (CWE-78/88 command injection).
+function git(args, env = baseEnv) {
 	console.log(`$ git ${showArgs(args)}`);
 	try {
-		return execFileSync("git", args, { stdio: ["ignore", "pipe", "pipe"] })
+		return execFileSync("git", args, { stdio: ["ignore", "pipe", "pipe"], env })
 			.toString()
 			.trim();
 	} catch (err) {
@@ -113,23 +119,30 @@ try {
 	const botName = process.env.TAGGER_NAME || "CLDMV Bot";
 	const botEmail = process.env.TAGGER_EMAIL || "bot@cldmv.net";
 
-	// Use a temp clone so we don't disturb the consumer's working tree
+	// Use a temp clone so we don't disturb the consumer's working tree. The
+	// clone and the push authenticate through the command environment
+	// (gitAuthEnv) — the token never lands in .git/config via a tokenized
+	// remote URL, and stays out of the process argv.
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-pages-"));
 	console.log(`📂 Temp clone: ${tmpDir}`);
-	const remoteUrl = `https://x-access-token:${token}@github.com/${repository}.git`;
+	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+	const remoteUrl = `${serverUrl.replace(/\/+$/, "")}/${repository}.git`;
+	const authEnv = { ...baseEnv, ...gitAuthEnv(baseEnv, serverUrl, token) };
 
 	// Try to clone the existing target branch; if it doesn't exist, create orphan.
 	try {
-		git(["clone", "--depth=1", `--branch=${targetBranch}`, "--single-branch", remoteUrl, tmpDir]);
+		git(["clone", "--depth=1", `--branch=${targetBranch}`, "--single-branch", remoteUrl, tmpDir], authEnv);
 		console.log(`✅ Cloned existing ${targetBranch} branch`);
 	} catch {
 		console.log(`ℹ️ ${targetBranch} not found — creating orphan branch`);
-		git(["clone", "--depth=1", remoteUrl, tmpDir]);
+		git(["clone", "--depth=1", remoteUrl, tmpDir], authEnv);
 		git(["-C", tmpDir, "checkout", "--orphan", targetBranch]);
 		git(["-C", tmpDir, "rm", "-rf", "."]);
 	}
 
-	// Configure git identity in the temp clone
+	// Configure git identity in the temp clone, and make sure no hook from
+	// the cloned content can run during the commit.
+	git(["-C", tmpDir, "config", "core.hooksPath", "/dev/null"]);
 	git(["-C", tmpDir, "config", "user.name", botName]);
 	git(["-C", tmpDir, "config", "user.email", botEmail]);
 
@@ -157,7 +170,7 @@ try {
 	}
 
 	git(["-C", tmpDir, "commit", "-m", commitMessage]);
-	git(["-C", tmpDir, "push", "origin", targetBranch]);
+	git(["-C", tmpDir, "push", "origin", targetBranch], authEnv);
 	console.log(`🚀 Pushed to ${targetBranch}`);
 	appendSummary(`🚀 Published docs to \`${targetBranch}\` (${outputFiles.length} top-level entries)`);
 

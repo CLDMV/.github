@@ -50,21 +50,9 @@ inputs:
     required: false
     default: "false"
   node-version:
-    description: "Node.js version used for build (affects artifact name)"
+    description: "Node.js version used for the build that produced the artifact (affects artifact name)"
     required: false
     default: "lts/*"
-  build-command:
-    description: "Command to build package (used if no artifacts available)"
-    required: false
-    default: "npm run build:ci"
-  build-cache-paths:
-    description: "Multiline paths to cache around the build (actions/cache path syntax). Empty (default) = no cache. See docs/conventions/build-cache.md."
-    required: false
-    default: ""
-  build-cache-key-files:
-    description: "Multiline globs whose file contents key the build cache. See docs/conventions/build-cache.md."
-    required: false
-    default: ""
   dry-run:
     description: "Dry run mode - validate everything but don't create release"
     required: false
@@ -87,10 +75,6 @@ inputs:
   gpg_passphrase:
     description: "Passphrase for the private key (if protected)"
     required: false
-  skip-frozen-lockfile:
-    description: "Value of the CLDMV_SKIP_FROZEN_LOCKFILE repo/org variable, passed from the calling workflow (which has the vars context — composite actions do not). Empty = frozen install."
-    required: false
-    default: ""
 
 outputs:
   release-id:
@@ -116,9 +100,14 @@ runs:
       uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
       with:
         fetch-depth: 0
-        # Persist the App token, not GITHUB_TOKEN, so the tag push carries the
-        # `workflows` scope (CLDMV/.github#362).
+        # The App token, not GITHUB_TOKEN, so the tag push carries the
+        # `workflows` scope (CLDMV/.github#362). Persisted credentials stay
+        # OFF: the tag push authenticates through git's environment-based
+        # configuration, so no token is written to .git/config or any other
+        # file, and this job runs nothing else that would need a persisted
+        # credential.
         token: ${{ inputs.github-token }}
+        persist-credentials: "false"
 
     - name: Prepare release metadata
       id: prepare
@@ -167,6 +156,47 @@ runs:
         package-name: ${{ inputs.package-name }}
         version: ${{ steps.prepare.outputs.version }}
 
+    # The release assets come from the build artifact the build-and-test job
+    # already uploaded — the same `*.tgz` + extracted `package-contents/` the
+    # publish jobs consume. This job installs, builds and packs nothing: it
+    # holds a publishing-capable App token, so everything here treats the
+    # downloaded artifact as data — paths are validated before anything from
+    # it is attached to the release.
+    - name: Download build artifacts (release assets)
+      if: inputs.release-source-only == 'false'
+      id: download-artifacts
+      uses: actions/download-artifact@v7
+      with:
+        name: ${{ steps.names.outputs.artifact-name }}
+
+    - name: Explain a missing build artifact
+      if: failure() && steps.download-artifacts.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error::The build artifact (${ARTIFACT}) is missing. The release assets are attached from the build-and-test job's artifact, which is retained for 1 day — re-run the full publish workflow (which rebuilds the artifact) instead of this release job alone."
+      env:
+        ARTIFACT: ${{ steps.names.outputs.artifact-name }}
+
+    - name: Validate downloaded package contents
+      if: inputs.release-source-only == 'false'
+      id: validate
+      shell: bash
+      run: node "${{ github.action_path }}/validate-artifact.mjs"
+      env:
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        EXPECTED_VERSION: ${{ steps.prepare.outputs.version }}
+
+    - name: Create package files for release
+      if: inputs.release-source-only == 'false'
+      id: package-files
+      uses: CLDMV/.github/.github/actions/npm/steps/create-package-files@v4
+      with:
+        # Built from the validated .tgz, not the artifact's extracted
+        # package-contents/ tree: the artifact upload stores files mode-less,
+        # and release assets must keep the package's file modes (exec bits).
+        # The .tgz is the only entry that still carries them.
+        package-path: ${{ steps.validate.outputs.tgz }}
+
     - name: Create tag if needed
       if: inputs.dry-run != 'true'
       id: create-tag
@@ -182,62 +212,6 @@ runs:
         tagger_email: ${{ inputs.tagger_email }}
         gpg_private_key: ${{ inputs.gpg_private_key }}
         gpg_passphrase: ${{ inputs.gpg_passphrase }}
-
-    - name: Setup Node.js (if no artifacts available)
-      if: inputs.release-source-only == 'false'
-      uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
-      with:
-        node-version: ${{ inputs.node-version }}
-
-    - name: Install dependencies (if no artifacts available)
-      if: inputs.release-source-only == 'false'
-      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
-      env:
-        CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
-      with:
-        package-manager: ${{ inputs.package-manager }}
-
-    # Opt-in build cache (docs/conventions/build-cache.md): restore before the
-    # build, save right after it. A no-op when build-cache-paths is empty.
-    - name: Restore build cache
-      id: build-cache
-      if: inputs.build-cache-paths != '' && inputs.release-source-only == 'false'
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
-      with:
-        mode: restore
-        paths: ${{ inputs.build-cache-paths }}
-        key-files: ${{ inputs.build-cache-key-files }}
-        build-command: ${{ inputs.build-command || 'npm run build:ci' }}
-
-    - name: Build package (if no artifacts available)
-      if: inputs.release-source-only == 'false'
-      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
-      with:
-        build-command: ${{ inputs.build-command || 'npm run build:ci' }}
-        environment: production
-
-    - name: Save build cache
-      if: inputs.release-source-only == 'false' && steps.build-cache.outputs.save == 'true'
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
-      with:
-        mode: save
-        paths: ${{ inputs.build-cache-paths }}
-        key: ${{ steps.build-cache.outputs.key }}
-
-    - name: Create npm package (if no artifacts available)
-      if: inputs.release-source-only == 'false'
-      id: create-package
-      uses: CLDMV/.github/.github/actions/npm/steps/create-package@v4
-      with:
-        package-manager: ${{ inputs.package-manager }}
-        package-name: ${{ inputs.package-name }}
-
-    - name: Create package files for release
-      if: inputs.release-source-only == 'false'
-      id: package-files
-      uses: CLDMV/.github/.github/actions/npm/steps/create-package-files@v4
-      with:
-        package-path: ${{ steps.create-package.outputs.package-path }}
 
     - name: Create GitHub release
       if: inputs.dry-run != 'true'
@@ -285,13 +259,16 @@ runs:
           exit 0
         fi
         # Import the signing key into an ephemeral keyring so we never disturb
-        # any keyring the tag-signing step set up.
-        GNUPGHOME="$(mktemp -d)"; export GNUPGHOME
-        chmod 700 "$GNUPGHOME"
-        if ! printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import 2>/tmp/gpg-import.log; then
+        # any keyring the tag-signing step set up. Everything the step writes
+        # (keyring, import log) lives in its own private directory under
+        # RUNNER_TEMP, never the shared /tmp.
+        sign_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gpg-sign-XXXXXX")"
+        GNUPGHOME="${sign_dir}/keyring"; export GNUPGHOME
+        mkdir -m 700 "$GNUPGHOME"
+        if ! printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import 2>"${sign_dir}/import.log"; then
           echo "::warning::GPG key import failed — release left unsigned."
-          cat /tmp/gpg-import.log || true
-          rm -rf "$GNUPGHOME"; exit 0
+          cat "${sign_dir}/import.log" || true
+          rm -rf "$sign_dir"; exit 0
         fi
         keyid="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/{print $5; exit}')"
         # Build the gpg option list as an array so key id / passphrase flags are
@@ -326,7 +303,10 @@ runs:
             echo "::warning::Upload failed for $name"
           fi
         done
-        rm -rf "$GNUPGHOME"
+        # Stop the agent before removing its keyring, so it does not hold or
+        # rewrite files inside the directory being deleted.
+        gpgconf --kill gpg-agent 2>/dev/null || true
+        rm -rf "$sign_dir"
         exit 0
 
     - name: Verify tag signature

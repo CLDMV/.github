@@ -2,12 +2,6 @@
 name: "🔍 Check for Version Tags"
 description: "Checks if any version tags (v*.*.* pattern) point to the current commit SHA"
 
-inputs:
-  fetch_depth:
-    description: "Git fetch depth for tag detection"
-    required: false
-    default: "0"
-
 outputs:
   has_version_tags:
     description: "Whether version tags pointing to current commit were found"
@@ -19,11 +13,6 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Checkout code
-      uses: actions/checkout@v6
-      with:
-        fetch-depth: ${{ inputs.fetch_depth }}
-
     - name: Check for version tags pointing to this commit
       id: check-tags
       shell: bash

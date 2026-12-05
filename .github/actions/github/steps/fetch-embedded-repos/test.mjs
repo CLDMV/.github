@@ -26,21 +26,25 @@ function eq(name, got, want) {
 	}
 }
 
-eq("https server + token → one env-config extraheader", gitAuthEnv({}, "https://github.com", "tok"), {
-	GIT_CONFIG_COUNT: "1",
+eq("https server + token → an empty reset plus one env-config extraheader", gitAuthEnv({}, "https://github.com", "tok"), {
+	GIT_CONFIG_COUNT: "2",
 	GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-	GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+	GIT_CONFIG_VALUE_0: "",
+	GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+	GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
 });
 eq("no token → no env additions", gitAuthEnv({}, "https://github.com", ""), {});
 eq("file:// server → no env additions", gitAuthEnv({}, "file:///srv", "tok"), {});
 eq("trailing slash on the server is normalized", gitAuthEnv({}, "https://github.com/", "tok"), gitAuthEnv({}, "https://github.com", "tok"));
 eq(
-	"an existing GIT_CONFIG_COUNT appends at the next index instead of clobbering it",
+	"an existing GIT_CONFIG_COUNT appends the reset+auth pair at the next indexes",
 	gitAuthEnv({ GIT_CONFIG_COUNT: "2" }, "https://github.com", "tok"),
 	{
-		GIT_CONFIG_COUNT: "3",
+		GIT_CONFIG_COUNT: "4",
 		GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
-		GIT_CONFIG_VALUE_2: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+		GIT_CONFIG_VALUE_2: "",
+		GIT_CONFIG_KEY_3: "http.https://github.com/.extraheader",
+		GIT_CONFIG_VALUE_3: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
 	}
 );
 eq(

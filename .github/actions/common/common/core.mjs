@@ -301,11 +301,63 @@ export function repoUrl(serverUrl, { owner, repo }) {
  */
 export function gitAuthEnv(baseEnv, serverUrl, token) {
 	if (!token || !/^https?:\/\//.test(String(serverUrl || ""))) return {};
+	const key = `http.${String(serverUrl).replace(/\/+$/, "")}/.extraheader`;
 	const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
-	const index = Number((baseEnv && baseEnv.GIT_CONFIG_COUNT) || 0);
-	return {
-		GIT_CONFIG_COUNT: String(index + 1),
-		[`GIT_CONFIG_KEY_${index}`]: `http.${String(serverUrl).replace(/\/+$/, "")}/.extraheader`,
-		[`GIT_CONFIG_VALUE_${index}`]: `AUTHORIZATION: basic ${basic}`
-	};
+	const authValue = `AUTHORIZATION: basic ${basic}`;
+	const total = Number((baseEnv && baseEnv.GIT_CONFIG_COUNT) || 0);
+	// git sends EVERY value of the header — a second one makes GitHub answer
+	// `400 Duplicate header: "Authorization"` — and an EMPTY value resets the
+	// header list, dropping any header a checkout persisted into .git/config.
+	// So the env always ends up as exactly [empty reset, auth header], reusing
+	// the slots a previous call in this process (or a repeated merge by a
+	// caller) already claimed instead of appending. Unrelated GIT_CONFIG_*
+	// entries are left untouched; further same-key slots are neutralized to an
+	// inert key so they carry no header at all.
+	const sameKey = [];
+	for (let i = 0; i < total; i++) {
+		if (baseEnv[`GIT_CONFIG_KEY_${i}`] === key) sameKey.push(i);
+	}
+	const env = { GIT_CONFIG_COUNT: String(total) };
+	if (sameKey.length === 0) {
+		env.GIT_CONFIG_COUNT = String(total + 2);
+		env[`GIT_CONFIG_KEY_${total}`] = key;
+		env[`GIT_CONFIG_VALUE_${total}`] = "";
+		env[`GIT_CONFIG_KEY_${total + 1}`] = key;
+		env[`GIT_CONFIG_VALUE_${total + 1}`] = authValue;
+	} else {
+		env[`GIT_CONFIG_VALUE_${sameKey[0]}`] = "";
+		if (sameKey.length === 1) {
+			env.GIT_CONFIG_COUNT = String(total + 1);
+			env[`GIT_CONFIG_KEY_${total}`] = key;
+			env[`GIT_CONFIG_VALUE_${total}`] = authValue;
+		} else {
+			env[`GIT_CONFIG_VALUE_${sameKey[1]}`] = authValue;
+			for (const slot of sameKey.slice(2)) {
+				env[`GIT_CONFIG_KEY_${slot}`] = `${key}.unused-${slot}`;
+				env[`GIT_CONFIG_VALUE_${slot}`] = "";
+			}
+		}
+	}
+	return env;
+}
+
+/**
+ * The artifact-name label for a Node version selection: "lts" for the lts/*
+ * (or lts) selection, else the version with matrix suffixes stripped
+ * ("24.x" -> "24", "24.15.x" -> "24.15", "24" -> "24"). Shared by the build
+ * job's artifact upload and the release flow's artifact lookup so both name
+ * the same artifact identically.
+ * @public
+ * @param {string} nodeVersion - The node_version selection (e.g. "lts/*", "24.x").
+ * @returns {string}
+ */
+export function nodeArtifactLabel(nodeVersion) {
+	const v = String(nodeVersion || "").trim();
+	if (v === "lts/*" || v === "lts") return "lts";
+	const label = v.replace(/\.x$/, "").replace(/\*$/, "");
+	if (/^[A-Za-z0-9._-]+$/.test(label)) return label;
+	// An unsafe label (an artifact name may only carry [A-Za-z0-9._-]) falls
+	// back to the resolved major version.
+	const major = label.match(/^v?(\d+)/);
+	return major ? major[1] : "lts";
 }

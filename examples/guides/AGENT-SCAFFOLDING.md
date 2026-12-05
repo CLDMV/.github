@@ -329,7 +329,7 @@ If steps 5–6 work, the v4 flow is wired correctly.
 
 ## v3 fallback (legacy)
 
-If you specifically need the v3 per-PR release model (one release PR per feature branch, no `next`/`hotfixes` staging), use the **frozen `@v3`** version of this guide and templates instead — point this guide's URLs at `/v3/` rather than `/v4/`, skip the `release-flow-v4/` set, and include `core-cicd/release.yml` from `@v3`. `@v3` is immutable and unmaintained; **new repos are strongly recommended to use v4.**
+If you specifically need the v3 per-PR release model (one release PR per feature branch, no `next`/`hotfixes` staging), use the **frozen `@v3`** version of this guide and templates instead — point this guide's URLs at `/v3/` rather than `/v4/`, skip the `release-flow-v4/` set, and use the v3 release template from `@v3`. `@v3` is immutable and unmaintained; **new repos are strongly recommended to use v4.**
 
 ---
 

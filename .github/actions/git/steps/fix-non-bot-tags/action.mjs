@@ -8,7 +8,7 @@
 import { writeFileSync, unlinkSync } from "fs";
 import { execFileSync } from "node:child_process";
 import { getTagInfo, annotatedTagArgs, readTagMessage, tagMessageText } from "../../utilities/git-utils.mjs";
-import { debugLog } from "../../../common/common/core.mjs";
+import { debugLog, gitAuthEnv } from "../../../common/common/core.mjs";
 import { importGpgIfNeeded, configureGitIdentity } from "../../../github/api/_api/gpg.mjs";
 
 console.log("🔍 DEBUG: Bot signature action starting...");
@@ -21,6 +21,8 @@ const TAGGER_NAME = process.env.INPUT_TAGGER_NAME || "";
 const TAGGER_EMAIL = process.env.INPUT_TAGGER_EMAIL || "";
 const GPG_PRIVATE_KEY = process.env.INPUT_GPG_PRIVATE_KEY || "";
 const GPG_PASSPHRASE = process.env.INPUT_GPG_PASSPHRASE || "";
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 
 // Setup signing capability
 const willSign = GPG_ENABLED && GPG_PRIVATE_KEY;
@@ -101,9 +103,12 @@ function fixNonBotTag(tagObj) {
 			}
 		}
 
-		// Force-update the remote ref to the new tag object.
+		// Force-update the remote ref to the new tag object. The credential
+		// rides in the command environment (gitAuthEnv), never in the process
+		// argv or .git/config.
 		execFileSync("git", ["push", "origin", `+refs/tags/${tagObj.name}:refs/tags/${tagObj.name}`], {
-			stdio: ["ignore", "inherit", "inherit"]
+			stdio: ["ignore", "inherit", "inherit"],
+			env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, GITHUB_TOKEN) }
 		});
 
 		console.log(`✅ Successfully recreated tag ${tagObj.name} with bot signature`);

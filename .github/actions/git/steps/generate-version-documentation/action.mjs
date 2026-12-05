@@ -5,9 +5,9 @@
  * @module @cldmv/.github.git.steps.generate-version-documentation
  */
 
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { getInput, getEventPayload } from "../../../common/common/core.mjs";
+import { getInput, getEventPayload, gitAuthEnv } from "../../../common/common/core.mjs";
 
 /** Compare two version-ish strings the way `sort -V` would. */
 const versionCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -104,7 +104,22 @@ try {
 		if (!targetBranch) targetBranch = process.env.GITHUB_REF_NAME || "";
 
 		if (targetBranch) {
-			execSync(`git push origin HEAD:${targetBranch}`, { stdio: "inherit" });
+			// Push as an argument vector with the credential in the command
+			// environment (gitAuthEnv) — no shell string, and the branch name
+			// is validated so it can only be a plain ref name.
+			if (!/^[A-Za-z0-9._/-]+$/.test(targetBranch)) {
+				console.log(
+					`::warning::Refusing to push to an unexpected branch name ${JSON.stringify(targetBranch)} — skipping VERSION_TAGS.md push`
+				);
+				targetBranch = "";
+			}
+		}
+		if (targetBranch) {
+			const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+			execFileSync("git", ["push", "origin", `HEAD:refs/heads/${targetBranch}`], {
+				stdio: "inherit",
+				env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "") }
+			});
 		} else {
 			console.log("::warning::Could not determine the default branch — skipping VERSION_TAGS.md push");
 		}

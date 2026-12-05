@@ -111,7 +111,22 @@ if (dupes.length) {
 	process.exit(1);
 }
 
-setOutput("matrix", JSON.stringify(entries));
+// Each entry also carries `asset`: a slash-free key derived from the dir,
+// usable as an artifact name (GitHub forbids "/" in artifact names). The
+// satellite pack job uploads the tarball under it and the publish job
+// downloads it by the same key.
+const withAssets = entries.map((e) => ({ ...e, asset: e.dir.replace(/\//g, "-") }));
+const assetOwners = new Map();
+for (const e of withAssets) {
+	if (assetOwners.has(e.asset)) {
+		console.error(
+			`::error::Satellites ${assetOwners.get(e.asset)} and ${e.dir} share the asset key "${e.asset}" — their release tarballs would overwrite each other's artifact. Rename one of the dist-packages directories.`
+		);
+		process.exit(1);
+	}
+	assetOwners.set(e.asset, e.dir);
+}
+setOutput("matrix", JSON.stringify(withAssets));
 setOutput("has-extras", entries.length > 0 ? "true" : "false");
 
 console.log(`Discovered ${entries.length} satellite package(s):`);

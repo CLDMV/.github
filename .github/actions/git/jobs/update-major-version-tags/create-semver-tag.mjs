@@ -7,6 +7,7 @@
 
 import { execSync } from "node:child_process";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
+import { gitAuthEnv } from "../../../common/common/core.mjs";
 
 try {
 	const tagName = process.env.TAG_NAME;
@@ -28,8 +29,16 @@ try {
 		}
 	}
 
-	// Refresh the local tag cache so the next step sees the new tag.
-	execSync("git fetch --tags --force", { stdio: "inherit" });
+	// Refresh the local tag cache so the next step sees the new tag. The fetch
+	// authenticates through the command environment (gitAuthEnv), not a stored
+	// checkout credential.
+	execSync("git fetch --tags --force", {
+		stdio: "inherit",
+		env: {
+			...process.env,
+			...gitAuthEnv(process.env, process.env.GITHUB_SERVER_URL || "https://github.com", process.env.GITHUB_TOKEN || "")
+		}
+	});
 } catch (error) {
 	console.error(`::error::${error.message}`);
 	process.exit(1);

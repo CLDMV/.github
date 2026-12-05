@@ -108,10 +108,19 @@ jobs:
                   echo "⏳ Gating on @${tag}…"
                   max_attempts=24   # 24 * 5s = 120s
                   # Authenticated so PRIVATE repos work (anon ls-remote 128s there).
+                  # The credential rides in git's config-from-environment
+                  # (GIT_CONFIG_*), never in the remote URL on the command line.
                   # Non-fatal: a lookup failure logs and degrades to "proceed anyway"
                   # (the gate is only a safety delay) rather than aborting the reset,
                   # and errors reach the log — no `2>/dev/null` hiding the cause.
-                  remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+                  server="${GITHUB_SERVER_URL:-https://github.com}"
+                  remote="${server}/${REPO}.git"
+                  basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+                  export GIT_CONFIG_COUNT=2
+                  export GIT_CONFIG_KEY_0="http.${server}/.extraheader"
+                  export GIT_CONFIG_VALUE_0=""
+                  export GIT_CONFIG_KEY_1="http.${server}/.extraheader"
+                  export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $basic"
                   for attempt in $(seq 1 $max_attempts); do
                       if ! sha=$(git ls-remote "$remote" "refs/tags/${tag}^{}" | awk '{print $1}'); then
                           echo "⚠️ ls-remote for @${tag} failed — will retry / degrade to proceed"
@@ -146,6 +155,8 @@ jobs:
                   # .github/workflows/**) requires contents + workflows write.
                   permission_contents: "true"
                   permission_workflows: "true"
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # create-app-token enters fine-grained mode as soon as ANY
                   # permission flag is set — granting ONLY the flags requested.
                   # Pull requests: the lane detection below reads the released PR
@@ -165,6 +176,9 @@ jobs:
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
               with:
                   fetch-depth: 0
+                  # No stored credential: the reset fallbacks authenticate their
+                  # own git commands through the environment (gitAuthEnv).
+                  persist-credentials: false
 
             - name: Determine released lane
               id: lane
@@ -231,7 +245,21 @@ jobs:
             - name: Guard — is this repo on v4? (do next/hotfixes exist?)
               id: guard
               shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
               run: |
+                  # The ls-remote/fetch commands authenticate through git's
+                  # config-from-environment (GIT_CONFIG_*): the checkout persists
+                  # no credential, and on a PRIVATE repo an anonymous read fails —
+                  # which would report every branch as missing, skip every reset
+                  # step, and end the run green with next never reset.
+                  server="${GITHUB_SERVER_URL:-https://github.com}"
+                  basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+                  export GIT_CONFIG_COUNT=2
+                  export GIT_CONFIG_KEY_0="http.${server}/.extraheader"
+                  export GIT_CONFIG_VALUE_0=""
+                  export GIT_CONFIG_KEY_1="http.${server}/.extraheader"
+                  export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $basic"
                   next_exists=false; hotfixes_exists=false
                   if git ls-remote --exit-code --heads origin next >/dev/null 2>&1; then
                       next_exists=true

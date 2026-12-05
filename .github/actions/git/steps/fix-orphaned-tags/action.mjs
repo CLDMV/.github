@@ -9,6 +9,7 @@ import { writeFileSync, unlinkSync } from "fs";
 import { execFileSync } from "node:child_process";
 import { gitCommand, annotatedTagArgs, readTagMessage, tagMessageText } from "../../utilities/git-utils.mjs";
 import { importGpgIfNeeded, configureGitIdentity } from "../../../github/api/_api/gpg.mjs";
+import { gitAuthEnv } from "../../../common/common/core.mjs";
 
 console.log("🔍 DEBUG: Orphaned tags action starting...");
 
@@ -22,6 +23,8 @@ const TAGGER_EMAIL = process.env.INPUT_TAGGER_EMAIL || "";
 const GPG_ENABLED = (process.env.INPUT_GPG_ENABLED || "false").toLowerCase() === "true";
 const GPG_PRIVATE_KEY = process.env.INPUT_GPG_PRIVATE_KEY || "";
 const GPG_PASSPHRASE = process.env.INPUT_GPG_PASSPHRASE || "";
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 
 /**
  * Find equivalent commit in current branch for orphaned commit
@@ -225,8 +228,13 @@ function fixOrphanedTag(tagObj) {
 			}
 		}
 
-		// Force-update the remote ref to the re-pointed tag.
-		execFileSync("git", ["push", "origin", `+refs/tags/${tagName}:refs/tags/${tagName}`], { stdio: ["ignore", "inherit", "inherit"] });
+		// Force-update the remote ref to the re-pointed tag. The credential
+		// rides in the command environment (gitAuthEnv), never in the process
+		// argv or .git/config.
+		execFileSync("git", ["push", "origin", `+refs/tags/${tagName}:refs/tags/${tagName}`], {
+			stdio: ["ignore", "inherit", "inherit"],
+			env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, GITHUB_TOKEN) }
+		});
 
 		console.log(`✅ Successfully re-pointed tag ${tagName} to ${equivalentCommit}`);
 

@@ -1,0 +1,12 @@
+name: "Validate version bump patch"
+description: "Judge a version-bump patch over what git reports about it — numstat, summary notes, tracked modes — against the bump allowlist: the root package.json and package-lock.json (version fields only), declaration files under types/ when the repo already commits its type output, and nothing else."
+runs:
+  using: "node24"
+  main: "action.mjs"
+inputs:
+  patch-path:
+    description: "Path to the bump patch file (git diff --binary --cached HEAD output)."
+    required: true
+  expected-version:
+    description: "The version the prepare half computed. The patch must move the version fields to exactly this."
+    required: true

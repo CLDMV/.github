@@ -97,6 +97,8 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # checkout, release reads/edits/creation, tag push; workflows =
                   # pushing a tag whose commit's .github/workflows differ from
@@ -115,6 +117,9 @@ jobs:
                   fetch-depth: 0
                   fetch-tags: true
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: tag/create authenticates its push
+                  # through the command environment (gitAuthEnv).
+                  persist-credentials: false
 
             - name: Sync release notes
               uses: CLDMV/.github/.github/actions/github/steps/sync-release-notes@v4
