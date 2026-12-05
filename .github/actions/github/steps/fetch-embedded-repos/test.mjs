@@ -55,13 +55,13 @@ eq(
 const tmp = mkdtempSync(join(tmpdir(), "clone-auth-"));
 try {
 	const bare = join(tmp, "srv.git");
-	execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare], { env: gitEnv(tmp) });
+	execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare], { env: gitEnv(tmp), cwd: tmp });
 	const src = join(tmp, "src");
-	execFileSync("git", ["init", "-q", "-b", "main", src], { env: gitEnv(tmp) });
+	execFileSync("git", ["init", "-q", "-b", "main", src], { env: gitEnv(tmp), cwd: tmp });
 	writeFileSync(join(src, "file.txt"), "x\n");
-	execFileSync("git", ["-C", src, "add", "-A"], { env: gitEnv(tmp) });
-	execFileSync("git", ["-C", src, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { env: gitEnv(tmp) });
-	execFileSync("git", ["-C", src, "push", "-q", bare, "main"], { env: gitEnv(tmp) });
+	execFileSync("git", ["-C", src, "add", "-A"], { env: gitEnv(tmp), cwd: tmp });
+	execFileSync("git", ["-C", src, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { env: gitEnv(tmp), cwd: tmp });
+	execFileSync("git", ["-C", src, "push", "-q", bare, "main"], { env: gitEnv(tmp), cwd: tmp });
 
 	const dest = join(tmp, "cloned");
 	execFileSync("git", ["clone", "--no-checkout", "--quiet", bare, dest], {
