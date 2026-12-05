@@ -5,7 +5,7 @@
  */
 
 import fs from "node:fs";
-import { getInput, setOutputs } from "../../../common/common/core.mjs";
+import { getInput, nodeArtifactLabel, setOutputs } from "../../../common/common/core.mjs";
 
 try {
 	const nodeVersion = getInput("node-version", { default: "lts/*" });
@@ -14,12 +14,11 @@ try {
 
 	let artifactName;
 	let versionSuffix;
-	if (nodeVersion === "lts/*") {
+	const versionClean = nodeArtifactLabel(nodeVersion);
+	if (versionClean === "lts") {
 		artifactName = "build-artifacts-lts";
 		versionSuffix = "";
 	} else {
-		// Convert a version like "18.x" to "18" or "16.4.x" to "16.4".
-		const versionClean = nodeVersion.replace(/\.x$/, "").replace(/\*$/, "");
 		artifactName = `build-artifacts-${versionClean}`;
 		versionSuffix = ` (Node.js ${versionClean})`;
 	}

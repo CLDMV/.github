@@ -15,13 +15,14 @@
 #     deploys it with actions/deploy-pages. Pages source: "GitHub Actions". No
 #     bot token or gh-pages branch (CLDMV/.github#533).
 #
-# Permissions come from the calling job. Nothing in this file declares a
-# `permissions:` block on purpose: GitHub rejects a called workflow at startup
+# Permissions: the build job declares `contents: read` — a subset of any
+# grant, valid for every caller. GitHub rejects a called workflow at startup
 # when any job in it asks for a scope the caller didn't grant, even a job that
-# would be skipped, so a `pages: write` here would break every branch-mode
-# caller. Branch mode needs `contents: write` (the push itself goes out with the
-# App token); pages mode needs `contents: read`, `pages: write` and
-# `id-token: write`.
+# would be skipped, so the jobs that need the pages scope or an OIDC identity
+# (pages configuration, the deployment) declare NO block and inherit the
+# caller's pages-mode grant; the branch-mode push goes out with its own App
+# token. Pages configuration runs in its own job with no checkout and no repo
+# code, and its `base_path` output feeds the build.
 name: 📖 Docs Publish (Org-Level)
 
 on:
@@ -88,8 +89,32 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    # Pages configuration in its own job: it needs the caller's pages-mode
+    # grant (so it declares no permissions block of its own) and runs no repo
+    # code. In branch mode it is skipped and the build gets an empty base path.
+    pages-config:
+        if: inputs.deploy_mode == 'pages'
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        outputs:
+            base_path: ${{ steps.pages.outputs.base_path }}
+        steps:
+            - name: Configure Pages
+              id: pages
+              uses: actions/configure-pages@v6
+
     publish:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        # The build installs and builds the docs site — repo code — so this
+        # job carries no more than contents read (always a valid subset). The
+        # `!cancelled()` + result check keeps the build running when
+        # pages-config was skipped (branch mode) and only holds back on a real
+        # configuration failure.
+        needs: [ pages-config ]
+        if: ${{ !cancelled() && needs.pages-config.result != 'failure' }}
+        permissions:
+            contents: read
+        env:
+            PAGES_BASE_PATH: ${{ needs.pages-config.outputs.base_path }}
         steps:
             - name: Check deploy_mode
               shell: bash
@@ -124,20 +149,12 @@ jobs:
               with:
                   package-manager: ${{ steps.pm.outputs.package-manager }}
 
-            # Reads the Pages site config (its base path, for builds that need
-            # it). Fails here, before the build, when Pages isn't enabled or its
-            # source isn't "GitHub Actions".
-            - name: Configure Pages
-              id: pages
-              if: inputs.deploy_mode == 'pages'
-              uses: actions/configure-pages@v6
-
             - name: Build docs
               shell: bash
               env:
                   PM: ${{ steps.pm.outputs.package-manager }}
                   CMD: ${{ inputs.build_command }}
-                  PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+                  PAGES_BASE_PATH: ${{ needs.pages-config.outputs.base_path }}
               run: |
                   cmd="$CMD"
                   if [ "$PM" != "npm" ]; then
@@ -185,10 +202,18 @@ jobs:
         needs: publish
         if: inputs.deploy_mode == 'pages'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        # Inherits the caller's pages-mode grant (contents read, pages write,
+        # id-token write) — a declared block would fail startup for
+        # branch-mode callers that grant none of it.
         environment:
             name: github-pages
             url: ${{ steps.deployment.outputs.page_url }}
         steps:
+            # Configures (and can enable) the Pages site before the deployment.
+            - name: Configure Pages
+              if: inputs.deploy_mode == 'pages'
+              uses: actions/configure-pages@v6
+
             - name: Deploy
               id: deployment
               uses: actions/deploy-pages@v5
