@@ -1,4 +1,5 @@
-import { sh } from "../../../common/common/core.mjs";
+import { sh, gitAuthEnv } from "../../../common/common/core.mjs";
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 
 const out = process.env.GITHUB_OUTPUT;
@@ -18,7 +19,20 @@ const cmp = (a, b) => {
 
 // refresh tags
 try {
-	sh("git fetch --prune --tags --force");
+	// The fetch authenticates through the command environment (gitAuthEnv):
+	// this composite runs inside the caller's persist-credentials:false
+	// checkout, so an anonymous fetch fails on a private repository.
+	execSync("git fetch --prune --tags --force", {
+		stdio: ["ignore", "inherit", "inherit"],
+		env: {
+			...process.env,
+			...gitAuthEnv(
+				process.env,
+				process.env.GITHUB_SERVER_URL || "https://github.com",
+				process.env.GITHUB_TOKEN || process.env.GH_TOKEN || ""
+			)
+		}
+	});
 } catch {
 	// Best-effort refresh — a stale/unreachable remote shouldn't block the
 	// tag comparison below, which still works against whatever tags are

@@ -85,6 +85,8 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # Force-push the rebased branch (and workflow files it carries).
                   permission_contents: "true"
                   permission_workflows: "true"
@@ -248,8 +250,9 @@ jobs:
               with:
                   ref: ${{ steps.pr.outputs.head_sha }}
                   fetch-depth: 0
-                  # The push below authenticates with the App token via URL; a
-                  # persisted GITHUB_TOKEN header would override it (#269).
+                  # The rebase push authenticates with the App token through the
+                  # command environment; a persisted GITHUB_TOKEN header would add
+                  # a second Authorization header with the same key (#269).
                   persist-credentials: false
 
             - name: Setup bot git identity
@@ -303,7 +306,17 @@ jobs:
                   # Never run anything from the checked-out branch.
                   git config --global core.hooksPath /dev/null
 
-                  remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+                  # The remote URL carries no credential: the fetch and push
+                  # authenticate through git's config-from-environment mechanism
+                  # (GIT_CONFIG_*), so the token stays out of the process argv
+                  # and out of .git/config.
+                  remote="https://github.com/${REPO}.git"
+                  basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+                  export GIT_CONFIG_COUNT=2
+                  export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+                  export GIT_CONFIG_VALUE_0=""
+                  export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+                  export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $basic"
                   git fetch --quiet "$remote" "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || fail "Could not fetch \`${BASE_REF}\`. Nothing was changed."
                   base_sha=$(git rev-parse "refs/remotes/origin/${BASE_REF}")
                   [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || fail "The checkout does not match the PR head. Nothing was changed."

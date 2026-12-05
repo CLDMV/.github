@@ -109,13 +109,14 @@ try {
 		"the wrapper directory is under RUNNER_TEMP"
 	);
 
-	// ensureGitAuthRemote keeps the token out of .git/config.
+	// ensureGitAuthRemote keeps the token out of .git/config and out of
+	// process.env: the fetch carries its credential on that one command, and
+	// every later push passes its own through gitAuthEnv.
 	const { ensureGitAuthRemote } = await import("./gpg.mjs");
 	const { gitAuthEnv } = await import("../../../common/common/core.mjs");
 	execFileSync("git", ["remote", "add", "origin", "https://github.com/o/r.git"], { cwd: runDir });
+	const envBefore = JSON.stringify(process.env);
 	try {
-		// The fetch against this never-configured remote fails; the config
-		// write and the env injection already happened by then.
 		ensureGitAuthRemote("o/r", "tok-123456");
 	} catch {
 		// expected: the fetch has nothing real to fetch from
@@ -123,46 +124,38 @@ try {
 	const remoteUrl = execFileSync("git", ["config", "--get", "remote.origin.url"], { cwd: runDir, encoding: "utf8" }).trim();
 	eq(remoteUrl, "https://github.com/o/r.git", "the remote URL carries no credential");
 	eq(remoteUrl.includes("tok-123456"), false, "the token is not in the remote URL");
-	eq(process.env.GIT_CONFIG_COUNT === "2", true, "the auth env injects exactly the reset and the auth slots");
-	eq(
-		Object.keys(process.env).some((k) => k.startsWith("GIT_CONFIG_VALUE_") && process.env[k].startsWith("AUTHORIZATION: basic ")),
-		true,
-		"the push credential travels through the environment, not disk"
-	);
+	eq(JSON.stringify(process.env) === envBefore, true, "process.env is left untouched");
 	eq(
 		Object.values(process.env).some((v) => String(v).includes("tok-123456")),
 		false,
-		"the raw token appears in no environment value (gitAuthEnv encodes it)"
+		"the raw token appears in no environment value"
 	);
 	eq(fs.readFileSync(path.join(runDir, ".git", "config"), "utf8").includes("tok-123456"), false, ".git/config holds no token");
 
-	// A repo whose checkout already persisted an extraheader: repeated calls
-	// must reuse their slots — the resolved header list ends up exactly one
-	// non-empty value after the empty reset, never a duplicate.
+	// A repo whose checkout already persisted an extraheader: applying
+	// gitAuthEnv twice reuses its slots, and the resolved header list ends up
+	// exactly one non-empty value after the empty reset, never a duplicate.
 	execFileSync("git", ["config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic cGVyc2lzdGVk"], { cwd: runDir });
-	const countBefore = process.env.GIT_CONFIG_COUNT;
 	try {
 		ensureGitAuthRemote("o/r", "tok-123456");
 	} catch {
 		// the fetch has nothing real to fetch from
 	}
-	try {
-		ensureGitAuthRemote("o/r", "tok-123456");
-	} catch {
-		// as above
-	}
-	eq(process.env.GIT_CONFIG_COUNT === countBefore, true, "a repeat call reuses its slots instead of appending");
+	eq(JSON.stringify(process.env) === envBefore, true, "a repeat call still leaves process.env untouched");
+	const once = { ...process.env, ...gitAuthEnv(process.env, "https://github.com", "tok-123456") };
+	const twice = { ...once, ...gitAuthEnv(once, "https://github.com", "tok-123456") };
+	eq(twice.GIT_CONFIG_COUNT === once.GIT_CONFIG_COUNT, true, "a repeat injection reuses its slots instead of appending");
 	// The env carries exactly the empty reset and the auth header for the
 	// host key — the header-level effect is proven live by the HTTP push
 	// below (the empty value resets the list http.c has accumulated).
-	const hostSlots = Object.keys(process.env)
-		.filter((k) => k.startsWith("GIT_CONFIG_KEY_") && process.env[k] === "http.https://github.com/.extraheader")
+	const hostSlots = Object.keys(twice)
+		.filter((k) => k.startsWith("GIT_CONFIG_KEY_") && twice[k] === "http.https://github.com/.extraheader")
 		.map((k) => Number(k.slice("GIT_CONFIG_KEY_".length)));
 	eq(hostSlots.length, 2, "exactly two slots carry the host's extraheader key");
-	eq(process.env[`GIT_CONFIG_VALUE_${hostSlots[0]}`] === "", true, "the first slot is the empty reset");
-	eq(process.env[`GIT_CONFIG_VALUE_${hostSlots[1]}`].startsWith("AUTHORIZATION: basic "), true, "the second slot is the auth header");
+	eq(twice[`GIT_CONFIG_VALUE_${hostSlots[0]}`] === "", true, "the first slot is the empty reset");
+	eq(twice[`GIT_CONFIG_VALUE_${hostSlots[1]}`].startsWith("AUTHORIZATION: basic "), true, "the second slot is the auth header");
 	eq(
-		Object.values(process.env).some((v) => String(v).includes("cGVyc2lzdGVk")),
+		Object.values(twice).some((v) => String(v).includes("cGVyc2lzdGVk")),
 		false,
 		"no env value carries the persisted header"
 	);

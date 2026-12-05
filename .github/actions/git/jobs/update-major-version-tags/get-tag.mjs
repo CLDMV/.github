@@ -7,7 +7,7 @@
 
 import fs from "node:fs";
 import { execSync } from "node:child_process";
-import { setOutput } from "../../../common/common/core.mjs";
+import { setOutput, gitAuthEnv } from "../../../common/common/core.mjs";
 
 try {
 	const eventName = process.env.EVENT_NAME || "";
@@ -19,7 +19,16 @@ try {
 		tagName = process.env.RELEASE_TAG || "";
 		console.log(`Using release tag: ${tagName}`);
 	} else {
-		execSync("git fetch --tags --force", { stdio: "inherit" });
+		// The fetch authenticates through the command environment (gitAuthEnv):
+		// the checkout persists no credential, and an anonymous fetch fails on a
+		// private repository.
+		execSync("git fetch --tags --force", {
+			stdio: "inherit",
+			env: {
+				...process.env,
+				...gitAuthEnv(process.env, process.env.GITHUB_SERVER_URL || "https://github.com", process.env.GITHUB_TOKEN || "")
+			}
+		});
 
 		// Source of truth: derive the expected tag from package.json.
 		let pkgTag = "";

@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { sh } from "../../../../common/common/core.mjs";
+import { sh, gitAuthEnv } from "../../../../common/common/core.mjs";
 import { tagMessageText } from "../../../../git/utilities/git-utils.mjs";
 import { ensureGitAuthRemote, configureGitIdentity, importGpgIfNeeded } from "../../_api/gpg.mjs";
 import { getRefTag, createRefToCommit, forceMoveRefToCommit, createAnnotatedTag, createRefForTagObject } from "../../_api/tag.mjs";
 import { debugLog } from "../../../../common/common/core.mjs";
+
+const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 
 /**
  * Whether `tag` already resolves to commit `sha` in the checkout.
@@ -35,7 +37,7 @@ export function tagPointsAt(tag, sha, cwd = process.cwd()) {
 
 function runGitSmartTag({ repo, token, tag, sha, message, gpg_enabled, tagger_name, tagger_email, gpg_private_key, gpg_passphrase, push }) {
 	debugLog(`runGitSmartTag: repo=${repo}, tag=${tag}, sha=${sha}`);
-	debugLog(`runGitSmartTag: token starts with ${token?.substring(0, 10)}...`);
+	debugLog(`runGitSmartTag: token present=${!!token}`);
 	debugLog(`runGitSmartTag: gpg_enabled=${gpg_enabled}, push=${push}`);
 	debugLog(`runGitSmartTag: tagger_name=${tagger_name}, tagger_email=${tagger_email}`);
 	debugLog(`runGitSmartTag: gpg_private_key present=${!!gpg_private_key}`);
@@ -72,7 +74,13 @@ function runGitSmartTag({ repo, token, tag, sha, message, gpg_enabled, tagger_na
 	}
 	if (push) {
 		debugLog(`runGitSmartTag: Pushing tag: git push origin +refs/tags/${tag}`);
-		sh(`git push origin +refs/tags/${tag}`);
+		// Push as an argument vector with the credential in the command
+		// environment (gitAuthEnv), never in a shell string, the process argv or
+		// .git/config.
+		execFileSync("git", ["push", "origin", `+refs/tags/${tag}`], {
+			stdio: ["ignore", "inherit", "inherit"],
+			env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) }
+		});
 	}
 	return { tag_obj_sha: "", ref_sha: sha };
 }

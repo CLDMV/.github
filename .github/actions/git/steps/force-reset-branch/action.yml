@@ -18,7 +18,7 @@ inputs:
     required: false
     default: "1"
   github-token:
-    description: "When set, push via an x-access-token URL so the push is attributed to the token's identity (the CLDMV bot) — required to force-push a protected branch whose ruleset only bypasses the bot. When empty, pushes to the plain `remote` using the ambient git credentials."
+    description: "Credential for the force push, applied through the command environment (gitAuthEnv) so the push is attributed to the token's identity (the CLDMV bot) — required to force-push a protected branch whose ruleset only bypasses the bot. The token never lands in the process argv or .git/config. When empty, pushes to the plain `remote` using the ambient git credentials."
     required: false
   repository:
     description: "owner/repo for the authenticated push URL. Defaults to the current repository."

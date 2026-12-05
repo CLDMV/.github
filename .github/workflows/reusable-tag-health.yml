@@ -260,16 +260,21 @@ jobs:
             fixed_count: ${{ steps.fix-orphaned-releases.outputs.fixed-count }}
             summary-json: ${{ steps.fix-orphaned-releases.outputs.summary-json }}
         steps:
-            # App token BEFORE checkout: tag pushes use the credential checkout
-            # persists. With the default GITHUB_TOKEN (which can never hold the
-            # `workflows` scope) GitHub refuses tags on commits whose workflows
-            # differ from the tip — the refusal behind CLDMV/.github#362.
+            # App token before checkout: the checkout below does NOT persist a
+            # credential — every git command that talks to the network
+            # authenticates through its environment with this token instead
+            # (gitAuthEnv). With the default GITHUB_TOKEN (which can never hold
+            # the `workflows` scope) GitHub refuses tags on commits whose
+            # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, only the
+                  # permissions above.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # tags + release reads/edits; workflows = pushing a tag whose
                   # commit's .github/workflows differ from the branch tip.
@@ -283,6 +288,9 @@ jobs:
               uses: actions/checkout@v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: later steps authenticate
+                  # their own git commands through the environment.
+                  persist-credentials: false
                   ref: ${{ github.sha }}
                   fetch-depth: 0
 
@@ -319,16 +327,21 @@ jobs:
             orphans-found: ${{ steps.update-major-tags.outputs.orphans-found }}
             summary-json: ${{ steps.generate-summary.outputs.summary-json }}
         steps:
-            # App token BEFORE checkout: tag pushes use the credential checkout
-            # persists. With the default GITHUB_TOKEN (which can never hold the
-            # `workflows` scope) GitHub refuses tags on commits whose workflows
-            # differ from the tip — the refusal behind CLDMV/.github#362.
+            # App token before checkout: the checkout below does NOT persist a
+            # credential — every git command that talks to the network
+            # authenticates through its environment with this token instead
+            # (gitAuthEnv). With the default GITHUB_TOKEN (which can never hold
+            # the `workflows` scope) GitHub refuses tags on commits whose
+            # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, only the
+                  # permissions above.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # tags + release reads/edits; workflows = pushing a tag whose
                   # commit's .github/workflows differ from the branch tip.
@@ -342,12 +355,18 @@ jobs:
               uses: actions/checkout@v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: later steps authenticate
+                  # their own git commands through the environment.
+                  persist-credentials: false
                   ref: ${{ github.sha }}
                   fetch-depth: 0
 
             - name: Get tags to process
               id: get-tags
               uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              env:
+                  GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
               with:
                   debug: ${{ inputs.debug }}
                   max_tags: ${{ inputs.max_tags }}
@@ -397,16 +416,21 @@ jobs:
             fixed_count: ${{ steps.fix-bot-sigs.outputs.fixed-count }}
             summary-json: ${{ steps.fix-bot-sigs.outputs.summary-json }}
         steps:
-            # App token BEFORE checkout: tag pushes use the credential checkout
-            # persists. With the default GITHUB_TOKEN (which can never hold the
-            # `workflows` scope) GitHub refuses tags on commits whose workflows
-            # differ from the tip — the refusal behind CLDMV/.github#362.
+            # App token before checkout: the checkout below does NOT persist a
+            # credential — every git command that talks to the network
+            # authenticates through its environment with this token instead
+            # (gitAuthEnv). With the default GITHUB_TOKEN (which can never hold
+            # the `workflows` scope) GitHub refuses tags on commits whose
+            # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, only the
+                  # permissions above.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # tags + release reads/edits; workflows = pushing a tag whose
                   # commit's .github/workflows differ from the branch tip.
@@ -420,12 +444,18 @@ jobs:
               uses: actions/checkout@v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: later steps authenticate
+                  # their own git commands through the environment.
+                  persist-credentials: false
                   ref: ${{ github.sha }}
                   fetch-depth: 0
 
             - name: Get tags to process
               id: get-tags
               uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              env:
+                  GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
               with:
                   debug: ${{ inputs.debug }}
                   max_tags: ${{ inputs.max_tags }}
@@ -464,16 +494,21 @@ jobs:
             - name: Debug job start
               run: echo "🔍 DEBUG - Unsigned tags job is starting..."
 
-            # App token BEFORE checkout: tag pushes use the credential checkout
-            # persists. With the default GITHUB_TOKEN (which can never hold the
-            # `workflows` scope) GitHub refuses tags on commits whose workflows
-            # differ from the tip — the refusal behind CLDMV/.github#362.
+            # App token before checkout: the checkout below does NOT persist a
+            # credential — every git command that talks to the network
+            # authenticates through its environment with this token instead
+            # (gitAuthEnv). With the default GITHUB_TOKEN (which can never hold
+            # the `workflows` scope) GitHub refuses tags on commits whose
+            # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, only the
+                  # permissions above.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # tags + release reads/edits; workflows = pushing a tag whose
                   # commit's .github/workflows differ from the branch tip.
@@ -487,12 +522,18 @@ jobs:
               uses: actions/checkout@v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: later steps authenticate
+                  # their own git commands through the environment.
+                  persist-credentials: false
                   ref: ${{ github.sha }}
                   fetch-depth: 0
 
             - name: Get tags to process
               id: get-tags
               uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              env:
+                  GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
               with:
                   debug: ${{ inputs.debug }}
                   max_tags: ${{ inputs.max_tags }}
@@ -531,16 +572,21 @@ jobs:
             - name: Debug job start
               run: echo "🔍 DEBUG - Misaligned major/minor tags job is starting..."
 
-            # App token BEFORE checkout: tag pushes use the credential checkout
-            # persists. With the default GITHUB_TOKEN (which can never hold the
-            # `workflows` scope) GitHub refuses tags on commits whose workflows
-            # differ from the tip — the refusal behind CLDMV/.github#362.
+            # App token before checkout: the checkout below does NOT persist a
+            # credential — every git command that talks to the network
+            # authenticates through its environment with this token instead
+            # (gitAuthEnv). With the default GITHUB_TOKEN (which can never hold
+            # the `workflows` scope) GitHub refuses tags on commits whose
+            # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, only the
+                  # permissions above.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # tags + release reads/edits; workflows = pushing a tag whose
                   # commit's .github/workflows differ from the branch tip.
@@ -554,12 +600,18 @@ jobs:
               uses: actions/checkout@v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: later steps authenticate
+                  # their own git commands through the environment.
+                  persist-credentials: false
                   ref: ${{ github.sha }}
                   fetch-depth: 0
 
             - name: Get tags to process
               id: get-tags
               uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              env:
+                  GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
               with:
                   debug: ${{ inputs.debug }}
                   max_tags: ${{ inputs.max_tags }}
@@ -598,16 +650,21 @@ jobs:
             - name: Debug job start
               run: echo "🔍 DEBUG - Orphaned tags job is starting..."
 
-            # App token BEFORE checkout: tag pushes use the credential checkout
-            # persists. With the default GITHUB_TOKEN (which can never hold the
-            # `workflows` scope) GitHub refuses tags on commits whose workflows
-            # differ from the tip — the refusal behind CLDMV/.github#362.
+            # App token before checkout: the checkout below does NOT persist a
+            # credential — every git command that talks to the network
+            # authenticates through its environment with this token instead
+            # (gitAuthEnv). With the default GITHUB_TOKEN (which can never hold
+            # the `workflows` scope) GitHub refuses tags on commits whose
+            # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, only the
+                  # permissions above.
+                  repositories: ${{ github.repository }}
                   # Fine-grained mode: every scope this job uses. contents =
                   # tags + release reads/edits; workflows = pushing a tag whose
                   # commit's .github/workflows differ from the branch tip.
@@ -621,12 +678,18 @@ jobs:
               uses: actions/checkout@v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
+                  # No stored credential: later steps authenticate
+                  # their own git commands through the environment.
+                  persist-credentials: false
                   ref: ${{ github.sha }}
                   fetch-depth: 0
 
             - name: Get tags to process
               id: get-tags
               uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              env:
+                  GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
               with:
                   debug: ${{ inputs.debug }}
                   max_tags: ${{ inputs.max_tags }}

@@ -9,20 +9,26 @@
 
 # Docs publisher (org-level, reusable). Builds the docs, then deploys them one
 # of two ways, picked by `deploy_mode`:
-#   - `branch` (default): pushes `output_dir` to a `gh-pages` branch as a bot
-#     commit. Pages source: "Deploy from a branch". Needs the bot App secrets.
+#   - `branch` (default): a build job runs the install and the build with no
+#     token mint and no stored credential, and uploads the site as an artifact;
+#     a publish job downloads it, validates it (regular files/directories only,
+#     no symlinks, no `.git`, nothing escaping the site root, size/count caps),
+#     and pushes it to `target_branch` as a bot commit from a fresh temp clone
+#     authenticated with a scoped App token through the command environment.
+#     Pages source: "Deploy from a branch". Needs the bot App secrets.
 #   - `pages`: uploads `output_dir` with actions/upload-pages-artifact and
 #     deploys it with actions/deploy-pages. Pages source: "GitHub Actions". No
 #     bot token or gh-pages branch (CLDMV/.github#533).
 #
-# Permissions: the build job declares `contents: read` — a subset of any
-# grant, valid for every caller. GitHub rejects a called workflow at startup
-# when any job in it asks for a scope the caller didn't grant, even a job that
-# would be skipped, so the jobs that need the pages scope or an OIDC identity
-# (pages configuration, the deployment) declare NO block and inherit the
-# caller's pages-mode grant; the branch-mode push goes out with its own App
-# token. Pages configuration runs in its own job with no checkout and no repo
-# code, and its `base_path` output feeds the build.
+# Permissions come from the calling job. The build and publish jobs declare
+# `contents: read` explicitly — they run repository code and need no write
+# scope (the branch-mode push authenticates with the minted App token). No job
+# here declares a Pages scope on purpose: GitHub rejects a called workflow at
+# startup when any job in it asks for a scope the caller didn't grant, even a
+# job that would be skipped, so a `pages: write` here would break every
+# branch-mode caller. The pages-config and deploy jobs run no repository code
+# and inherit the caller's `pages: write` / `id-token: write` (pages mode
+# callers grant them; branch-mode callers never reach those jobs).
 name: 📖 Docs Publish (Org-Level)
 
 on:
@@ -89,9 +95,9 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
-    # Pages configuration in its own job: it needs the caller's pages-mode
-    # grant (so it declares no permissions block of its own) and runs no repo
-    # code. In branch mode it is skipped and the build gets an empty base path.
+    # Pages site config (its base path, for builds that need it). Runs no
+    # repository code; a `pages`-mode caller grants the Pages scopes here. In
+    # `branch` mode this is skipped and the build gets an empty base path.
     pages-config:
         if: inputs.deploy_mode == 'pages'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
@@ -102,19 +108,14 @@ jobs:
               id: pages
               uses: actions/configure-pages@v6
 
-    publish:
+    build:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
-        # The build installs and builds the docs site — repo code — so this
-        # job carries no more than contents read (always a valid subset). The
-        # `!cancelled()` + result check keeps the build running when
-        # pages-config was skipped (branch mode) and only holds back on a real
-        # configuration failure.
-        needs: [ pages-config ]
-        if: ${{ !cancelled() && needs.pages-config.result != 'failure' }}
+        # The build runs arbitrary repository code; it needs read access only.
+        # Any Pages grant lives on jobs that run no repository code.
         permissions:
             contents: read
-        env:
-            PAGES_BASE_PATH: ${{ needs.pages-config.outputs.base_path }}
+        needs: [pages-config]
+        if: ${{ !cancelled() && (needs.pages-config.result == 'success' || needs.pages-config.result == 'skipped') }}
         steps:
             - name: Check deploy_mode
               shell: bash
@@ -130,6 +131,9 @@ jobs:
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
               with:
                   fetch-depth: 0
+                  # No stored credential: this job only builds. Nothing here
+                  # talks to git beyond the checkout.
+                  persist-credentials: false
 
             - name: Resolve package manager
               id: pm
@@ -172,22 +176,65 @@ jobs:
               with:
                   path: ${{ inputs.output_dir }}
 
+            - name: Upload site artifact
+              if: inputs.deploy_mode == 'branch'
+              uses: actions/upload-artifact@v6
+              with:
+                  name: docs-site
+                  path: ${{ inputs.output_dir }}
+                  # upload-artifact drops dotfiles by default; a docs site's
+                  # `.well-known/` or `.htaccess` would silently vanish. The
+                  # publish job validates the downloaded tree, so whatever
+                  # lands there is checked before it is published.
+                  include-hidden-files: true
+                  # The publish job consumes it within the same run.
+                  retention-days: 1
+                  if-no-files-found: error
+
+    publish:
+        name: 📚 Publish docs branch
+        needs: build
+        # !cancelled() + the build's own result: a skipped ancestor (pages-config
+        # in branch mode) must not skip this job via the implicit success()
+        # over the needs chain — branch mode is exactly the case where
+        # pages-config is skipped.
+        if: ${{ !cancelled() && needs.build.result == 'success' && inputs.deploy_mode == 'branch' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        # The push authenticates with the minted App token; the job's own
+        # token needs read access only.
+        permissions:
+            contents: read
+        steps:
+            - name: Download site artifact
+              uses: actions/download-artifact@v7
+              with:
+                  name: docs-site
+                  path: docs-site
+
+            # The site is data produced by a build: validate it before anything
+            # is committed or pushed.
+            - name: Validate site
+              uses: CLDMV/.github/.github/actions/common/steps/validate-docs-site@v4
+              with:
+                  path: docs-site
+
             - name: Create App token
               id: app-token
-              if: inputs.deploy_mode == 'branch'
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository, contents write only.
+                  repositories: ${{ github.repository }}
+                  permission_contents: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Publish to gh-pages
-              if: inputs.deploy_mode == 'branch'
               uses: CLDMV/.github/.github/actions/common/jobs/publish-gh-pages@v4
               with:
-                  output_dir: ${{ inputs.output_dir }}
+                  output_dir: docs-site
                   target_branch: ${{ inputs.target_branch }}
                   cname: ${{ inputs.cname }}
                   include_nojekyll: ${{ inputs.include_nojekyll }}
@@ -199,8 +246,9 @@ jobs:
 
     deploy:
         name: 🚀 Deploy to GitHub Pages
-        needs: publish
-        if: inputs.deploy_mode == 'pages'
+        needs: build
+        # Same pattern as publish: a skipped ancestor must not skip the deploy.
+        if: ${{ !cancelled() && needs.build.result == 'success' && inputs.deploy_mode == 'pages' }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         # Inherits the caller's pages-mode grant (contents read, pages write,
         # id-token write) — a declared block would fail startup for

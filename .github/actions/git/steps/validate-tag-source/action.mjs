@@ -6,7 +6,7 @@
  */
 
 import { execSync } from "node:child_process";
-import { setOutputs } from "../../../common/common/core.mjs";
+import { setOutputs, gitAuthEnv } from "../../../common/common/core.mjs";
 
 /** Check whether a git ref exists. */
 function refExists(ref) {
@@ -45,7 +45,20 @@ try {
 	console.log(`📍 Tag points to commit: ${tagCommit}`);
 
 	try {
-		execSync("git fetch origin", { stdio: "ignore" });
+		// The fetch authenticates through the command environment (gitAuthEnv):
+		// the checkout persists no credential, and an anonymous fetch fails on
+		// a private repository.
+		execSync("git fetch origin", {
+			stdio: "ignore",
+			env: {
+				...process.env,
+				...gitAuthEnv(
+					process.env,
+					process.env.GITHUB_SERVER_URL || "https://github.com",
+					process.env.GITHUB_TOKEN || process.env.GH_TOKEN || ""
+				)
+			}
+		});
 	} catch {
 		// A failed fetch is non-fatal — fall back to local refs.
 	}

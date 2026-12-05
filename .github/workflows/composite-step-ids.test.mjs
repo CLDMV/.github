@@ -8,9 +8,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseYaml } from "./yaml-subset.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const { parseYaml } = await import("./credential-scope.test.mjs");
 
 let failures = 0;
 const ok = (name, cond, detail = "") => {

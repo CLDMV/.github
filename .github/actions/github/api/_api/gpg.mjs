@@ -118,14 +118,22 @@ export function configureGitIdentity({ tagger_name, tagger_email, keyid, enableS
 	}
 }
 
+/**
+ * Refresh the checkout's tags from the remote. The fetch authenticates through
+ * the command environment (gitAuthEnv) instead of a tokenized remote URL: a
+ * URL credential is written into `.git/config`, where it stays for every later
+ * git command in the job, and a persisted http.extraheader would override it
+ * anyway. Nothing is written into process.env either: every later push passes
+ * its own credential through gitAuthEnv on that one command.
+ * @param {string} repo - `owner/repo` (unused now that no URL is rewritten; kept
+ *   for signature compatibility with existing callers).
+ * @param {string} token - Credential for the fetch.
+ * @returns {void}
+ */
 export function ensureGitAuthRemote(repo, token) {
-	// The remote URL stays credential-free: nothing is written into
-	// .git/config or any other file. The push authenticates through
-	// per-command git configuration injected as environment variables
-	// (GIT_CONFIG_*), which every git call in this process — this fetch and
-	// the tag pushes that follow — picks up from the environment.
-	const url = `https://github.com/${repo}.git`;
-	sh(`git remote set-url origin "${url}"`);
-	Object.assign(process.env, gitAuthEnv(process.env, "https://github.com", token));
-	sh(`git fetch --tags --prune --force`);
+	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+	execFileSync("git", ["fetch", "--tags", "--prune", "--force"], {
+		stdio: ["ignore", "pipe", "inherit"],
+		env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) }
+	});
 }
