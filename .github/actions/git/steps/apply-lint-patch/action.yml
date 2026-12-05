@@ -8,7 +8,6 @@ inputs:
 outputs:
   applied:
     description: "Whether the patch was validated and applied (true/false)"
-    value: ${{ steps.apply.outputs.applied }}
 
 runs:
   using: "node24"

@@ -20,13 +20,10 @@ inputs:
 outputs:
   autofix-branch:
     description: "The autofix branch for the integration branch (empty when this ref carries none)."
-    value: ${{ steps.run.outputs.autofix-branch }}
   action:
     description: "What was done: open, none, close, delete-branch, or skipped."
-    value: ${{ steps.run.outputs.action }}
   pr-number:
     description: "The pull request number (empty when none is open)."
-    value: ${{ steps.run.outputs.pr-number }}
 
 runs:
   using: node24
