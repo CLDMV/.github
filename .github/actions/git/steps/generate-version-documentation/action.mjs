@@ -5,7 +5,7 @@
  * @module @cldmv/.github.git.steps.generate-version-documentation
  */
 
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { getInput, getEventPayload, gitAuthEnv } from "../../../common/common/core.mjs";
 
@@ -104,10 +104,19 @@ try {
 		if (!targetBranch) targetBranch = process.env.GITHUB_REF_NAME || "";
 
 		if (targetBranch) {
-			// Push with the credential in the command environment (gitAuthEnv),
-			// not a stored checkout credential or a tokenized remote URL.
+			// Push as an argument vector with the credential in the command
+			// environment (gitAuthEnv) — no shell string, and the branch name
+			// is validated so it can only be a plain ref name.
+			if (!/^[A-Za-z0-9._/-]+$/.test(targetBranch)) {
+				console.log(
+					`::warning::Refusing to push to an unexpected branch name ${JSON.stringify(targetBranch)} — skipping VERSION_TAGS.md push`
+				);
+				targetBranch = "";
+			}
+		}
+		if (targetBranch) {
 			const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
-			execSync(`git push origin HEAD:${targetBranch}`, {
+			execFileSync("git", ["push", "origin", `HEAD:refs/heads/${targetBranch}`], {
 				stdio: "inherit",
 				env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "") }
 			});
