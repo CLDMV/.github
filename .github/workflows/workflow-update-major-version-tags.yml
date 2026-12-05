@@ -18,7 +18,7 @@ on:
                 description: "Whether to create/update VERSION_TAGS.md documentation"
                 required: false
                 type: boolean
-                default: true
+                default: false
             # Bot signing parameters
             use_gpg:
                 description: "Enable GPG signing (if GPG secrets provided)"

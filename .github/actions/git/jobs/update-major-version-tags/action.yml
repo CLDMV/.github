@@ -21,7 +21,7 @@ inputs:
   create-documentation:
     description: "Whether to create/update VERSION_TAGS.md documentation"
     required: false
-    default: "true"
+    default: "false"
   repo:
     description: "owner/repo (defaults to the caller repository). Passed through to orphan fixer."
     required: false

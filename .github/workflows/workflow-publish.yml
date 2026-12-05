@@ -143,7 +143,7 @@ on:
             create_documentation:
                 required: false
                 type: boolean
-                default: true
+                default: false
                 description: "Whether to create/update VERSION_TAGS.md"
             # Test control options
             skip_performance_tests:

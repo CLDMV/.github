@@ -19,7 +19,7 @@ inputs:
   create-documentation:
     description: "Whether to create version documentation"
     required: false
-    default: "true"
+    default: "false"
   github_token:
     description: "The job's App token (contents write). Documentation commits are never pushed with the workflow token or unsigned."
     required: false

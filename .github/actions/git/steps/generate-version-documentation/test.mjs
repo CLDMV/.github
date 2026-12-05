@@ -117,7 +117,7 @@ try {
 	sg(["add", "release.txt"]);
 	sg(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "release: v1.0.0"]);
 	const releaseSha = sg(["rev-parse", "HEAD"]);
-	sg(["tag", "-a", "v1.0.0", "-m", "v1.0.0"]);
+	sg(["-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", "v1.0.0", "-m", "v1.0.0"]);
 	const bare = path.join(root, "o", "r.git");
 	fs.mkdirSync(path.join(root, "o"), { recursive: true });
 	execFileSync("git", ["clone", "-q", "--bare", seed, bare]);
