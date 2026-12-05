@@ -170,12 +170,14 @@ on:
                 description: "Umbrella workspace mode: extra environment for the pnpm install only, one KEY=VALUE per line (e.g. ELECTRON_SKIP_BINARY_DOWNLOAD=1)."
         secrets:
             BOT_APP_CLIENT_ID:
-                description: "GitHub App Client ID for the org bot. Required when
-                    enable_embedded_tests is true; ignored otherwise."
+                description: "GitHub App Client ID for the org bot. Consumed only by
+                    the token-minting steps (enable_embedded_tests fetch token,
+                    umbrella workspace install); ignored otherwise."
                 required: false
             BOT_APP_PRIVATE_KEY:
-                description: "GitHub App private key for the org bot. Required when
-                    enable_embedded_tests is true; ignored otherwise."
+                description: "GitHub App private key for the org bot. Consumed only by
+                    the token-minting steps (enable_embedded_tests fetch token,
+                    umbrella workspace install); ignored otherwise."
                 required: false
 
 # Workflow-level baseline: build + test only reads from the repo. The
@@ -224,13 +226,6 @@ jobs:
             max-parallel: ${{ inputs.max_parallel > 0 && inputs.max_parallel || 256 }}
             matrix:
                 node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix) }}
-        # Make the bot App credentials available to nested composites
-        # (the create-app-token sub-action falls back to these env vars
-        # when its inputs are empty). Only consumed when
-        # enable_embedded_tests is true.
-        env:
-            BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
-            BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
         steps:
             - name: Build and Test
               uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
@@ -250,6 +245,11 @@ jobs:
                   workspace-path: ${{ inputs.workspace_path }}
                   workspace-members: ${{ inputs.workspace_members }}
                   workspace-install-env: ${{ inputs.workspace_install_env }}
+                  # The bot App credentials ride as composite inputs and are
+                  # consumed only by the two token-minting steps inside the
+                  # composite (embedded-tests fetch token, workspace install).
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
     validate-docs:
         name: "📖 Validate Docs Generation"

@@ -120,6 +120,41 @@ function overlaps(a, b) {
 	return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+/** Keys always dropped from the install environment, regardless of their suffix. */
+const DROP_KEYS = new Set([
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"ACTIONS_RUNTIME_TOKEN",
+	"ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+	"ACTIONS_ID_TOKEN_REQUEST_URL"
+]);
+
+/** Keys dropped from the install environment by suffix (case-insensitive). */
+const DROP_SUFFIX = /(?:PRIVATE_KEY|PASSPHRASE|_TOKEN)$/i;
+
+/**
+ * The environment for the umbrella `pnpm install`: the step's environment
+ * minus everything that belongs to the runner plumbing (step inputs
+ * `INPUT_*`) or names a credential (`GITHUB_TOKEN`, `GH_TOKEN`,
+ * `ACTIONS_*` token variables, anything ending in PRIVATE_KEY, PASSPHRASE or
+ * _TOKEN), with the parsed `install-env` lines applied last so a caller can
+ * still pass the variables its install needs.
+ * @public
+ * @param {Record<string, string>} base - The step's environment (process.env).
+ * @param {Record<string, string>} extra - The parsed `install-env` lines.
+ * @returns {Record<string, string>}
+ */
+export function installEnv(base, extra) {
+	const env = {};
+	for (const [key, value] of Object.entries(base || {})) {
+		if (key.startsWith("INPUT_")) continue;
+		if (DROP_KEYS.has(key)) continue;
+		if (DROP_SUFFIX.test(key)) continue;
+		env[key] = value;
+	}
+	return { ...env, ...extra };
+}
+
 /**
  * Turn the raw inputs into a checked plan.
  * @public

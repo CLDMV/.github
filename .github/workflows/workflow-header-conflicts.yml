@@ -137,8 +137,6 @@ jobs:
         needs: plan
         if: needs.plan.outputs.bases != '[]' && needs.plan.outputs.bases != ''
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
-        env:
-            HAS_APPROVER: ${{ secrets.APPROVER_APP_CLIENT_ID != '' && secrets.APPROVER_APP_PRIVATE_KEY != '' }}
         strategy:
             fail-fast: false
             max-parallel: 1
@@ -161,12 +159,21 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+            # The approver App is optional: detect it once, then gate the
+            # approver steps on this output.
+            - name: Detect approver App configuration
+              id: approver-config
+              shell: bash
+              env:
+                  HAS_APPROVER: ${{ secrets.APPROVER_APP_CLIENT_ID != '' && secrets.APPROVER_APP_PRIVATE_KEY != '' }}
+              run: echo "configured=$HAS_APPROVER" >> "$GITHUB_OUTPUT"
+
             # Only pull requests write: the approver App submits one review. A
             # failure here doesn't block the merges; the action then reports the
             # approval as failed and fails the run after the merges.
             - name: Create approver App token
               id: approver-token
-              if: env.HAS_APPROVER == 'true' && inputs.dry_run != true
+              if: steps.approver-config.outputs.configured == 'true' && inputs.dry_run != true
               continue-on-error: true
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
@@ -191,4 +198,4 @@ jobs:
                   dry-run: ${{ inputs.dry_run }}
                   github-token: ${{ steps.app-token.outputs.token }}
                   approver-token: ${{ steps.approver-token.outputs.using_app_token == 'true' && steps.approver-token.outputs.token || '' }}
-                  approver-configured: ${{ env.HAS_APPROVER }}
+                  approver-configured: ${{ steps.approver-config.outputs.configured }}

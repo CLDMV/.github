@@ -36,7 +36,7 @@ import {
 import { dirname, join } from "node:path";
 import { getInput, getBooleanInput, setOutputs, appendSummary } from "../../../common/common/core.mjs";
 import { enableCorepack } from "../corepack/enable.mjs";
-import { buildPlan, parseEnv, repoUrl, authArgs, installArgs } from "./workspace.mjs";
+import { buildPlan, parseEnv, repoUrl, authArgs, installArgs, installEnv } from "./workspace.mjs";
 
 const git = (args, opts = {}) => execFileSync("git", args, { stdio: ["ignore", "inherit", "inherit"], ...opts });
 
@@ -65,6 +65,51 @@ function fetchRepo(serverUrl, token, r, dest) {
 	const sha = execFileSync("git", ["-C", dest, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 	console.log(`  ✓ ${label} → ${dest} (${sha.slice(0, 12)})`);
 	return { label, sha };
+}
+
+/** Every `.git/config` file under `root` (one per fetched repo and the moved checkout). */
+function gitConfigs(root) {
+	const found = [];
+	const walk = (dir) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isDirectory()) continue;
+			if (entry.name === "node_modules") continue;
+			const path = join(dir, entry.name);
+			if (entry.name === ".git") {
+				const cfg = join(path, "config");
+				if (existsSync(cfg)) found.push(cfg);
+			} else {
+				walk(path);
+			}
+		}
+	};
+	walk(root);
+	return found;
+}
+
+/**
+ * The `http.<url>/.extraheader` entries in a git config file — the form
+ * actions/checkout (persist-credentials, the default) uses to leave a
+ * checkout credential behind.
+ */
+function listExtraheaders(cfg) {
+	const out = execFileSync("git", ["config", "--file", cfg, "--list", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+	return out
+		.split("\0")
+		.filter(Boolean)
+		.map((entry) => {
+			const nl = entry.indexOf("\n");
+			return { key: entry.slice(0, nl), value: entry.slice(nl + 1) };
+		})
+		.filter(({ key }) => key.startsWith("http.") && key.endsWith(".extraheader"));
+}
+
+function unsetConfigKey(cfg, key) {
+	execFileSync("git", ["config", "--file", cfg, "--unset-all", key], { stdio: ["ignore", "pipe", "inherit"] });
+}
+
+function setConfigKey(cfg, key, value) {
+	execFileSync("git", ["config", "--file", cfg, key, value], { stdio: ["ignore", "pipe", "inherit"] });
 }
 
 try {
@@ -134,9 +179,27 @@ try {
 	// 4. frozen install at the umbrella root
 	if (getBooleanInput("install", true)) {
 		enableCorepack();
-		const args = installArgs();
-		console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);
-		execFileSync("pnpm", args, { cwd: realpathSync(root), stdio: "inherit", env: { ...process.env, ...env } });
+		// actions/checkout (persist-credentials, the default) leaves the
+		// workflow token as an `http.<url>/.extraheader` entry in the calling
+		// checkout's .git/config, and that checkout is moved into the umbrella
+		// above. Drop those entries for the duration of the install and restore
+		// them afterwards, so no checkout carries a persisted credential while
+		// the install runs. (The fetched repos are authenticated per-command
+		// via authArgs, so they never have one.)
+		const saved = [];
+		for (const cfg of gitConfigs(root)) {
+			for (const { key, value } of listExtraheaders(cfg)) {
+				unsetConfigKey(cfg, key);
+				saved.push({ cfg, key, value });
+			}
+		}
+		try {
+			const args = installArgs();
+			console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);
+			execFileSync("pnpm", args, { cwd: realpathSync(root), stdio: "inherit", env: installEnv(process.env, env) });
+		} finally {
+			for (const { cfg, key, value } of saved) setConfigKey(cfg, key, value);
+		}
 	}
 
 	const callerSha = execFileSync("git", ["-C", memberDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
