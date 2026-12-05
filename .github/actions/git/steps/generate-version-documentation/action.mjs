@@ -7,7 +7,7 @@
 
 import { execSync } from "node:child_process";
 import fs from "node:fs";
-import { getInput, getEventPayload } from "../../../common/common/core.mjs";
+import { getInput, getEventPayload, gitAuthEnv } from "../../../common/common/core.mjs";
 
 /** Compare two version-ish strings the way `sort -V` would. */
 const versionCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -104,7 +104,13 @@ try {
 		if (!targetBranch) targetBranch = process.env.GITHUB_REF_NAME || "";
 
 		if (targetBranch) {
-			execSync(`git push origin HEAD:${targetBranch}`, { stdio: "inherit" });
+			// Push with the credential in the command environment (gitAuthEnv),
+			// not a stored checkout credential or a tokenized remote URL.
+			const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+			execSync(`git push origin HEAD:${targetBranch}`, {
+				stdio: "inherit",
+				env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "") }
+			});
 		} else {
 			console.log("::warning::Could not determine the default branch — skipping VERSION_TAGS.md push");
 		}
