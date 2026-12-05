@@ -174,26 +174,23 @@ async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey
 	console.log(`📌 Documentation target: ${target} (${targetReason})`);
 
 	// Fetch the target branch with the credential in the command environment —
-	// never in a URL, an argv or .git/config. A fetch that fails (the branch
-	// missing on the remote, or any other fetch error) means nothing can be
-	// documented on it this run — the next run redoes the work.
+	// never in a URL, an argv or .git/config. Returns a skip result when the
+	// branch cannot be documented on: a missing remote branch ("couldn't find
+	// remote ref" — checked alone, so an access failure like "Repository not
+	// found" keeps its own message) skips right here, and any other fetch
+	// error skips with its reason. The branch's existence is judged ONLY by
+	// the fetch itself — never by a local remote-tracking ref, which can be
+	// stale and would make the step push a branch the remote does not have.
 	const fetchTarget = () => {
 		const r = gitCapturing(["fetch", "origin", `+refs/heads/${target}:refs/remotes/origin/${target}`], { cwd, env: authEnv });
 		if (!r.ok) {
-			// A missing remote ref is the target-missing case, not a fetch
-			// failure: fall through so the branch check below reports it.
-			if (/couldn't find remote ref|not found/i.test(r.stderr)) return true;
+			if (/couldn't find remote ref/.test(r.stderr)) {
+				return skip(`the ${target} branch does not exist on the remote`);
+			}
 			console.log(`::warning::Could not fetch ${target} (${(r.stderr || "").trim().split("\n")[0]}) — skipping the documentation update`);
-			return false;
+			return "skipped";
 		}
-		return true;
-	};
-	const targetRef = () => {
-		try {
-			return git(["rev-parse", "--verify", "-q", `refs/remotes/origin/${target}`], { cwd });
-		} catch {
-			return "";
-		}
+		return "";
 	};
 
 	// Two attempts: the push is a plain fast-forward, so if the branch moved
@@ -201,8 +198,8 @@ async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey
 	// commit remade on the new tip before the second push.
 	const maxAttempts = 2;
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-		if (!fetchTarget()) return "skipped";
-		if (!targetRef()) return skip(`the ${target} branch does not exist on the remote`);
+		const fetchResult = fetchTarget();
+		if (fetchResult) return fetchResult;
 
 		// All work happens in a TEMPORARY worktree on the target's tip: the
 		// release job's own checkout is never switched, dirtied or committed
