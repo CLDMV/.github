@@ -8,7 +8,6 @@ import {
 	buildPushArgs,
 	isLeaseFailure,
 	parseLsRemoteSha,
-	buildRemoteUrl,
 	redactToken,
 	isFullSha,
 	buildRefUpdatePayload,
@@ -65,14 +64,6 @@ eq(parseLsRemoteSha(sample, "master"), "feedface1234567890123456789012345678abcd
 eq(parseLsRemoteSha(sample, "refs/heads/missing"), "", "missing ref → empty string");
 eq(parseLsRemoteSha("", "next"), "", "empty output");
 eq(parseLsRemoteSha(sample, ""), "", "empty ref");
-
-console.log("\nbuildRemoteUrl:");
-eq(
-	buildRemoteUrl("CLDMV/.github", "ghs_abc123"),
-	"https://x-access-token:ghs_abc123@github.com/CLDMV/.github.git",
-	"composes x-access-token URL"
-);
-eq(buildRemoteUrl("owner/repo", "tok"), "https://x-access-token:tok@github.com/owner/repo.git", "generic owner/repo");
 
 console.log("\nredactToken:");
 eq(

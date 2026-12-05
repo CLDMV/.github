@@ -7,7 +7,7 @@ inputs:
     required: false
     default: "false"
   github_token:
-    description: "GitHub token for API access (defaults to github.token)"
+    description: "GitHub token for API access (required by the caller)"
     required: false
   gpg_enabled:
     description: "Whether GPG signing should be used (auto-detected from workflow)"
@@ -58,7 +58,7 @@ runs:
       if: ${{ steps.update.outputs.updated == 'true' }}
       uses: CLDMV/.github/.github/actions/github/api/tag/upsert-batch@v4
       env:
-        GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
       with:
         debug: ${{ inputs.debug }}
         payload: ${{ steps.update.outputs.tags-payload }}

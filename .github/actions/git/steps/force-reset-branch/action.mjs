@@ -78,10 +78,6 @@ export function isLeaseFailure(stderr) {
  * @param {string} token
  * @returns {string}
  */
-export function buildRemoteUrl(repository, token) {
-	return `https://x-access-token:${token}@github.com/${repository}.git`;
-}
-
 /**
  * Redact an x-access-token URL so the token never reaches the log. Replaces
  * the credential portion with ***.

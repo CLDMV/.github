@@ -730,7 +730,7 @@ async function main() {
 	};
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-		const fetched = git(cwd, [...fetchArgs, remote, `+refs/heads/${targetBranch}:refs/cldmv-reset/target`]);
+		const fetched = git(cwd, [...fetchArgs, remote, `+refs/heads/${targetBranch}:refs/cldmv-reset/target`], { env: authEnv });
 		const targetExists = fetched.status === 0;
 		if (!targetExists) git(cwd, ["update-ref", "-d", "refs/cldmv-reset/target"]);
 		const targetSha = targetExists ? gitOk(cwd, ["rev-parse", "refs/cldmv-reset/target^{commit}"]) : "";
@@ -861,7 +861,8 @@ async function main() {
 			carried,
 			skipped,
 			fetchSha,
-			remote
+			remote,
+			authEnv
 		});
 		if (lost.length > 0) {
 			report.result = "lost";
@@ -882,7 +883,7 @@ async function main() {
  * List PRs merged into the branch since `since` whose merge commit is not
  * reachable from the new tip or the release head and was not carried.
  */
-async function auditMergedPrs({ cwd, ctx, targetBranch, since, newSha, releaseHeadSha, carried, skipped, fetchSha, remote }) {
+async function auditMergedPrs({ cwd, ctx, targetBranch, since, newSha, releaseHeadSha, carried, skipped, fetchSha, remote, authEnv }) {
 	const sinceMs = since && !Number.isNaN(Date.parse(since)) ? Date.parse(since) - 120_000 : Date.now() - 30 * 60_000;
 	let pulls;
 	try {
@@ -900,7 +901,7 @@ async function auditMergedPrs({ cwd, ctx, targetBranch, since, newSha, releaseHe
 	const carriedOriginals = new Set([...carried.map((c) => c.original), ...skipped.map((s) => s.original)]);
 	// A PR may legitimately merge onto the NEW tip right after the update, so
 	// reachability is checked against the branch as it is now, too.
-	const now = git(cwd, ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${targetBranch}:refs/cldmv-reset/audit`]);
+	const now = git(cwd, ["fetch", "--no-tags", "--quiet", remote, `+refs/heads/${targetBranch}:refs/cldmv-reset/audit`], { env: authEnv });
 	const currentTip = now.status === 0 ? git(cwd, ["rev-parse", "refs/cldmv-reset/audit"]).stdout.trim() : "";
 	const lost = [];
 	for (const p of pulls || []) {

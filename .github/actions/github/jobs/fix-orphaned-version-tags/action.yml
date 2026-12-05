@@ -10,7 +10,7 @@ inputs:
     description: "owner/repo (defaults to current repository)"
     required: false
   github_token:
-    description: "GitHub token for API access (defaults to github.token)"
+    description: "GitHub token for API access (passed by the caller; never defaults to github.token)"
     required: false
   run_mode:
     description: "Mode: 'detect' to only detect, 'fix' to also repair tags via upsert-batch"
