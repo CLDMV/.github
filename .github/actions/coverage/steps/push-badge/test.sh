@@ -58,6 +58,24 @@ echo "ok 3 - unchanged badge+index skips the commit"
 d=$(mk e)
 if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=x' 'INPUT_INDEX-FILENAME=../outside.json' >"$W/out4" 2>&1; then echo "FAIL 4"; exit 1; fi
 echo "ok 4 - path-like index filename rejected"
+
+# 4b. the index path is a directory → skipped, badge only (no race-shaped
+# exists/stat error; read through one descriptor)
+d=$(mk e2); mkdir -p "$d/coverage/coverage-index.json"
+tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
+run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' > "$W/out4b"
+grep -q "not a regular file" "$W/out4b" || { echo "FAIL 4b msg"; cat "$W/out4b"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4b: the badges branch moved"; exit 1; }
+echo "ok 4b - directory at the index path skipped"
+
+# 4c. an oversized index → the cap error, before anything is read
+d=$(mk e3); mkdir -p "$d/coverage"; head -c 1000001 /dev/zero | tr '\0' 'x' > "$d/coverage/coverage-index.json"
+tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
+grep -q "exceeds the 1000000-byte size cap" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4c: the badges branch moved"; exit 1; }
+echo "ok 4c - oversized index refused"
+
 # 5. tests failed → "tests failing" badge (no number) + index
 d=$(mk f); mkdir -p "$d/coverage"; echo '{"src/b.mjs":["u.test.mjs"]}' > "$d/coverage/coverage-index.json"; rm "$d/badge.json"
 run "$d" 'INPUT_BADGE-FILENAME=coverage-next.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-FILENAME=coverage-index-next.json' 'INPUT_TESTS-FAILED=true'

@@ -40,7 +40,43 @@ import { getInput, gitAuthEnv } from "../../../common/common/core.mjs";
  */
 const git = (args, opts = {}) => execFileSync("git", args, opts);
 
-/** Badge published when the tests failed: no percentage, since none is accurate. */
+/**
+ * Read the coverage index through ONE file descriptor: no
+ * exists/stat-then-read race, and the size cap is enforced on the opened
+ * file before any byte is read. Returns null for the two skip cases (no
+ * such file; not a regular file) and throws for anything else.
+ * @param {string} indexPath
+ * @returns {string | null}
+ */
+function readIndexText(indexPath) {
+	let fd;
+	let text;
+	try {
+		try {
+			fd = fs.openSync(indexPath, "r");
+		} catch (e) {
+			if (e && e.code === "ENOENT") {
+				console.log(`No coverage index at ${indexPath}; publishing the badge only.`);
+				return null;
+			}
+			throw e;
+		}
+		const st = fs.fstatSync(fd);
+		if (!st.isFile()) {
+			console.log(`No coverage index at ${indexPath} (not a regular file); publishing the badge only.`);
+			return null;
+		}
+		if (st.size > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${st.size}).`);
+		text = fs.readFileSync(fd, "utf8");
+	} finally {
+		if (fd !== undefined) fs.closeSync(fd);
+	}
+	if (Buffer.byteLength(text, "utf8") > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${Buffer.byteLength(text, "utf8")}).`);
+	return text;
+}
+
+
+/** Read the standard GitHub Actions environment input. */
 export const FAILING_BADGE = Object.freeze({ schemaVersion: 1, label: "coverage", message: "tests failing", color: "red" });
 
 // The push token is read inside the try below (so a missing token surfaces as a
@@ -82,8 +118,10 @@ try {
 	if (indexPath) {
 		assertBareName(indexFile, "index-filename");
 		if (indexFile === badgeFile) throw new Error(`push-badge: index-filename must differ from badge-filename ("${badgeFile}").`);
-		if (fs.existsSync(indexPath) && fs.statSync(indexPath).isFile()) {
-			const text = fs.readFileSync(indexPath, "utf8");
+		const text = readIndexText(indexPath);
+		if (text === null) {
+			// the skip reason is printed by readIndexText
+		} else {
 			if (Buffer.byteLength(text, "utf8") > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${Buffer.byteLength(text, "utf8")}).`);
 			let parsed;
 			try {
@@ -101,8 +139,6 @@ try {
 			indexData = parsed;
 			publishIndex = true;
 			console.log(`Coverage index found at ${indexPath}; publishing it as ${indexFile}.`);
-		} else {
-			console.log(`No coverage index at ${indexPath}; publishing the badge only.`);
 		}
 	}
 	const testsFailed = getInput("tests-failed", { default: "false" }) === "true";
