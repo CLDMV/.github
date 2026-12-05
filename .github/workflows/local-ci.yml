@@ -287,10 +287,10 @@ jobs:
               if: always()
               continue-on-error: true
               shell: bash
-              # Run actionlint as a downloaded binary (pinned to 1.7.7, matching
-              # the previous docker action) so we can capture stdout into the
-              # job summary. Annotations are still parsed by GitHub from the
-              # default `file:line:col:` output format.
+              # Run actionlint as a downloaded binary (pinned to 1.7.12, the
+              # first release to recognize `using: node24`) so we can capture
+              # stdout into the job summary. Annotations are still parsed by
+              # GitHub from the default `file:line:col:` output format.
               run: |
                   set -e
                   # 1.7.12 is the first release to recognize `using: node24`.

@@ -563,24 +563,8 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "checks out with a persisted credential to realign major version tags; tag pushes authenticate with their own App token"
 	},
 	{
-		match: /^workflow-hotfixes-release\.yml:create$/,
-		reason: "checks out with a persisted credential to assemble the release PR; PR writes go through the API with their own token"
-	},
-	{
-		match: /^workflow-hotfixes-release\.yml:refresh$/,
-		reason: "checks out with a persisted credential to refresh the release PR; PR writes go through the API with their own token"
-	},
-	{
 		match: /^workflow-hotfixes-release\.yml:plan$/,
 		reason: "plans the release from a persisted checkout and runs shell scripts; the job pushes nothing"
-	},
-	{
-		match: /^workflow-next-release\.yml:create$/,
-		reason: "checks out with a persisted credential to assemble the release PR; PR writes go through the API with their own token"
-	},
-	{
-		match: /^workflow-next-release\.yml:refresh$/,
-		reason: "checks out with a persisted credential to refresh the release PR; PR writes go through the API with their own token"
 	},
 	{
 		match: /^workflow-next-release\.yml:plan$/,
