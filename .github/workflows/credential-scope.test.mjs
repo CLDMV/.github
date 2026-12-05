@@ -531,11 +531,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "checks out with a persisted credential to update the rolling version tags; the push authenticates with its own App token"
 	},
 	{
-		match: /^reusable-release-management\.yml:create-release-pr$/,
-		reason:
-			"checks out with a persisted credential to prepare the release PR; the PR is opened and merged through the API with its own token"
-	},
-	{
 		match: /^reusable-tag-health\.yml:setup-shared$/,
 		reason: "checks out with a persisted credential and prepares the shared tag-health state; pushes authenticate with their own App token"
 	},
@@ -591,11 +586,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		match: /^workflow-next-release\.yml:plan$/,
 		reason: "plans the release from a persisted checkout and runs shell scripts; the job pushes nothing"
 	},
-	{
-		match: /^workflow-release\.yml:update-existing-pr$/,
-		reason: "checks out with a persisted credential to update the release PR; the merge goes through the API with its own token"
-	},
-	{ match: /^workflow-release\.yml:detect-release$/, reason: "reads the release commit from a persisted checkout; the job pushes nothing" },
 	{
 		match: /^local-ci\.yml:validate$/,
 		reason: "runs this repo's own CI scripts against its own changes with a persisted checkout; the job pushes nothing"

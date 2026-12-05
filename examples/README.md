@@ -18,15 +18,14 @@ Templates live in [`individual-repo-workflows/`](individual-repo-workflows/), gr
 
 ### 🧪 [`core-cicd/`](individual-repo-workflows/core-cicd/) — Core CI/CD
 
-Every v4 repo carries `ci.yml`, `publish.yml`, `update-major-version-tags.yml`, and `bundle-size.yml`. `release.yml` is the v3 per-PR flow — don't install it alongside `release-flow-v4/`.
+Every v4 repo carries `ci.yml`, `publish.yml`, `update-major-version-tags.yml`, and `bundle-size.yml`.
 
-| Template                        | Triggers                   | Calls                                    | What it does                                                                                                                                       |
-| ------------------------------- | -------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ci.yml`                        | push, fork-PR              | `workflow-ci.yml`                        | Build + test matrix; PR gate via status check on SHA                                                                                               |
-| `release.yml`                   | push to non-default branch | `workflow-release.yml`                   | Detects `release:`/`release!:` commits → opens/updates a release PR                                                                                |
-| `publish.yml`                   | push to default branch     | `workflow-publish.yml`                   | Publishes to NPM + GitHub Packages, creates GitHub release                                                                                         |
-| `update-major-version-tags.yml` | `release: published`       | `workflow-update-major-version-tags.yml` | Maintains rolling `vX` / `vX.Y` tags                                                                                                               |
-| `bundle-size.yml`               | PR to master/main          | `reusable-bundle-size.yml`               | Comments raw / gzip / brotli size delta of the published files. Set `build_command` + `dist_paths` (from `npm pack --dry-run` or `files`) per repo |
+| Template                        | Triggers               | Calls                                    | What it does                                                                                                                                       |
+| ------------------------------- | ---------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci.yml`                        | push, fork-PR          | `workflow-ci.yml`                        | Build + test matrix; PR gate via status check on SHA                                                                                               |
+| `publish.yml`                   | push to default branch | `workflow-publish.yml`                   | Publishes to NPM + GitHub Packages, creates GitHub release                                                                                         |
+| `update-major-version-tags.yml` | `release: published`   | `workflow-update-major-version-tags.yml` | Maintains rolling `vX` / `vX.Y` tags                                                                                                               |
+| `bundle-size.yml`               | PR to master/main      | `reusable-bundle-size.yml`               | Comments raw / gzip / brotli size delta of the published files. Set `build_command` + `dist_paths` (from `npm pack --dry-run` or `files`) per repo |
 
 ### 🔀 [`release-flow-v4/`](individual-repo-workflows/release-flow-v4/) — v4 staging-branch release flow (recommended)
 

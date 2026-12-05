@@ -8,7 +8,7 @@
 #
 
 name: "Update Release PR"
-description: "Refresh an open release PR: re-evaluate version against current default branch, regenerate changelog, force-push the version-bump commit, update PR title and labels. Used by both workflow-release.yml (when push to release branch lands) and workflow-sync-open-release-prs.yml (when a sibling PR merges to master)."
+description: "Refresh an open release PR: re-evaluate version against current default branch, regenerate changelog, force-push the version-bump commit, update PR title and labels."
 
 inputs:
   head-ref:
