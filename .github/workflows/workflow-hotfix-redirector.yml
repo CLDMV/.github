@@ -100,6 +100,8 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # The dependabot-security path pushes a cherry-picked branch.
                   permission_contents: "true"
                   # The action reads the PR (GET /pulls), retargets/reopens it
@@ -118,15 +120,16 @@ jobs:
             # for the plain-PATCH "hotfix" path, which doesn't need it.
             #
             # persist-credentials: false — the dependabot-security path pushes the
-            # cherry-pick with the APP token via an x-access-token URL that
-            # redirect-hotfix-pr builds (buildRemoteUrl). If actions/checkout
-            # persists the default GITHUB_TOKEN as an http.extraheader (its
-            # default), that header overrides the URL credential and the push
-            # authenticates as GITHUB_TOKEN — which does NOT trigger on:push CI, so
-            # the required "✅ Required PR Check" never posts and the redirected PR
-            # sits `blocked` forever (issue #269). Not persisting the default token
-            # lets the App-token URL authenticate the push, re-triggering CI —
-            # exactly how reusable-lint-format.yml's App-token push re-verifies.
+            # cherry-pick with the App token through the command environment
+            # (gitAuthEnv). If actions/checkout persisted the default GITHUB_TOKEN
+            # as an http.extraheader (its default), a second header with the same
+            # key would ride along and the push could authenticate as
+            # GITHUB_TOKEN — which does NOT trigger on:push CI, so the required
+            # "✅ Required PR Check" never posts and the redirected PR sits
+            # `blocked` forever (issue #269). Not persisting the default token
+            # keeps the App-token environment the only credential, re-triggering
+            # CI — exactly how reusable-lint-format.yml's App-token push
+            # re-verifies.
             #
             # continue-on-error: `target_base` (hotfixes) can be transiently
             # ABSENT even on a fully-adopted repo — e.g. right after a

@@ -1,5 +1,6 @@
 import fs from "node:fs";
-import { sh } from "../../../common/common/core.mjs";
+import { execSync } from "node:child_process";
+import { sh, gitAuthEnv } from "../../../common/common/core.mjs";
 
 function exportGpgEnv({ gpg_passphrase }) {
 	// make sure the wrapper (and gpg) can see the passphrase
@@ -72,9 +73,22 @@ export function configureGitIdentity({ tagger_name, tagger_email, keyid, enableS
 	}
 }
 
+/**
+ * Refresh the checkout's tags from the remote. The fetch authenticates through
+ * the command environment (gitAuthEnv) instead of a tokenized remote URL: a
+ * URL credential is written into `.git/config`, where it stays for every later
+ * git command in the job, and a persisted http.extraheader would override it
+ * anyway. Git commands that talk to the network push or fetch with their own
+ * environment-based credential (gitAuthEnv) afterwards.
+ * @param {string} repo - `owner/repo` (unused now that no URL is rewritten; kept
+ *   for signature compatibility with existing callers).
+ * @param {string} token - Credential for the fetch.
+ * @returns {void}
+ */
 export function ensureGitAuthRemote(repo, token) {
-	// set origin to include token for push
-	const url = `https://x-access-token:${token}@github.com/${repo}.git`;
-	sh(`git remote set-url origin "${url}"`);
-	sh(`git fetch --tags --prune --force`);
+	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+	execSync("git fetch --tags --prune --force", {
+		stdio: ["ignore", "pipe", "inherit"],
+		env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) }
+	});
 }

@@ -114,16 +114,31 @@ console.log("git / pnpm arguments:");
 eq("repo URL", repoUrl("https://github.com/", { owner: "CLDMV", repo: "rummage" }), "https://github.com/CLDMV/rummage.git");
 eq("no token → no auth env", gitAuthEnv({}, "https://github.com", ""), {});
 eq("file:// server → no auth env", gitAuthEnv({}, "file:///srv", "tok"), {});
-eq("token → one env-config extraheader for the server", gitAuthEnv({}, "https://github.com", "tok"), {
-	GIT_CONFIG_COUNT: "1",
-	GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-	GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
-});
-eq("an existing GIT_CONFIG_COUNT appends at the next index", gitAuthEnv({ GIT_CONFIG_COUNT: "2" }, "https://github.com", "tok"), {
-	GIT_CONFIG_COUNT: "3",
-	GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
-	GIT_CONFIG_VALUE_2: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
-});
+eq(
+	// An empty extraheader value resets git's header list (dropping any
+	// header a checkout persisted), then the auth header is added: exactly
+	// one Authorization header reaches the server.
+	"token → an empty reset plus one env-config extraheader for the server",
+	gitAuthEnv({}, "https://github.com", "tok"),
+	{
+		GIT_CONFIG_COUNT: "2",
+		GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+		GIT_CONFIG_VALUE_0: "",
+		GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+		GIT_CONFIG_VALUE_1: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+	}
+);
+eq(
+	"an existing GIT_CONFIG_COUNT appends the pair at the next indexes",
+	gitAuthEnv({ GIT_CONFIG_COUNT: "2" }, "https://github.com", "tok"),
+	{
+		GIT_CONFIG_COUNT: "4",
+		GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
+		GIT_CONFIG_VALUE_2: "",
+		GIT_CONFIG_KEY_3: "http.https://github.com/.extraheader",
+		GIT_CONFIG_VALUE_3: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+	}
+);
 eq("install is always frozen", installArgs(), ["install", "--frozen-lockfile"]);
 
 // ── End to end ──────────────────────────────────────────────────────────────

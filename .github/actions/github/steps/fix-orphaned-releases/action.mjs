@@ -8,9 +8,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { gitCommand, tagMessageText } from "../../../git/utilities/git-utils.mjs";
 import { importGpgIfNeeded, configureGitIdentity, ensureGitAuthRemote } from "../../api/_api/gpg.mjs";
+import { gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
 
 const DEBUG = process.env.INPUT_DEBUG === "true";
@@ -266,7 +267,7 @@ async function createMissingTag(tagName, targetCommit, releaseName) {
 		}
 
 		// Push using force push (same as working workflow) - this must succeed.
-		// Uses execSync directly (not the shared gitCommand/sh helpers) because
+		// Uses execFileSync directly (not the shared gitCommand/sh helpers) because
 		// those run with stdio: ["ignore", "pipe", "inherit"] — stderr streams
 		// straight to the job log for readability but is never captured onto the
 		// thrown Error, so error.message is just "Command failed: <cmd>" with none
@@ -275,8 +276,13 @@ async function createMissingTag(tagName, targetCommit, releaseName) {
 		console.log(`🚀 Pushing tag to remote: git push origin +refs/tags/${tagName}`);
 		let pushError = null;
 		let pushErrorText = "";
+		// Push as an argument vector with the credential in the command
+		// environment (gitAuthEnv) — not in a shell string or a tokenized remote
+		// URL that would land in .git/config.
+		const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+		const authEnv = { ...process.env, ...gitAuthEnv(process.env, serverUrl, GITHUB_TOKEN) };
 		try {
-			execSync(`git push origin +refs/tags/${tagName}`, { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+			execFileSync("git", ["push", "origin", `+refs/tags/${tagName}`], { stdio: ["ignore", "pipe", "pipe"], env: authEnv });
 		} catch (error) {
 			pushError = error;
 			pushErrorText = `${error.stdout?.toString() || ""}${error.stderr?.toString() || ""}`.trim() || error.message;
