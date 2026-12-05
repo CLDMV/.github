@@ -6,18 +6,7 @@
  * @module @cldmv/.github.npm.utilities.assemble-workspace.test
  */
 
-import {
-	mkdtempSync,
-	mkdirSync,
-	writeFileSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	existsSync,
-	lstatSync,
-	realpathSync,
-	chmodSync
-} from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, lstatSync, realpathSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -141,6 +130,12 @@ const gitEnv = {
 	HOME: tmp
 };
 const g = (cwd, ...args) => execFileSync("git", args, { cwd, env: gitEnv, stdio: "pipe" });
+// `git config --get-all` exits 1 when the key has no values — the "gone"
+// case — so read it tolerantly.
+const getAll = (cwd, key) => {
+	const res = spawnSync("git", ["config", "--get-all", key], { cwd, env: gitEnv, encoding: "utf8" });
+	return res.status === 0 ? res.stdout.trim() : "";
+};
 
 /** Create a repo at dir with files, committed on `branch`. */
 function makeRepo(dir, files, branch = "master") {
@@ -170,11 +165,13 @@ const pnpmLog = join(tmp, "pnpm.log");
 writeFileSync(join(bin, "corepack"), "#!/bin/sh\nexit 0\n");
 writeFileSync(
 	join(bin, "pnpm"),
-	// The 5th field counts persisted extraheader credentials left in the
-	// caller checkout's git config while the install runs (must be 0). `git -C`
-	// resolves a `.git` pointer file the way git itself does, so the count is
-	// right for both a normal checkout and a worktree/submodule-style one.
-	`#!/bin/sh\nn=$(git -C "$PWD/claude-launcher" config --get-all 'http.https://example.com/.extraheader' 2>/dev/null | wc -l)\nprintf '%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$*" "$ELECTRON_SKIP_BINARY_DOWNLOAD" "$CLDMV_SKIP_FROZEN_LOCKFILE" "$n" >> "${pnpmLog}"\nexit "\${PNPM_EXIT:-0}"\n`
+	// The 5th field counts the values left in the credentials file while the
+	// install runs (must be 0). The file is only emptied when the sweep
+	// followed the checkout's includeIf reference, and the stub reads it
+	// directly — the file's path reaches the stub through the install env,
+	// because a `git -C` read of the moved checkout no longer matches the
+	// includeIf's gitdir condition.
+	`#!/bin/sh\nn=$(git config --file "$CLDMV_TEST_CRED_FILE" --get-all 'http.https://example.com/.extraheader' 2>/dev/null | wc -l)\nprintf '%s|%s|%s|%s|%s\\n' "$(pwd -P)" "$*" "$ELECTRON_SKIP_BINARY_DOWNLOAD" "$CLDMV_SKIP_FROZEN_LOCKFILE" "$n" >> "${pnpmLog}"\nexit "\${PNPM_EXIT:-0}"\n`
 );
 chmodSync(join(bin, "corepack"), 0o755);
 chmodSync(join(bin, "pnpm"), 0o755);
@@ -184,33 +181,47 @@ let run = 0;
 function runAction(inputs, extraEnv = {}, opts = {}) {
 	const dir = join(tmp, `run${++run}`);
 	const workspace = join(dir, "work", "claude-launcher");
-	makeRepo(workspace, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "feat/x");
+	let gitDirHost = workspace; // where the caller's git config lives
+	if (opts.worktree) {
+		// A real git worktree: the checkout at the workspace path is a worktree
+		// of a main repo elsewhere, so its config lives in the main repo's
+		// .git (the worktree gitdir's commondir). The main repo stays on its
+		// own branch; the worktree takes feat/x.
+		const mainRepo = join(dir, "main-repo");
+		makeRepo(mainRepo, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "main");
+		g(mainRepo, "branch", "feat/x", "main");
+		g(mainRepo, "worktree", "add", workspace, "feat/x");
+		gitDirHost = mainRepo;
+	} else {
+		makeRepo(workspace, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "feat/x");
+	}
 	// Simulate what actions/checkout (persist-credentials, the default) leaves
 	// in a checkout: an inline extraheader credential (older checkouts), plus
 	// the v6 layout where the credential lives in a separate config file the
-	// checkout's .git/config references with an includeIf line. The included
-	// file carries two values on one key, for the multi-value restore.
-	g(
-		workspace,
-		"config",
-		"http.https://example.com/.extraheader",
-		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
-	);
-	const credFile = join(dir, "checkout-cred");
+	// checkout's .git/config references with an includeIf line. Each key is
+	// really multi-valued (two values via --add), for the multi-value restore.
+	g(gitDirHost, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdA==");
+	g(gitDirHost, "config", "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDQ=");
+	const credFile = join(dir, `git-credentials-${run}.config`);
 	writeFileSync(credFile, "");
-	g(workspace, "config", `includeIf.gitdir:${workspace}/.path`, credFile);
-	g(workspace, "config", "--file", credFile, "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDI=");
-	g(workspace, "config", "--file", credFile, "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDM=");
-	if (opts.gitPointerFile) {
-		// Simulate a worktree/submodule-style checkout: .git is a file pointing
-		// at the real git dir elsewhere on disk.
-		renameSync(join(workspace, ".git"), join(dir, "real-git"));
-		writeFileSync(join(workspace, ".git"), `gitdir: ${join(dir, "real-git")}\n`);
+	if (opts.worktree) {
+		const gitdir = g(workspace, "rev-parse", "--absolute-git-dir").toString().trim();
+		g(gitDirHost, "config", `includeIf.gitdir:${gitdir}.path`, credFile);
+	} else {
+		g(workspace, "config", `includeIf.gitdir:${workspace}/.git.path`, credFile);
 	}
+	g(gitDirHost, "config", "--file", credFile, "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDI=");
+	g(gitDirHost, "config", "--file", credFile, "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDM=");
 	const runnerTemp = join(dir, "_temp");
 	mkdirSync(runnerTemp);
 	const files = { GITHUB_STATE: join(dir, "state"), GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") };
 	for (const f of Object.values(files)) writeFileSync(f, "");
+	const fullInputs = {
+		...inputs,
+		// The stub pnpm counts the credentials file's values during the
+		// install (must be 0); it learns the path through the install env.
+		"install-env": [inputs["install-env"], `CLDMV_TEST_CRED_FILE=${credFile}`].filter(Boolean).join("\n")
+	};
 	const env = {
 		...gitEnv,
 		...files,
@@ -220,7 +231,7 @@ function runAction(inputs, extraEnv = {}, opts = {}) {
 		GITHUB_REPOSITORY: "CLDMV/claude-launcher",
 		GITHUB_SERVER_URL: `file://${server}`,
 		CLDMV_SKIP_FROZEN_LOCKFILE: "1",
-		...Object.fromEntries(Object.entries(inputs).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v])),
+		...Object.fromEntries(Object.entries(fullInputs).map(([k, v]) => [`INPUT_${k.toUpperCase()}`, v])),
 		...extraEnv
 	};
 	const res = spawnSync(process.execPath, [join(here, "action.mjs")], { cwd: workspace, env, encoding: "utf8" });
@@ -230,7 +241,7 @@ function runAction(inputs, extraEnv = {}, opts = {}) {
 			.filter(Boolean)
 			.map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])
 	);
-	return { res, workspace, runnerTemp, state, dir };
+	return { res, workspace, runnerTemp, state, dir, credFile, gitDirHost };
 }
 function runPost(state) {
 	const env = { ...process.env, ...Object.fromEntries(Object.entries(state).map(([k, v]) => [`STATE_${k}`, v])) };
@@ -264,10 +275,16 @@ try {
 		[`${realpathSync(root)}|install --frozen-lockfile|1|1|0`]
 	);
 	eq(
-		"the caller checkout's persisted extraheader is restored after the install",
-		g(join(root, "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader").toString().trim(),
-		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
+		"the caller checkout's inline extraheader values are gone after the install",
+		getAll(join(root, "claude-launcher"), "http.https://example.com/.extraheader"),
+		""
 	);
+	eq(
+		"the checkout's config no longer references the credentials file",
+		readFileSync(join(root, "claude-launcher", ".git", "config"), "utf8").includes("includeif"),
+		false
+	);
+	eq("the credentials file itself is gone", existsSync(ok.credFile), false);
 	eq(
 		"outputs name the root and member dir",
 		readFileSync(join(ok.dir, "output"), "utf8").includes(`member-dir=${join(root, "claude-launcher")}`),
@@ -303,12 +320,11 @@ try {
 	eq("a failing frozen install (stale lockfile) fails the step", stale.res.status, 1);
 	eq("…and pnpm was not retried unfrozen", readFileSync(pnpmLog, "utf8").trim().split("\n").length, 1);
 	eq(
-		"the extraheader is restored even when the install fails",
-		g(join(join(stale.runnerTemp, "cldmv-workspace"), "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader")
-			.toString()
-			.trim(),
-		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
+		"the inline extraheader values stay gone even when the install fails",
+		getAll(join(join(stale.runnerTemp, "cldmv-workspace"), "claude-launcher"), "http.https://example.com/.extraheader"),
+		""
 	);
+	eq("the credentials file stays gone even when the install fails", existsSync(stale.credFile), false);
 	runPost(stale.state);
 	eq("post restores the checkout after a failed install", lstatSync(stale.workspace).isSymbolicLink(), false);
 	eq("…with its files", existsSync(join(stale.workspace, "package.json")), true);
@@ -316,33 +332,31 @@ try {
 	const noInstall = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage", install: "false" });
 	eq("install: false assembles without installing", noInstall.res.status, 0);
 	eq(
-		"install: false leaves the extraheader alone",
-		g(
-			join(join(noInstall.runnerTemp, "cldmv-workspace"), "claude-launcher"),
-			"config",
-			"--get-all",
-			"http.https://example.com/.extraheader"
-		)
-			.toString()
-			.trim(),
-		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
+		"install: false leaves the inline extraheader alone",
+		getAll(join(join(noInstall.runnerTemp, "cldmv-workspace"), "claude-launcher"), "http.https://example.com/.extraheader"),
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDQ="
+	);
+	eq(
+		"install: false leaves the credentials file alone",
+		g(tmp, "config", "--file", noInstall.credFile, "--get-all", "http.https://example.com/.extraheader").toString().trim(),
+		"AUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
 	);
 	runPost(noInstall.state);
 
-	console.log("end to end — a .git pointer-file checkout (worktree / submodule style):");
+	console.log("end to end — a real git worktree checkout (commondir config):");
 	writeFileSync(pnpmLog, "");
-	const pointer = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage" }, {}, { gitPointerFile: true });
-	const pointerRoot = join(pointer.runnerTemp, "cldmv-workspace");
-	eq("pointer-file checkout exits 0", pointer.res.status, 0);
-	const pointerLogLine = readFileSync(pnpmLog, "utf8").trim().split("\n").pop();
-	check("the pointer-file checkout's config is cleared during the install", pointerLogLine.endsWith("|0"), pointerLogLine);
+	const worktree = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage" }, {}, { worktree: true });
+	eq("worktree checkout exits 0", worktree.res.status, 0);
+	const worktreeLogLine = readFileSync(pnpmLog, "utf8").trim().split("\n").pop();
+	check("the worktree checkout's credentials file is cleared during the install", worktreeLogLine.endsWith("|0"), worktreeLogLine);
 	eq(
-		"the pointer-file checkout's extraheader is restored after the install",
-		g(join(pointerRoot, "claude-launcher"), "config", "--get-all", "http.https://example.com/.extraheader").toString().trim(),
-		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
+		"the worktree's main-repo config holds no inline extraheader values after the install",
+		getAll(worktree.gitDirHost, "http.https://example.com/.extraheader"),
+		""
 	);
-	runPost(pointer.state);
-	eq("post restores the pointer-file checkout too", lstatSync(pointer.workspace).isDirectory(), true);
+	eq("the worktree's credentials file is gone too", existsSync(worktree.credFile), false);
+	runPost(worktree.state);
+	eq("post restores the worktree checkout too", lstatSync(worktree.workspace).isDirectory(), true);
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

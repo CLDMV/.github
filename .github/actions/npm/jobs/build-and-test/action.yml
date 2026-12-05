@@ -86,6 +86,12 @@ runs:
   steps:
     - name: Checkout code
       uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      with:
+        # No later step in this job reads the persisted checkout credential:
+        # the embedded-tests fetch and the workspace install mint their own
+        # scoped App tokens, and nothing here pushes with git. The checkout
+        # therefore leaves no credential behind on any path.
+        persist-credentials: "false"
 
     # When enabled, mint an App token then detect anonymous gitlinks in HEAD
     # and clone the matching private repos. Runs after checkout (gitlinks must

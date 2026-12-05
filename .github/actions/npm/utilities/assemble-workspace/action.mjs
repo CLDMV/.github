@@ -107,44 +107,73 @@ function gitConfigs(root) {
 }
 
 /**
- * The `http.<url>/.extraheader` entries reachable from a git config file,
- * following its `include.path` / `includeIf.<condition>.path` references:
- * since actions/checkout v6 the persisted checkout credential lives in a
- * separate file under the runner temp dir and .git/config only points at it,
- * and `git config --file --list` does not follow includes. Include paths are
- * resolved the way git does: absolute, or relative to the including file's
- * directory.
+ * Remove the persisted checkout credentials reachable from a git config file,
+ * permanently: the `http.<url>/.extraheader` entries in the file and in every
+ * config it includes (`include.path` / `includeIf.<condition>.path` — since
+ * actions/checkout v6 the credential lives in a separate file under the
+ * runner temp dir that .git/config only references, and
+ * `git config --file --list` does not follow includes), the include lines
+ * that reference those files, and the referenced files themselves once they
+ * hold no other settings. Nothing is restored afterwards: any later step
+ * that needs git or API auth mints its own scoped token instead. Include
+ * paths are resolved the way git does: absolute, or relative to the
+ * including file's directory.
  */
-function extraheaderEntries(cfg) {
-	const entries = [];
+function clearPersistedCredentials(cfg) {
 	const queue = [cfg];
 	const seen = new Set();
+	const files = new Map(); // file → { keys: Set<extraheader key>, includes: [{ key, target }] }
 	while (queue.length) {
 		const file = queue.shift();
 		if (seen.has(file)) continue;
 		seen.add(file);
 		const out = execFileSync("git", ["config", "--file", file, "--list", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		const info = { keys: new Set(), includes: [] };
+		files.set(file, info);
 		for (const pair of out.split("\0").filter(Boolean)) {
 			const nl = pair.indexOf("\n");
 			const key = pair.slice(0, nl);
 			const value = pair.slice(nl + 1);
 			if (/^include(?:if\..+)?\.path$/i.test(key)) {
-				const inc = isAbsolute(value) ? value : join(dirname(file), value);
-				if (existsSync(inc)) queue.push(inc);
+				const target = isAbsolute(value) ? value : join(dirname(file), value);
+				info.includes.push({ key, target });
+				if (existsSync(target)) queue.push(target);
 			} else if (key.startsWith("http.") && key.endsWith(".extraheader")) {
-				entries.push({ file, key, value });
+				info.keys.add(key);
 			}
 		}
 	}
-	return entries;
+	// A file is a credentials file when it holds extraheader entries itself or
+	// includes one; its include line has to go as well, so no reference to the
+	// removed entries survives.
+	const credFiles = new Set([...files.entries()].filter(([, info]) => info.keys.size > 0).map(([file]) => file));
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const [file, info] of files) {
+			if (!credFiles.has(file) && info.includes.some((inc) => credFiles.has(inc.target))) {
+				credFiles.add(file);
+				changed = true;
+			}
+		}
+	}
+	for (const [file, info] of files) {
+		for (const key of info.keys) unsetConfigKey(file, key);
+		for (const inc of info.includes) {
+			if (credFiles.has(inc.target)) unsetConfigKey(file, inc.key);
+		}
+	}
+	for (const file of credFiles) {
+		const remaining = execFileSync("git", ["config", "--file", file, "--list", "-z"], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"]
+		});
+		if (remaining.trim() === "") rmSync(file, { force: true });
+	}
 }
 
 function unsetConfigKey(cfg, key) {
 	execFileSync("git", ["config", "--file", cfg, "--unset-all", key], { stdio: ["ignore", "pipe", "inherit"] });
-}
-
-function addConfigKey(cfg, key, value) {
-	execFileSync("git", ["config", "--file", cfg, "--add", key, value], { stdio: ["ignore", "pipe", "inherit"] });
 }
 
 try {
@@ -219,34 +248,19 @@ try {
 		// the calling checkout's .git/config — since checkout v6 the entry
 		// itself lives in a separate config file under the runner temp dir
 		// that .git/config references with an include — and that checkout is
-		// moved into the umbrella above. Drop those entries (in the config and
-		// every included file) for the duration of the install and restore
-		// them afterwards, so no checkout carries a persisted credential while
-		// the install runs. (The fetched repos are authenticated per-command
-		// via authArgs, so they never have one.) The unset loop sits inside
-		// the try so an unset that fails partway still restores every entry
-		// unset before it.
-		const saved = [];
-		try {
-			for (const cfg of gitConfigs(root)) {
-				// A key can carry several values: unset each (file, key) once,
-				// and re-add every value on restore.
-				const unsetDone = new Set();
-				for (const { file, key, value } of extraheaderEntries(cfg)) {
-					const k = `${file}\0${key}`;
-					if (!unsetDone.has(k)) {
-						unsetConfigKey(file, key);
-						unsetDone.add(k);
-					}
-					saved.push({ file, key, value });
-				}
-			}
-			const args = installArgs();
-			console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);
-			execFileSync("pnpm", args, { cwd: realpathSync(root), stdio: "inherit", env: installEnv(process.env, env) });
-		} finally {
-			for (const { file, key, value } of saved) addConfigKey(file, key, value);
+		// moved into the umbrella above. The entries, the include lines that
+		// reference them and the referenced files are removed for good before
+		// the install runs, so no checkout carries a persisted credential
+		// while the install, build and test steps run. Steps that need git or
+		// API auth afterwards mint their own scoped tokens instead. (The
+		// fetched repos are authenticated per-command via authArgs, so they
+		// never have one.)
+		for (const cfg of gitConfigs(root)) {
+			clearPersistedCredentials(cfg);
 		}
+		const args = installArgs();
+		console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);
+		execFileSync("pnpm", args, { cwd: realpathSync(root), stdio: "inherit", env: installEnv(process.env, env) });
 	}
 
 	const callerSha = execFileSync("git", ["-C", memberDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
