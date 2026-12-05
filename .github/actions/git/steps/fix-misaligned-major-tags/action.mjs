@@ -6,7 +6,8 @@
  */
 
 import { writeFileSync } from "fs";
-import { sh, debugLog } from "../../../common/common/core.mjs";
+import { execFileSync } from "node:child_process";
+import { debugLog, gitAuthEnv } from "../../../common/common/core.mjs";
 import { tagExists, getTagInfo } from "../../utilities/git-utils.mjs";
 import { run as updateTag } from "../../../github/api/tag/update/_impl.mjs";
 
@@ -198,21 +199,17 @@ async function main() {
 	if (fixedCount > 0) {
 		console.log(`🚀 Pushing fixed tags: ${fixedTags.join(", ")}`);
 
-		// actions/checkout injects the runner token into git's http.extraheader at an unknown
-		// config scope (local, global, or system depending on checkout version).  That header
-		// takes precedence over URL-embedded credentials regardless of which scope it sits in.
-		// Rather than trying to unset it by scope, use `git -c` to override it to an empty
-		// string inline — this neutralises the header for this one command across ALL scopes.
-		// The bot app token (GITHUB_TOKEN, set to the installation token in the workflow env)
-		// is embedded in the remote URL.  The app has workflows:write, so GitHub accepts the push.
-		const pushToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-		const repo = process.env.GITHUB_REPOSITORY;
-		if (pushToken && repo) {
-			sh(`git remote set-url origin https://x-access-token:${pushToken}@github.com/${repo}.git`);
-		}
-
-		const tagRefs = fixedTags.map((t) => `refs/tags/${t}`).join(" ");
-		sh(`git -c http.https://github.com/.extraheader="" push origin --force ${tagRefs}`);
+		// Push as an argument vector with the credential in the command
+		// environment (gitAuthEnv). A tokenized remote URL would land in
+		// .git/config, and a persisted http.extraheader overrides URL-embedded
+		// credentials anyway — the environment-based header sidesteps both.
+		const pushToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+		const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+		const tagRefs = fixedTags.map((t) => `refs/tags/${t}`);
+		execFileSync("git", ["push", "origin", "--force", ...tagRefs], {
+			stdio: ["ignore", "inherit", "inherit"],
+			env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, pushToken) }
+		});
 	}
 
 	// Generate summary JSON

@@ -8,7 +8,7 @@
 import { writeFileSync, unlinkSync } from "fs";
 import { execFileSync } from "node:child_process";
 import { gitCommand, annotatedTagArgs, readTagMessage, tagMessageText } from "../../utilities/git-utils.mjs";
-import { debugLog } from "../../../common/common/core.mjs";
+import { debugLog, gitAuthEnv } from "../../../common/common/core.mjs";
 import { importGpgIfNeeded, configureGitIdentity } from "../../../github/api/_api/gpg.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 
@@ -103,12 +103,18 @@ const touched = [];
 /**
  * Run git with an argument vector (no shell) and capture stdout+stderr, so a
  * push rejection carries git's actual reason instead of "Command failed".
+ * Network commands (push, ls-remote) authenticate through the command
+ * environment (gitAuthEnv) — never a tokenized remote URL.
  * @param {string[]} args - git arguments.
+ * @param {boolean} [network=false] - Apply the environment-based credential.
  * @returns {{ok: boolean, output: string}} Result.
  */
-function git(args) {
+function git(args, network = false) {
+	const env = network
+		? { ...process.env, ...gitAuthEnv(process.env, process.env.GITHUB_SERVER_URL || "https://github.com", GITHUB_TOKEN) }
+		: process.env;
 	try {
-		const out = execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+		const out = execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
 		return { ok: true, output: out.trim() };
 	} catch (error) {
 		return { ok: false, output: `${error.stdout || ""}${error.stderr || ""}`.trim() || error.message };
@@ -206,7 +212,7 @@ async function fixUnsignedTag(tagObj) {
 		// workflows permission" for a tag off the branch tip) the tag stays gone and
 		// the release stays a draft — CLDMV/.github#362. With a force-update a
 		// rejection leaves the original tag exactly where it was.
-		const pushed = git(["push", "origin", `+refs/tags/${tagName}:refs/tags/${tagName}`]);
+		const pushed = git(["push", "origin", `+refs/tags/${tagName}:refs/tags/${tagName}`], true);
 		if (!pushed.ok) {
 			console.warn(
 				`::warning::Could not replace ${tagName} with a signed tag; the existing tag was left unchanged. git said: ${pushed.output}`
@@ -349,7 +355,7 @@ if (TAGS_DETAILED.length === 0) {
 const brokenReleases = [];
 if (!DRY_RUN && touched.length > 0) {
 	for (const t of touched) {
-		const remote = git(["ls-remote", "--tags", "origin", `refs/tags/${t.tagName}`]);
+		const remote = git(["ls-remote", "--tags", "origin", `refs/tags/${t.tagName}`], true);
 		if (!remote.ok || !remote.output) {
 			brokenReleases.push(`${t.tagName}: tag is missing on the remote`);
 			continue;
