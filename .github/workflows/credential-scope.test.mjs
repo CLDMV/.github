@@ -451,8 +451,10 @@ function scanFile(filePath, text, violations) {
 
 // ── Jobs that run installs or builds must not keep persisted credentials ────
 
-const INSTALL_OR_BUILD_USES = /install-dependencies|workspace-install|build-project|build-and-test/;
-const INSTALL_OR_BUILD_RUN = /\b(?:npm (?:ci|install)|pnpm (?:install|i)\b|yarn install\b|npm run build)/;
+// Repo code is anything that executes the repo's scripts or installs its
+// dependencies: any `run:` step, or a `uses:` of an action that runs package
+// manager or test/build commands against the checkout.
+const REPO_CODE_USES = /run-tests|build-project|install-dependencies|workspace-install|build-and-test|assemble-workspace|create-package/;
 const CHECKOUT_USES = /actions\/checkout@|steps\/checkout-code/;
 
 /**
@@ -460,23 +462,181 @@ const CHECKOUT_USES = /actions\/checkout@|steps\/checkout-code/;
  * on `<file relative to .github/workflows>:<job name>`.
  */
 const PERSISTED_CREDENTIALS_ALLOWLIST = [
-	// Pending 44b: these jobs run installs or builds and still check out with
-	// persisted credentials. Out of scope for this change; the parent audits
-	// them separately.
-	{ match: /^reusable-build-and-test\.yml:validate-docs$/, reason: "pending 44b" },
-	{ match: /^reusable-bundle-size\.yml:build-base$/, reason: "pending 44b" },
-	{ match: /^reusable-bundle-size\.yml:build-head$/, reason: "pending 44b" },
-	{ match: /^reusable-coverage-badge\.yml:coverage-badge$/, reason: "pending 44b" },
-	{ match: /^reusable-coverage-pr-comment\.yml:coverage-pr-comment$/, reason: "pending 44b" },
-	{ match: /^reusable-docs-publish\.yml:publish$/, reason: "pending 44b" },
-	{ match: /^reusable-publishing\.yml:create-release$/, reason: "pending 44b" },
-	{ match: /^reusable-publishing\.yml:publish-extras$/, reason: "pending 44b" },
-	{ match: /^reusable-release-management\.yml:create-release-pr$/, reason: "pending 44b" },
-	{ match: /^workflow-hotfixes-release\.yml:create$/, reason: "pending 44b" },
-	{ match: /^workflow-hotfixes-release\.yml:refresh$/, reason: "pending 44b" },
-	{ match: /^workflow-next-release\.yml:create$/, reason: "pending 44b" },
-	{ match: /^workflow-next-release\.yml:refresh$/, reason: "pending 44b" },
-	{ match: /^workflow-release\.yml:update-existing-pr$/, reason: "pending 44b" }
+	// Each entry describes what the job runs with a persisted checkout and how
+	// (or whether) it authenticates anything afterwards.
+	{
+		match: /^reusable-build-and-test\.yml:validate-docs$/,
+		reason: "installs dependencies and runs the repo's docs build with a persisted checkout; the job pushes nothing"
+	},
+	{
+		match: /^reusable-bundle-size\.yml:build-base$/,
+		reason: "installs and builds the package to measure its bundle size with a persisted checkout; the job pushes nothing"
+	},
+	{
+		match: /^reusable-bundle-size\.yml:build-head$/,
+		reason: "installs and builds the package to measure its bundle size with a persisted checkout; the job pushes nothing"
+	},
+	{
+		match: /^reusable-coverage-badge\.yml:coverage-badge$/,
+		reason: "installs, builds and runs coverage with a persisted checkout; the badge push authenticates with its own App token"
+	},
+	{
+		match: /^reusable-coverage-pr-comment\.yml:coverage-pr-comment$/,
+		reason: "installs, builds and runs coverage with a persisted checkout; the PR comment posts with its own App token"
+	},
+	{
+		match: /^reusable-docs-publish\.yml:publish$/,
+		reason: "installs and builds the docs site with a persisted checkout; the gh-pages push clones with its own token-bearing URL"
+	},
+	{
+		match: /^reusable-publishing\.yml:create-release$/,
+		reason: "installs and builds the release artifacts with a persisted checkout; release pushes authenticate with their own App token"
+	},
+	{
+		match: /^reusable-publishing\.yml:publish-extras$/,
+		reason: "installs and builds the satellite packages with a persisted checkout; the publishes authenticate with their own tokens"
+	},
+	{
+		match: /^reusable-publishing\.yml:detect-version$/,
+		reason: "reads the package version from a persisted checkout and runs a shell script; nothing authenticates against git"
+	},
+	{
+		match: /^reusable-publishing\.yml:publish-npm$/,
+		reason: "checks out with a persisted credential and publishes the packages; the publish authenticates with its own token"
+	},
+	{
+		match: /^reusable-publishing\.yml:publish-github-packages$/,
+		reason: "checks out with a persisted credential and publishes the packages; the publish authenticates with its own token"
+	},
+	{
+		match: /^reusable-publishing\.yml:update-version-tags$/,
+		reason: "checks out with a persisted credential to update the rolling version tags; the push authenticates with its own App token"
+	},
+	{
+		match: /^reusable-release-management\.yml:create-release-pr$/,
+		reason:
+			"checks out with a persisted credential to prepare the release PR; the PR is opened and merged through the API with its own token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:setup-shared$/,
+		reason: "checks out with a persisted credential and prepares the shared tag-health state; pushes authenticate with their own App token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-summarize-results$/,
+		reason: "summarizes tag-health results from a persisted checkout; the job pushes nothing"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-update-major-minor$/,
+		reason: "checks out with a persisted credential to align the major version tags; tag pushes authenticate with their own App token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-fix-orphaned-releases$/,
+		reason: "checks out with a persisted credential to fix orphaned releases; release writes go through the API with their own App token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-fix-orphaned-tags$/,
+		reason: "checks out with a persisted credential to fix orphaned tags; tag pushes authenticate with their own App token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-fix-bot-signatures$/,
+		reason: "checks out with a persisted credential to re-sign bot tags; tag pushes authenticate with their own App token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-fix-unsigned-tags$/,
+		reason: "checks out with a persisted credential to sign unsigned tags; tag pushes authenticate with their own App token"
+	},
+	{
+		match: /^reusable-tag-health\.yml:unified-fix-misaligned-major-tags$/,
+		reason: "checks out with a persisted credential to realign major version tags; tag pushes authenticate with their own App token"
+	},
+	{
+		match: /^workflow-hotfixes-release\.yml:create$/,
+		reason: "checks out with a persisted credential to assemble the release PR; PR writes go through the API with their own token"
+	},
+	{
+		match: /^workflow-hotfixes-release\.yml:refresh$/,
+		reason: "checks out with a persisted credential to refresh the release PR; PR writes go through the API with their own token"
+	},
+	{
+		match: /^workflow-hotfixes-release\.yml:plan$/,
+		reason: "plans the release from a persisted checkout and runs shell scripts; the job pushes nothing"
+	},
+	{
+		match: /^workflow-next-release\.yml:create$/,
+		reason: "checks out with a persisted credential to assemble the release PR; PR writes go through the API with their own token"
+	},
+	{
+		match: /^workflow-next-release\.yml:refresh$/,
+		reason: "checks out with a persisted credential to refresh the release PR; PR writes go through the API with their own token"
+	},
+	{
+		match: /^workflow-next-release\.yml:plan$/,
+		reason: "plans the release from a persisted checkout and runs shell scripts; the job pushes nothing"
+	},
+	{
+		match: /^workflow-release\.yml:update-existing-pr$/,
+		reason: "checks out with a persisted credential to update the release PR; the merge goes through the API with its own token"
+	},
+	{ match: /^workflow-release\.yml:detect-release$/, reason: "reads the release commit from a persisted checkout; the job pushes nothing" },
+	{
+		match: /^local-ci\.yml:validate$/,
+		reason: "runs this repo's own CI scripts against its own changes with a persisted checkout; the job pushes nothing"
+	},
+	{
+		match: /^local-pages\.yml:build$/,
+		reason: "installs the Jekyll bundle and builds the docs site with a persisted checkout; the gh-pages push uses its own token"
+	},
+	{
+		match: /^local-pending-release-reminder\.yml:remind$/,
+		reason:
+			"checks out with a persisted credential to compose the pending-release reminder; posts go through the API with their own App token"
+	},
+	{
+		match: /^local-v4-bootstrap\.yml:bootstrap$/,
+		reason: "checks out with a persisted credential and applies the org bootstrap; repo updates go through the API with their own App token"
+	},
+	{
+		match: /^build-runner-image\.yml:build$/,
+		reason: "builds and pushes the runner container image with docker; the checkout credential is not used for the push"
+	},
+	{
+		match: /^reusable-codeql\.yml:analyze$/,
+		reason: "checks out with a persisted credential for the CodeQL analysis; the SARIF upload authenticates with its own token"
+	},
+	{
+		match: /^reusable-dependency-review\.yml:review$/,
+		reason:
+			"checks out with a persisted credential and runs a dependency-review script; the review posts through the API with its own App token"
+	},
+	{
+		match: /^reusable-provenance\.yml:subjects$/,
+		reason: "reads build artifacts from a persisted checkout to compute the provenance subjects; the job pushes nothing"
+	},
+	{
+		match: /^workflow-feature-pr\.yml:open-pr$/,
+		reason: "checks out with a persisted credential to prepare the PR; the PR opens through the API with its own App token"
+	},
+	{
+		match: /^workflow-next-reset\.yml:sync-branches$/,
+		reason: "checks out with a persisted credential to reset the integration branches; the push authenticates with its own App token"
+	},
+	{
+		match: /^workflow-header-conflicts\.yml:resolve$/,
+		reason: "checks out with a persisted credential to resolve header conflicts; merges and pushes authenticate with their own App tokens"
+	},
+	{
+		match: /^workflow-sync-org-labels\.yml:sync-labels$/,
+		reason: "checks out with a persisted credential to sync the org labels; label writes go through the API with their own App token"
+	},
+	{
+		match: /^workflow-sync-release-notes\.yml:sync$/,
+		reason:
+			"checks out with a persisted credential to sync the release notes; release and tag writes go through the API with their own App token"
+	},
+	{
+		match: /^workflow-docker-publish\.yml:build-and-push$/,
+		reason: "builds and pushes the container image with docker; the checkout credential is not used for the push"
+	}
 ];
 
 /** The steps of the composite action a `uses:` value points at, or null. */
@@ -503,13 +663,17 @@ function actionSteps(uses) {
 	return steps;
 }
 
-/** A step's effective persist-credentials value: its own, else the caller's. */
+/**
+ * A step's effective persist-credentials value. The caller's value flows into
+ * a nested checkout only when the inner step passes it through literally
+ * (`${{ inputs.persist-credentials }}`); otherwise the inner step's own value
+ * applies, and an absent value means the action's default (keep them).
+ */
 function withPersist(step, inherited) {
 	const withEntry = step.entries.find((e) => e.key === "with" && e.val && e.val.t === "map");
 	const persistEntry = withEntry && withEntry.val.entries.find((e) => e.key === "persist-credentials" && e.val && e.val.t === "scalar");
-	if (!persistEntry) return inherited;
+	if (!persistEntry) return "true";
 	const value = persistEntry.val.value.trim();
-	// `${{ inputs.persist-credentials }}` passes the caller's value through.
 	if (/^\$\{\{\s*inputs\.persist-credentials\s*\}\}$/.test(value)) return inherited;
 	return value;
 }
@@ -530,12 +694,11 @@ function collectSteps(steps, visited, out, inheritedPersist) {
 	}
 }
 
-function jobInstallsOrBuilds(steps) {
+function jobRunsRepoCode(steps) {
 	return steps.some(({ step }) => {
 		const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
-		if (usesEntry && INSTALL_OR_BUILD_USES.test(usesEntry.val.value)) return true;
-		const run = step.entries.find((e) => e.key === "run" && e.val && e.val.t === "scalar");
-		return Boolean(run && INSTALL_OR_BUILD_RUN.test(run.val.value));
+		if (usesEntry && REPO_CODE_USES.test(usesEntry.val.value)) return true;
+		return step.entries.some((e) => e.key === "run" && e.val && e.val.t === "scalar");
 	});
 }
 
@@ -548,16 +711,14 @@ function checkPersistedCredentials(filePath, root, violations) {
 		if (!stepsEntry) continue;
 		const all = [];
 		collectSteps(stepsEntry.val.items, new Set(), all, undefined);
-		if (!jobInstallsOrBuilds(all)) continue;
+		if (!jobRunsRepoCode(all)) continue;
 		for (const { step, persist } of all) {
 			const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
 			if (!usesEntry || !CHECKOUT_USES.test(usesEntry.val.value)) continue;
 			if (persist === "false") continue;
 			const jobKey = `${path.relative(here, filePath)}:${jobName}`;
 			if (PERSISTED_CREDENTIALS_ALLOWLIST.some((a) => a.match.test(jobKey))) continue;
-			violations.push(
-				`${filePath}: job '${jobName}' runs an install or build with persisted checkout credentials (${usesEntry.val.value})`
-			);
+			violations.push(`${filePath}: job '${jobName}' runs repo code with persisted checkout credentials (${usesEntry.val.value})`);
 		}
 	}
 }
@@ -978,6 +1139,38 @@ jobs:
 ok(
 	"fixture: a token-free checkout satisfies the install/build rule",
 	violationsFor("x/.github/workflows/w.yml", tokenFreeCheckoutFixture).length === 0
+);
+
+for (const command of ["npm i", "pnpm run build", "yarn build", "npm test", "npx tsc", "make"]) {
+	const probeFixture = `
+jobs:
+    build:
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+            - name: Run
+              run: ${command}
+`;
+	ok(
+		`fixture: a run: step '${command}' counts as repo code`,
+		violationsFor("x/.github/workflows/w.yml", probeFixture).some((v) => v.includes("runs repo code")),
+		JSON.stringify(violationsFor("x/.github/workflows/w.yml", probeFixture))
+	);
+}
+
+const runTestsNoInstallFixture = `
+jobs:
+    build:
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+            - name: Run tests
+              uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
+`;
+ok(
+	"fixture: run-tests with no install step still counts as repo code",
+	violationsFor("x/.github/workflows/w.yml", runTestsNoInstallFixture).some((v) => v.includes("runs repo code")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", runTestsNoInstallFixture))
 );
 
 // ── Scan the repo ───────────────────────────────────────────────────────────
