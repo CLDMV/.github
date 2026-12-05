@@ -35,7 +35,10 @@ const depCommit = (sha, author = "dependabot[bot]", committer = "web-flow", veri
 	commit: { verification: { verified } }
 });
 
-const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } }];
+const rules = [
+	{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } },
+	{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: true } }
+];
 
 /** Record every request; answer from a per-test responder. */
 let calls = [];
@@ -265,6 +268,8 @@ try {
 				}
 			);
 		}
+		if (url === "https://api.github.com/graphql")
+			return json(200, { data: { disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } } });
 		throw new Error(`unexpected ${method} ${url}`);
 	};
 	const activityLimited = await enforceCommitGate({
@@ -276,7 +281,12 @@ try {
 		allowedLogins: ["dependabot[bot]"]
 	});
 	eq(activityLimited.ok, false, "a rate-limited activity listing never passes the gate");
-	eq(activityLimited.rateLimited, true, "…reported as rate-limited");
+	eq(activityLimited.incomplete, true, "…reported as incomplete");
+	eq(
+		calls.some((c) => c.url === "https://api.github.com/graphql" && c.body?.query?.includes("disablePullRequestAutoMerge")),
+		true,
+		"auto-merge is turned off on the incomplete result"
+	);
 
 	console.log("the gate comment refreshes instead of stacking:");
 	calls = [];
@@ -386,6 +396,291 @@ try {
 		calls.some((c) => c.method === "POST" && c.url.endsWith("/reviews")),
 		false,
 		"the protection flow posts no approval"
+	);
+	console.log("B3: an activity feed that does not cover the head is retried, then incomplete:");
+	calls = [];
+	const sleeps = [];
+	const gateResponder =
+		(entriesFor) =>
+		({ method, url }) => {
+			if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(SHA)]);
+			if (method === "GET" && url.endsWith("/pulls/1"))
+				return json(200, { number: 1, head: { sha: SHA, ref: "dependabot/x" }, node_id: NODE_ID });
+			if (method === "GET" && url.includes("/activity?ref=")) return json(200, entriesFor());
+			if (url === "https://api.github.com/graphql")
+				return json(200, { data: { disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } } });
+			throw new Error(`unexpected ${method} ${url}`);
+		};
+	respond = gateResponder(() => []);
+	const lagging = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"],
+		sleep: async (ms) => sleeps.push(ms)
+	});
+	eq(lagging.ok, false, "a feed that never covers the head is not a pass");
+	eq(lagging.incomplete, true, "…reported as incomplete");
+	eq(sleeps, [5000, 10000, 20000], "…after the three backoff waits");
+	eq(
+		calls.some((c) => c.url === "https://api.github.com/graphql" && c.body?.query?.includes("disablePullRequestAutoMerge")),
+		true,
+		"auto-merge is turned off on an incomplete check"
+	);
+	eq(
+		calls.some((c) => c.method === "POST" && c.url.includes("/issues/1/comments")),
+		false,
+		"an incomplete check posts no comment"
+	);
+
+	console.log("B3: a lagging feed that catches up passes:");
+	calls = [];
+	let fetched = 0;
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(SHA)]);
+		if (method === "GET" && url.endsWith("/pulls/1"))
+			return json(200, { number: 1, head: { sha: SHA, ref: "dependabot/x" }, node_id: NODE_ID });
+		if (method === "GET" && url.includes("/activity?ref=")) {
+			fetched++;
+			return json(200, fetched === 1 ? [] : [{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: SHA }]);
+		}
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const caughtUp = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"],
+		sleep: async (ms) => sleeps.push(ms)
+	});
+	eq(caughtUp.ok, true, "a lagging feed that catches up passes");
+	eq(fetched, 2, "…after one retry");
+	eq(sleeps[sleeps.length - 1], 5000, "…with the first backoff wait");
+
+	console.log("I5: pushes on an older same-named branch don't block:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(SHA)]);
+		if (method === "GET" && url.endsWith("/pulls/1"))
+			return json(200, { number: 1, head: { sha: SHA, ref: "dependabot/x" }, node_id: NODE_ID });
+		if (method === "GET" && url.includes("/activity?ref=")) {
+			return json(200, [
+				{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: SHA },
+				{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: SHA },
+				{ activity_type: "push", actor: { login: "someone-else" }, after: "9".repeat(40) }
+			]);
+		}
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const lifetime = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"]
+	});
+	eq(lifetime.ok, true, "only the current branch's lifetime is checked");
+
+	console.log("B4: the activity feed follows Link-header cursors:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(SHA)]);
+		if (method === "GET" && url.endsWith("/pulls/1"))
+			return json(200, { number: 1, head: { sha: SHA, ref: "dependabot/x" }, node_id: NODE_ID });
+		if (method === "GET" && url.includes("/activity?ref=") && !url.includes("cursor=2")) {
+			// Page 1 holds the newest entries: the head push itself.
+			return new Response(JSON.stringify([{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: SHA }]), {
+				status: 200,
+				headers: {
+					"content-type": "application/json",
+					link: `<https://api.github.com/repos/${OWNER}/${REPO}/activity?ref=refs%2Fheads%2Fdependabot%2Fx&cursor=2>; rel="next"`
+				}
+			});
+		}
+		if (method === "GET" && url.includes("/activity?ref=")) {
+			return json(200, [{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: "8".repeat(40) }]);
+		}
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const paged = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"]
+	});
+	eq(paged.ok, true, "the cursor walk reaches the head entry on the second page");
+	eq(
+		calls.some((c) => c.url.includes("/activity?ref=refs%2Fheads%2Fdependabot%2Fx&cursor=2")),
+		true,
+		"the next-page URL was followed"
+	);
+
+	console.log("B4: a Link walk that never ends is an incomplete result:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(SHA)]);
+		if (method === "GET" && url.endsWith("/pulls/1"))
+			return json(200, { number: 1, head: { sha: SHA, ref: "dependabot/x" }, node_id: NODE_ID });
+		if (method === "GET" && url.includes("/activity?ref=")) {
+			return new Response(JSON.stringify([{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: SHA }]), {
+				status: 200,
+				headers: {
+					"content-type": "application/json",
+					link: `<https://api.github.com/repos/${OWNER}/${REPO}/activity?ref=refs%2Fheads%2Fdependabot%2Fx&page=${Math.random()}>; rel="next"`
+				}
+			});
+		}
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const capped = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"]
+	});
+	eq(capped.ok, false, "a capped Link walk never passes");
+	eq(capped.incomplete, true, "…reported as incomplete");
+
+	console.log("I7: auto-merge requires dismiss-stale-reviews on the base:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.endsWith("/rules/branches/next")) {
+			return json(200, [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } }]);
+		}
+		if (method === "POST" && url.endsWith("/pulls/1/reviews")) return json(200, { id: 1 });
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	let dismissError = "";
+	try {
+		await approveAndEnableAutoMerge({
+			token: "t",
+			owner: OWNER,
+			repo: REPO,
+			prNumber: 1,
+			prTitle: "Bump x from 1.0.0 to 1.1.0",
+			prNodeId: NODE_ID,
+			headSha: SHA,
+			commitId: SHA,
+			baseRef: "next"
+		});
+	} catch (error) {
+		dismissError = error.message;
+	}
+	eq(dismissError.includes("does not dismiss stale reviews on push"), true, "the refusal names the missing guarantee");
+	eq(
+		calls.some((c) => c.method === "POST" && c.url.endsWith("/pulls/1/reviews")),
+		false,
+		"nothing was approved"
+	);
+
+	console.log("N9: a 250-commit listing is too many to check:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) {
+			return json(
+				200,
+				Array.from({ length: 250 }, (_, i) => depCommit((i % 16).toString(16).repeat(40)))
+			);
+		}
+		if (method === "GET" && url.endsWith("/pulls/1"))
+			return json(200, { number: 1, head: { sha: SHA, ref: "dependabot/x" }, node_id: NODE_ID });
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const tooMany = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"]
+	});
+	eq(tooMany.ok, false, "a 250-commit listing never passes");
+	eq(tooMany.tooMany, true, "…reported as too many to check");
+	eq(
+		calls.some((c) => c.method === "POST"),
+		false,
+		"nothing was posted"
+	);
+
+	console.log("N6: the comment lookup matches only the bot's own login:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/issues/1/comments")) {
+			return json(200, [
+				{
+					id: 7,
+					user: { type: "Bot", login: "other-bot[bot]" },
+					performed_via_github_app: { id: 999 },
+					body: `${COMMIT_GATE_SENTINEL}\nother app`
+				},
+				{
+					id: 8,
+					user: { type: "Bot", login: "cldmv-bot[bot]" },
+					performed_via_github_app: { id: 123 },
+					body: `${COMMIT_GATE_SENTINEL}\nours`
+				}
+			]);
+		}
+		if (method === "PATCH" && url.includes("/issues/comments/8")) return json(200, { id: 8 });
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	await postOrUpdateCommitGateComment({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		failures: [{ sha: "abc1234", reason: "unverified" }],
+		allowedLogins: ["dependabot[bot]"],
+		botLogin: "cldmv-bot[bot]"
+	});
+	eq(
+		calls.some((c) => c.method === "PATCH" && c.url.includes("/issues/comments/8")),
+		true,
+		"the bot's own comment was refreshed"
+	);
+	eq(
+		calls.some((c) => c.method === "PATCH" && c.url.includes("/issues/comments/7")),
+		false,
+		"another app's comment was left alone"
+	);
+
+	console.log("N7: an existing approval of the current head is not duplicated:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.endsWith("/rules/branches/next")) return json(200, rules);
+		if (method === "GET" && url.includes("/pulls/1/reviews")) {
+			return json(200, [{ id: 90, state: "APPROVED", user: { login: "cldmv-bot[bot]" }, commit_id: SHA }]);
+		}
+		if (url === "https://api.github.com/graphql")
+			return json(200, { data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: "x" } } } } });
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const dedup = await approveAndEnableAutoMerge({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prTitle: "Bump x from 1.0.0 to 1.1.0",
+		prNodeId: NODE_ID,
+		headSha: SHA,
+		commitId: SHA,
+		baseRef: "next",
+		botLogin: "cldmv-bot[bot]"
+	});
+	eq(dedup.outcome, "auto-merge-enabled", "the merge is still enabled");
+	eq(
+		calls.some((c) => c.method === "POST" && c.url.endsWith("/pulls/1/reviews")),
+		false,
+		"no duplicate approval was posted"
 	);
 } finally {
 	globalThis.fetch = realFetch;

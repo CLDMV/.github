@@ -21,6 +21,14 @@ inputs:
       are merge-only. The action narrows this to a method the target branch permits."
     required: false
     default: "merge"
+  bot_login:
+    description: "The bot's own login (App slug + \"[bot]\"). Used to match the bot's own comments and approvals — e.g. an existing approval of the current head is not duplicated."
+    required: false
+    default: ""
+  disable_reason:
+    description: "Why the PR is being protected in disable_only mode (push | base); sets the dismissal message."
+    required: false
+    default: ""
   disable_only:
     description: "Protection mode: only turn auto-merge off and dismiss the bot's own approval — never approve, never comment. Used by the reusable when the run was not triggered by an allowed bot."
     required: false

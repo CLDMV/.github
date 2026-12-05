@@ -19,6 +19,8 @@ try {
 	const mergeMethodInput = (getInput("merge_method") || "merge").toLowerCase();
 	const alsoActorsRaw = getInput("also_for_actors") || "";
 	const disableOnly = (getInput("disable_only") || "").toLowerCase() === "true";
+	const botLogin = getInput("bot_login") || "";
+	const disableReason = getInput("disable_reason") || "";
 	const requireBP = (getInput("require_branch_protection") || "true").toLowerCase() === "true";
 	const token = getInput("github_token", { required: true });
 
@@ -66,8 +68,10 @@ try {
 	// approval, no comment — turn auto-merge off and dismiss the bot's own
 	// approval so the PR cannot ride an earlier review to a merge.
 	if (disableOnly) {
-		await protectDependabotPR({ token, owner, repo, prNumber, prNodeId: pr.node_id });
-		appendSummary(`🔒 PR #${prNumber}: auto-merge turned off and the bot approval dismissed; the PR needs a fresh commit check.`);
+		await protectDependabotPR({ token, owner, repo, prNumber, prNodeId: pr.node_id, botLogin, reason: disableReason });
+		appendSummary(
+			`🔒 PR #${prNumber}: auto-merge turned off and the bot approval dismissed (${disableReason || "head changed"}); the PR needs a fresh commit check.`
+		);
 		process.exit(0);
 	}
 
@@ -129,15 +133,17 @@ try {
 		repo,
 		prNumber,
 		prNodeId,
-		allowedLogins: exemptActors
+		allowedLogins: exemptActors,
+		botLogin
 	});
 	if (!gate.ok) {
 		// A rate-limited listing, a head that moved between the listing and
-		// the gate's read, or a listing too large to check leaves the PR only
-		// PARTIALLY checked: skip without approving — the next run re-checks.
-		// A genuine check failure has already turned auto-merge off and posted
-		// the gate comment.
-		if (gate.rateLimited || gate.moved || gate.tooMany) {
+		// the gate's read, a listing too large to check, or a push-activity
+		// feed that doesn't cover this head leaves the PR only PARTIALLY
+		// checked: skip without approving — the next run re-checks. The gate
+		// has already turned auto-merge off in every incomplete case. A
+		// genuine check failure has additionally posted the gate comment.
+		if (gate.rateLimited || gate.moved || gate.tooMany || gate.incomplete) {
 			console.log(`⏭️  PR #${prNumber}: the commit check is incomplete; skipping — the next run re-checks.`);
 			appendSummary(`ℹ️ PR #${prNumber}: commit check incomplete; nothing approved this run.`);
 			process.exit(0);
@@ -179,7 +185,8 @@ try {
 		baseRef,
 		bumpTypes: allowedBumps,
 		mergeMethod: mergeMethodInput,
-		requireBranchProtection: requireBP
+		requireBranchProtection: requireBP,
+		botLogin
 	});
 
 	if (result.outcome === "skipped") {

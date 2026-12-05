@@ -77,6 +77,7 @@ jobs:
                   ALLOWED_ACTORS: dependabot[bot],${{ inputs.also_for_actors }}
                   EVENT_ACTION: ${{ github.event.action }}
                   BASE_CHANGED: ${{ github.event.changes.base != '' }}
+                  PR_AUTHOR: ${{ github.event.pull_request.user.login }}
               run: |
                   set -euo pipefail
                   ALLOWED_ACTORS=$(printf '%s' "$ALLOWED_ACTORS" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
@@ -104,6 +105,17 @@ jobs:
                   else
                       echo "base_changed=false" >> "$GITHUB_OUTPUT"
                   fi
+                  author=$(printf '%s' "$PR_AUTHOR" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
+                  author_allowed=false
+                  case ",$ALLOWED_ACTORS," in
+                      *",$author,"*) author_allowed=true ;;
+                  esac
+                  echo "author_allowed=$author_allowed" >> "$GITHUB_OUTPUT"
+                  if [ "${EVENT_ACTION}" = "synchronize" ]; then
+                      echo "is_synchronize=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "is_synchronize=false" >> "$GITHUB_OUTPUT"
+                  fi
                   exit 0
 
             # Protection paths (run in place of the approve flow):
@@ -113,7 +125,7 @@ jobs:
             #   - the PR's base was edited after it was opened — a retargeted
             #     base invalidates the earlier commit check.
             - name: Create App token (protecting the bot's own PR)
-              if: (steps.actor-gate.outputs.ok != 'true' && github.event.pull_request.user.login == 'dependabot[bot]') || steps.actor-gate.outputs.base_changed == 'true'
+              if: (steps.actor-gate.outputs.ok != 'true' && steps.actor-gate.outputs.author_allowed == 'true' && steps.actor-gate.outputs.is_synchronize == 'true') || steps.actor-gate.outputs.base_changed == 'true'
               id: protect-token
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
@@ -123,12 +135,27 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-            - name: Turn auto-merge off and dismiss the bot approval
-              if: (steps.actor-gate.outputs.ok != 'true' && github.event.pull_request.user.login == 'dependabot[bot]') || steps.actor-gate.outputs.base_changed == 'true'
+            # A push to the branch by someone other than an allowed bot: the
+            # head the bot approved is gone, so its approval must go with it.
+            - name: Turn auto-merge off and dismiss the bot approval (push)
+              if: steps.actor-gate.outputs.ok != 'true' && steps.actor-gate.outputs.author_allowed == 'true' && steps.actor-gate.outputs.is_synchronize == 'true'
               uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
               with:
                   github_token: ${{ steps.protect-token.outputs.token }}
                   disable_only: "true"
+                  disable_reason: "push"
+                  bot_login: ${{ steps.protect-token.outputs.app-slug != '' && format('{0}[bot]', steps.protect-token.outputs.app-slug) || '' }}
+
+            # The PR's base was retargeted after the commit check: the check
+            # no longer describes the PR.
+            - name: Turn auto-merge off and dismiss the bot approval (base)
+              if: steps.actor-gate.outputs.base_changed == 'true'
+              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
+              with:
+                  github_token: ${{ steps.protect-token.outputs.token }}
+                  disable_only: "true"
+                  disable_reason: "base"
+                  bot_login: ${{ steps.protect-token.outputs.app-slug != '' && format('{0}[bot]', steps.protect-token.outputs.app-slug) || '' }}
 
             - name: Create App token
               if: steps.actor-gate.outputs.ok == 'true' && steps.actor-gate.outputs.base_changed != 'true'
@@ -146,6 +173,7 @@ jobs:
               uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
               with:
                   bump_types: ${{ inputs.bump_types }}
+                  bot_login: ${{ steps.app-token.outputs.app-slug != '' && format('{0}[bot]', steps.app-token.outputs.app-slug) || '' }}
                   merge_method: ${{ inputs.merge_method }}
                   also_for_actors: ${{ inputs.also_for_actors }}
                   require_branch_protection: ${{ inputs.require_branch_protection }}

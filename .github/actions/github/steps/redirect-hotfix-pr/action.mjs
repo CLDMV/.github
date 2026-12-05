@@ -484,7 +484,7 @@ export async function main() {
 		// posts nothing and FAILS the run: the redirector only fires while the
 		// PR opens, so nobody re-checks it later; a red X is the signal for a
 		// human.
-		if (gate.rateLimited || gate.moved || gate.tooMany) {
+		if (gate.rateLimited || gate.moved || gate.tooMany || gate.incomplete) {
 			setOutputs({
 				redirected: "false",
 				"new-base": baseRef,
@@ -493,7 +493,7 @@ export async function main() {
 				"replacement-pr": ""
 			});
 			throw new Error(
-				`PR #${prNumber}: the commit check could not complete (${gate.rateLimited ? "rate-limited listing" : gate.tooMany ? "too many commits" : "the head moved while checking"}); refusing to redirect a partially checked PR.`
+				`PR #${prNumber}: the commit check could not complete (${gate.rateLimited ? "rate-limited commit listing" : gate.tooMany ? "too many commits" : gate.incomplete ? "the push-activity feed does not cover this head yet" : "the head moved while checking"}); refusing to redirect a partially checked PR.`
 			);
 		}
 		console.log(

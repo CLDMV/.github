@@ -94,7 +94,10 @@ globalThis.fetch = async (url, init = {}) => {
 const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const api = (path) => `https://api.github.com/repos/${OWNER}/${REPO}${path}`;
 
-const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } }];
+const rules = [
+	{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } },
+	{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: true } }
+];
 
 /** Run main() against the landscape with a per-test responder; returns the recorded GITHUB_OUTPUT. */
 async function runMain(W, bare, responder, outputName) {
@@ -262,9 +265,10 @@ try {
 				if (method === "GET" && url === api("/pulls/1")) return json(200, prPayload(sha2));
 				if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(sha1), depCommit(sha2)]);
 				if (method === "GET" && url.includes("/activity?ref=")) {
+					// Newest first: the head push, then the branch's creation.
 					return json(200, [
-						{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: sha1 },
-						{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: sha2 }
+						{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: sha2 },
+						{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: sha1 }
 					]);
 				}
 				if (method === "GET" && url.includes("/issues/1/comments")) return json(200, []);

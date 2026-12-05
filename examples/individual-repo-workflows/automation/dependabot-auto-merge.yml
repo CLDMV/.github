@@ -29,6 +29,10 @@
 # comment `@dependabot rebase` (or `@dependabot recreate`) on it — Dependabot's
 # own push re-runs this workflow.
 #
+# PRs authored by another configured bot (also_for_actors) get the same
+# protection inside the reusable, but this caller only triggers on
+# Dependabot-authored PRs — extend the filter below if you adopt one.
+#
 # Required setup (one-time per repo):
 #   1. Settings → Pull Requests → "Allow auto-merge" → ON
 #      (enabled automatically by `release-flow-v4/v4-bootstrap.yml`)

@@ -204,6 +204,7 @@ export function buildCommitGateComment(
 export function checkPushActors(entries, allowedLogins) {
 	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean).map((login) => String(login).toLowerCase()));
 	const list = Array.isArray(entries) ? entries : [];
+	if (list.length === 0) return { ok: false, failures: [] }; // an empty feed covers nothing
 	const failures = [];
 	for (const entry of list) {
 		const login = String(entry?.actor?.login || "").toLowerCase();
@@ -212,4 +213,57 @@ export function checkPushActors(entries, allowedLogins) {
 		}
 	}
 	return { ok: failures.length === 0, failures };
+}
+
+/**
+ * Whether the activity feed has caught up with the commit being checked: its
+ * newest push-type entry (push, force_push, branch_creation) must land on
+ * `headSha`. SHAs compare case-insensitively.
+ * @public
+ * @param {Array<object>} entries - Activity feed entries, newest first.
+ * @param {string} headSha - The head the commit check ran against.
+ * @returns {boolean}
+ */
+export function headPushConfirmed(entries, headSha) {
+	const list = Array.isArray(entries) ? entries : [];
+	const pushTypes = new Set(["push", "force_push", "branch_creation"]);
+	const newest = list.find((e) => pushTypes.has(String(e?.activity_type || "")));
+	return Boolean(newest) && String(newest?.after || "").toLowerCase() === String(headSha || "").toLowerCase();
+}
+
+/**
+ * Cut the activity feed down to the branch's CURRENT lifetime: the `?ref=`
+ * feed lists every push ever made to a branch with this name, and Dependabot
+ * reuses branch names — older same-named branches must not block today's PR.
+ * Walks the newest-first list up to and including the most recent
+ * `branch_creation` entry; a feed without one (older repos predate the
+ * endpoint) keeps everything.
+ * @public
+ * @param {Array<object>} entries - Activity feed entries, newest first.
+ * @returns {Array<object>}
+ */
+export function entriesUpToBranchCreation(entries) {
+	const list = Array.isArray(entries) ? entries : [];
+	const cut = list.findIndex((e) => String(e?.activity_type || "") === "branch_creation");
+	return cut === -1 ? list : list.slice(0, cut + 1);
+}
+
+/**
+ * Whether a base branch's effective rules dismiss stale reviews on push —
+ * the real guarantee behind the whole commit gate: an approval from an
+ * earlier head must not survive new commits. Rulesets surface it on the
+ * pull_request rule; classic branch protection on the
+ * required_pull_request_reviews rule.
+ * @public
+ * @param {unknown} rules - The parsed `GET /rules/branches/<b>` response.
+ * @returns {boolean}
+ */
+export function dismissStaleReviewsFromRules(rules) {
+	const effective = Array.isArray(rules) ? rules : [];
+	return effective.some((r) => {
+		if (!r) return false;
+		if (r.type === "pull_request") return r.parameters?.dismiss_stale_reviews_on_push === true;
+		if (r.type === "required_pull_request_reviews") return r.parameters?.dismiss_stale_reviews === true;
+		return false;
+	});
 }
