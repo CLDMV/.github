@@ -274,3 +274,38 @@ export function setDebugEnabled(enabled) {
 export function isDebugEnabled() {
 	return isDebugEnabledInternal();
 }
+
+/**
+ * The clone/fetch URL for a repo on the given git server.
+ * @public
+ * @param {string} serverUrl - GITHUB_SERVER_URL (e.g. https://github.com).
+ * @param {{ owner: string, repo: string }} r
+ * @returns {string}
+ */
+export function repoUrl(serverUrl, { owner, repo }) {
+	return `${String(serverUrl || "https://github.com").replace(/\/+$/, "")}/${owner}/${repo}.git`;
+}
+
+/**
+ * Environment additions that authenticate ONE git command with `token`
+ * through git's `GIT_CONFIG_*` config mechanism: the credential applies to
+ * that command only — git never writes it into any `.git/config` the way a
+ * tokenized remote URL would, and it stays out of the process argv. The
+ * additions append after any `GIT_CONFIG_COUNT` the base environment already
+ * carries. Empty for a non-http(s) server or no token.
+ * @public
+ * @param {Record<string, string>} baseEnv - The command's base environment.
+ * @param {string} serverUrl - GITHUB_SERVER_URL (e.g. https://github.com).
+ * @param {string} token
+ * @returns {Record<string, string>}
+ */
+export function gitAuthEnv(baseEnv, serverUrl, token) {
+	if (!token || !/^https?:\/\//.test(String(serverUrl || ""))) return {};
+	const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+	const index = Number((baseEnv && baseEnv.GIT_CONFIG_COUNT) || 0);
+	return {
+		GIT_CONFIG_COUNT: String(index + 1),
+		[`GIT_CONFIG_KEY_${index}`]: `http.${String(serverUrl).replace(/\/+$/, "")}/.extraheader`,
+		[`GIT_CONFIG_VALUE_${index}`]: `AUTHORIZATION: basic ${basic}`
+	};
+}

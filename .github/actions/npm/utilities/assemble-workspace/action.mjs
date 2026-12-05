@@ -34,10 +34,11 @@ import {
 	appendFileSync,
 	realpathSync
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
-import { getInput, getBooleanInput, setOutputs, appendSummary } from "../../../common/common/core.mjs";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import { getInput, getBooleanInput, setOutputs, appendSummary, repoUrl, gitAuthEnv } from "../../../common/common/core.mjs";
 import { enableCorepack } from "../corepack/enable.mjs";
-import { buildPlan, parseEnv, repoUrl, authArgs, installArgs, installEnv } from "./workspace.mjs";
+import { buildPlan, parseEnv, installArgs, installEnv } from "./workspace.mjs";
+import { revokeInstallationToken } from "../../../github/api/installation-token/revoke.mjs";
 
 const git = (args, opts = {}) => execFileSync("git", args, { stdio: ["ignore", "inherit", "inherit"], ...opts });
 
@@ -56,7 +57,9 @@ function fetchRepo(serverUrl, token, r, dest) {
 	git(["init", "-q", dest]);
 	git(["-C", dest, "remote", "add", "origin", repoUrl(serverUrl, r)]);
 	try {
-		git([...authArgs(serverUrl, token), "-C", dest, "fetch", "-q", "--depth", "1", "--no-tags", "origin", r.ref || "HEAD"]);
+		git(["-C", dest, "fetch", "-q", "--depth", "1", "--no-tags", "origin", r.ref || "HEAD"], {
+			env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) }
+		});
 	} catch {
 		throw new Error(
 			`Could not fetch ${label}. Check the repo and ref exist and that the bot App can read it (a fork PR has no App token, so private repos can't be fetched there).`
@@ -68,8 +71,21 @@ function fetchRepo(serverUrl, token, r, dest) {
 	return { label, sha };
 }
 
-/** Every `.git/config` file under `root` (one per fetched repo and the moved checkout). */
-function gitConfigs(root) {
+/** Whether `p` sits inside the runner temp dir (the umbrella root does). */
+function insideRunnerTemp(p, runnerTemp) {
+	const base = `${runnerTemp.replace(/\/+$/, "")}${sep}`;
+	return p === runnerTemp || p.startsWith(base);
+}
+
+/**
+ * Every `.git/config` file under `root` (one per fetched repo and the moved
+ * checkout). A `.git` pointer file (submodule-style or worktree checkout) is
+ * resolved to the config it points at — a worktree's gitdir has no config of
+ * its own, so its `commondir` file points at the shared config in the main
+ * repo. Configs outside the runner temp dir are skipped with a warning: this
+ * action only edits git config inside its own temp space.
+ */
+function gitConfigs(root, runnerTemp) {
 	const found = [];
 	const walk = (dir) => {
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -79,11 +95,6 @@ function gitConfigs(root) {
 					const cfg = join(gitPath, "config");
 					if (existsSync(cfg)) found.push(cfg);
 				} else if (entry.isFile()) {
-					// A submodule-style or worktree checkout: the .git file
-					// points at the real git dir elsewhere. A worktree's gitdir
-					// has no config of its own — its `commondir` file points at
-					// the shared config in the main repo — so follow that when
-					// the config isn't beside the gitdir.
 					const match = readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)\s*$/m);
 					if (match) {
 						let gitdir = isAbsolute(match[1]) ? match[1] : join(dir, match[1]);
@@ -92,7 +103,11 @@ function gitConfigs(root) {
 							gitdir = isAbsolute(common) ? common : join(gitdir, common);
 						}
 						const cfg = join(gitdir, "config");
-						if (existsSync(cfg)) found.push(cfg);
+						if (!insideRunnerTemp(cfg, runnerTemp)) {
+							console.log(`::warning::skipping the checkout's git config outside the runner temp dir: ${cfg}`);
+						} else if (existsSync(cfg)) {
+							found.push(cfg);
+						}
 					}
 				}
 				continue;
@@ -119,7 +134,14 @@ function gitConfigs(root) {
  * paths are resolved the way git does: absolute, or relative to the
  * including file's directory.
  */
-function clearPersistedCredentials(cfg) {
+/**
+ * Remove the persisted checkout credentials reachable from a git config file,
+ * permanently (see the call site for the full picture). Include targets
+ * outside the runner temp dir are skipped with a warning, and files in
+ * `protectedPaths` (the checkouts' own configs) are never deleted even when
+ * they end up empty.
+ */
+function clearPersistedCredentials(cfg, runnerTemp, protectedPaths) {
 	const queue = [cfg];
 	const seen = new Set();
 	const files = new Map(); // file → { keys: Set<extraheader key>, includes: [{ key, target }] }
@@ -137,7 +159,11 @@ function clearPersistedCredentials(cfg) {
 			if (/^include(?:if\..+)?\.path$/i.test(key)) {
 				const target = isAbsolute(value) ? value : join(dirname(file), value);
 				info.includes.push({ key, target });
-				if (existsSync(target)) queue.push(target);
+				if (!insideRunnerTemp(target, runnerTemp)) {
+					console.log(`::warning::skipping a git config include outside the runner temp dir: ${target}`);
+				} else if (existsSync(target)) {
+					queue.push(target);
+				}
 			} else if (key.startsWith("http.") && key.endsWith(".extraheader")) {
 				info.keys.add(key);
 			}
@@ -164,6 +190,7 @@ function clearPersistedCredentials(cfg) {
 		}
 	}
 	for (const file of credFiles) {
+		if (protectedPaths.has(file)) continue;
 		const remaining = execFileSync("git", ["config", "--file", file, "--list", "-z"], {
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "ignore"]
@@ -240,6 +267,11 @@ try {
 	console.log(`  ✓ ${process.env.GITHUB_REPOSITORY} (this checkout) → ${memberDir}`);
 	console.log(`  ↪ ${workspace} now links to it; later steps run from the member's folder`);
 
+	// The App token was only needed for the fetches above; revoke it before
+	// the install (and any repo code) runs. A failed revoke warns and
+	// continues.
+	await revokeInstallationToken(fetch, serverUrl, token);
+
 	// 4. frozen install at the umbrella root
 	if (getBooleanInput("install", true)) {
 		enableCorepack();
@@ -253,10 +285,12 @@ try {
 		// the install runs, so no checkout carries a persisted credential
 		// while the install, build and test steps run. Steps that need git or
 		// API auth afterwards mint their own scoped tokens instead. (The
-		// fetched repos are authenticated per-command via authArgs, so they
+		// fetched repos are authenticated per command via gitAuthEnv, so they
 		// never have one.)
-		for (const cfg of gitConfigs(root)) {
-			clearPersistedCredentials(cfg);
+		const configs = gitConfigs(root, runnerTemp);
+		const protectedConfigs = new Set(configs);
+		for (const cfg of configs) {
+			clearPersistedCredentials(cfg, runnerTemp, protectedConfigs);
 		}
 		const args = installArgs();
 		console.log(`📦 Installing the umbrella workspace with: pnpm ${args.join(" ")}`);

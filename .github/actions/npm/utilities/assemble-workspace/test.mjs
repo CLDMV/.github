@@ -6,22 +6,24 @@
  * @module @cldmv/.github.npm.utilities.assemble-workspace.test
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, lstatSync, realpathSync, chmodSync } from "node:fs";
+import {
+	mkdtempSync,
+	mkdirSync,
+	writeFileSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	existsSync,
+	lstatSync,
+	realpathSync,
+	chmodSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import {
-	parseRepoSpec,
-	parseMembers,
-	parseEnv,
-	normalizeWorkspacePath,
-	buildPlan,
-	authArgs,
-	installArgs,
-	repoUrl,
-	DEFAULT_MEMBER_REF
-} from "./workspace.mjs";
+import { parseRepoSpec, parseMembers, parseEnv, normalizeWorkspacePath, buildPlan, installArgs, DEFAULT_MEMBER_REF } from "./workspace.mjs";
+import { repoUrl, gitAuthEnv } from "../../../common/common/core.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 let failures = 0;
@@ -110,12 +112,18 @@ throws("two members on one folder", () => buildPlan({ ...base, members: "CLDMV/r
 
 console.log("git / pnpm arguments:");
 eq("repo URL", repoUrl("https://github.com/", { owner: "CLDMV", repo: "rummage" }), "https://github.com/CLDMV/rummage.git");
-eq("no token → no auth header", authArgs("https://github.com", ""), []);
-eq("file:// server → no auth header", authArgs("file:///srv", "tok"), []);
-eq("token → per-command extraheader for the server", authArgs("https://github.com", "tok"), [
-	"-c",
-	`http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
-]);
+eq("no token → no auth env", gitAuthEnv({}, "https://github.com", ""), {});
+eq("file:// server → no auth env", gitAuthEnv({}, "file:///srv", "tok"), {});
+eq("token → one env-config extraheader for the server", gitAuthEnv({}, "https://github.com", "tok"), {
+	GIT_CONFIG_COUNT: "1",
+	GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+	GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+});
+eq("an existing GIT_CONFIG_COUNT appends at the next index", gitAuthEnv({ GIT_CONFIG_COUNT: "2" }, "https://github.com", "tok"), {
+	GIT_CONFIG_COUNT: "3",
+	GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
+	GIT_CONFIG_VALUE_2: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+});
 eq("install is always frozen", installArgs(), ["install", "--frozen-lockfile"]);
 
 // ── End to end ──────────────────────────────────────────────────────────────
@@ -134,6 +142,12 @@ const g = (cwd, ...args) => execFileSync("git", args, { cwd, env: gitEnv, stdio:
 // case — so read it tolerantly.
 const getAll = (cwd, key) => {
 	const res = spawnSync("git", ["config", "--get-all", key], { cwd, env: gitEnv, encoding: "utf8" });
+	return res.status === 0 ? res.stdout.trim() : "";
+};
+// Same, reading a specific config file (`git config --file --get-all` also
+// exits 1 when the key has no values — the "gone" case).
+const getFileConfig = (file, key) => {
+	const res = spawnSync("git", ["config", "--file", file, "--get-all", key], { env: gitEnv, encoding: "utf8" });
 	return res.status === 0 ? res.stdout.trim() : "";
 };
 
@@ -181,13 +195,15 @@ let run = 0;
 function runAction(inputs, extraEnv = {}, opts = {}) {
 	const dir = join(tmp, `run${++run}`);
 	const workspace = join(dir, "work", "claude-launcher");
+	const runnerTemp = join(dir, "_temp");
+	mkdirSync(runnerTemp, { recursive: true });
 	let gitDirHost = workspace; // where the caller's git config lives
 	if (opts.worktree) {
 		// A real git worktree: the checkout at the workspace path is a worktree
-		// of a main repo elsewhere, so its config lives in the main repo's
-		// .git (the worktree gitdir's commondir). The main repo stays on its
-		// own branch; the worktree takes feat/x.
-		const mainRepo = join(dir, "main-repo");
+		// of a main repo under the runner temp dir, so its config lives in the
+		// main repo's .git (the worktree gitdir's commondir). The main repo
+		// stays on its own branch; the worktree takes feat/x.
+		const mainRepo = join(runnerTemp, "main-repo");
 		makeRepo(mainRepo, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "main");
 		g(mainRepo, "branch", "feat/x", "main");
 		g(mainRepo, "worktree", "add", workspace, "feat/x");
@@ -195,25 +211,33 @@ function runAction(inputs, extraEnv = {}, opts = {}) {
 	} else {
 		makeRepo(workspace, { "package.json": '{"name":"@cldmv/claude-launcher"}\n', "src/app.mjs": "export {};\n" }, "feat/x");
 	}
+	if (opts.pointerFile) {
+		// Submodule-style checkout: .git is a file pointing at a git dir with
+		// its own config, under the runner temp dir.
+		mkdirSync(join(runnerTemp, "modules"), { recursive: true });
+		renameSync(join(workspace, ".git"), join(runnerTemp, "modules", "la"));
+		writeFileSync(join(workspace, ".git"), `gitdir: ${join(runnerTemp, "modules", "la")}\n`);
+	}
+	if (opts.outsideConfig) {
+		// A submodule-style checkout whose git dir sits OUTSIDE the runner temp
+		// dir: the action must skip it with a warning, not edit it.
+		mkdirSync(join(dir, "outside-git"), { recursive: true });
+		renameSync(join(workspace, ".git"), join(dir, "outside-git", "la"));
+		writeFileSync(join(workspace, ".git"), `gitdir: ${join(dir, "outside-git", "la")}\n`);
+	}
 	// Simulate what actions/checkout (persist-credentials, the default) leaves
 	// in a checkout: an inline extraheader credential (older checkouts), plus
 	// the v6 layout where the credential lives in a separate config file the
 	// checkout's .git/config references with an includeIf line. Each key is
-	// really multi-valued (two values via --add), for the multi-value restore.
-	g(gitDirHost, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdA==");
-	g(gitDirHost, "config", "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDQ=");
-	const credFile = join(dir, `git-credentials-${run}.config`);
+	// really multi-valued (two values via --add), for the multi-value clear.
+	const credFile = join(runnerTemp, `git-credentials-${run}.config`);
 	writeFileSync(credFile, "");
-	if (opts.worktree) {
-		const gitdir = g(workspace, "rev-parse", "--absolute-git-dir").toString().trim();
-		g(gitDirHost, "config", `includeIf.gitdir:${gitdir}.path`, credFile);
-	} else {
-		g(workspace, "config", `includeIf.gitdir:${workspace}/.git.path`, credFile);
-	}
-	g(gitDirHost, "config", "--file", credFile, "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDI=");
-	g(gitDirHost, "config", "--file", credFile, "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDM=");
-	const runnerTemp = join(dir, "_temp");
-	mkdirSync(runnerTemp);
+	const gitdir = g(workspace, "rev-parse", "--absolute-git-dir").toString().trim();
+	g(workspace, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdA==");
+	g(workspace, "config", "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDQ=");
+	g(workspace, "config", `includeIf.gitdir:${gitdir}.path`, credFile);
+	g(workspace, "config", "--file", credFile, "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDI=");
+	g(workspace, "config", "--file", credFile, "--add", "http.https://example.com/.extraheader", "AUTHORIZATION: basic dGVzdDM=");
 	const files = { GITHUB_STATE: join(dir, "state"), GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") };
 	for (const f of Object.values(files)) writeFileSync(f, "");
 	const fullInputs = {
@@ -281,7 +305,7 @@ try {
 	);
 	eq(
 		"the checkout's config no longer references the credentials file",
-		readFileSync(join(root, "claude-launcher", ".git", "config"), "utf8").includes("includeif"),
+		/includeif/i.test(readFileSync(join(root, "claude-launcher", ".git", "config"), "utf8")),
 		false
 	);
 	eq("the credentials file itself is gone", existsSync(ok.credFile), false);
@@ -357,6 +381,43 @@ try {
 	eq("the worktree's credentials file is gone too", existsSync(worktree.credFile), false);
 	runPost(worktree.state);
 	eq("post restores the worktree checkout too", lstatSync(worktree.workspace).isDirectory(), true);
+
+	console.log("end to end — a submodule-style .git pointer-file checkout:");
+	writeFileSync(pnpmLog, "");
+	const pointer = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage" }, {}, { pointerFile: true });
+	eq("pointer-file checkout exits 0", pointer.res.status, 0);
+	const pointerLogLine = readFileSync(pnpmLog, "utf8").trim().split("\n").pop();
+	check("the pointer-file checkout's credentials file is cleared during the install", pointerLogLine.endsWith("|0"), pointerLogLine);
+	eq(
+		"the pointer-file checkout's own config holds no extraheader values after the install",
+		getFileConfig(join(pointer.runnerTemp, "modules", "la", "config"), "http.https://example.com/.extraheader"),
+		""
+	);
+	eq("the pointer-file checkout's credentials file is gone too", existsSync(pointer.credFile), false);
+	runPost(pointer.state);
+	eq("post restores the pointer-file checkout too", lstatSync(pointer.workspace).isDirectory(), true);
+
+	console.log("end to end — a git dir outside the runner temp dir is left alone:");
+	writeFileSync(pnpmLog, "");
+	const outside = runAction({ "workspace-repo": "CLDMV/electron", "workspace-members": "CLDMV/rummage" }, {}, { outsideConfig: true });
+	eq("outside-config checkout still exits 0", outside.res.status, 0);
+	eq(
+		"…with a warning naming the skipped config",
+		outside.res.stdout.includes("::warning::") && outside.res.stdout.includes("outside-git"),
+		true
+	);
+	eq(
+		"the outside config is untouched",
+		getFileConfig(join(outside.dir, "outside-git", "la", "config"), "http.https://example.com/.extraheader"),
+		"AUTHORIZATION: basic dGVzdA==\nAUTHORIZATION: basic dGVzdDQ="
+	);
+	eq("the outside include target's credentials file is untouched", existsSync(outside.credFile), true);
+	eq(
+		"…with both values",
+		getFileConfig(outside.credFile, "http.https://example.com/.extraheader"),
+		"AUTHORIZATION: basic dGVzdDI=\nAUTHORIZATION: basic dGVzdDM="
+	);
+	runPost(outside.state);
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

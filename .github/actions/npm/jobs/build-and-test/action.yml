@@ -105,12 +105,23 @@ runs:
       with:
         client_id: ${{ inputs.app-client-id || inputs.workspace-app-client-id }}
         private_key: ${{ inputs.app-private-key || inputs.workspace-app-private-key }}
+        # The token only clones the embedded test repos: contents read, nothing
+        # else.
+        permission_contents_read: "true"
 
     - name: Fetch embedded private tests
       if: inputs.enable-embedded-tests == 'true'
       uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@v4
       with:
         token: ${{ steps.embedded-tests-token.outputs.token }}
+
+    # The token was only needed for the fetch above; revoke it before any
+    # install or repo code runs. Warns, never fails the job.
+    - name: Revoke the embedded-tests App token
+      if: always()
+      env:
+        EMBEDDED_TESTS_TOKEN: ${{ steps.embedded-tests-token.outputs.token }}
+      run: node "${{ github.action_path }}/revoke-embedded-token.mjs"
 
     - name: Setup Node.js
       uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4

@@ -13,9 +13,8 @@
  * @module @cldmv/.github.actions.github.steps.fetch-embedded-repos
  */
 
-import { sh, exec, getInput, setOutput, appendSummary, debugLog } from "../../../common/common/core.mjs";
+import { sh, exec, getInput, setOutput, appendSummary, debugLog, repoUrl, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { cloneAuthEnv, plainUrl } from "./clone-auth.mjs";
 import { mkdtempSync, rmSync, mkdirSync, existsSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -155,14 +154,14 @@ function pathToSuffix(p) {
 
 /**
  * Clone `repoFullName` into `dest`, authenticating the one command through
- * the clone's environment (clone-auth.mjs) so the token never lands in the
+ * the clone's environment (gitAuthEnv) so the token never lands in the
  * clone's .git/config the way a tokenized remote URL would, and stays out of
  * the process argv.
  */
 function cloneRepo(repoFullName, dest, extraArgs = []) {
-	execFileSync("git", ["clone", ...extraArgs, "--quiet", plainUrl(serverUrl, repoFullName), dest], {
+	execFileSync("git", ["clone", ...extraArgs, "--quiet", repoUrl(serverUrl, parseRepo(repoFullName)), dest], {
 		stdio: "inherit",
-		env: { ...process.env, ...cloneAuthEnv(serverUrl, token) }
+		env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) }
 	});
 }
 

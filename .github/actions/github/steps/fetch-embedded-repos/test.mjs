@@ -1,8 +1,10 @@
 /**
- * @fileoverview Tests for the embedded-repo clone authentication helpers
- * (clone-auth.mjs) and the git mechanism they rely on: a clone authenticated
- * with a process-level extraheader leaves the token out of the clone's
- * .git/config (a tokenized remote URL would put it there). Run: `node test.mjs`.
+ * @fileoverview Tests for the embedded-repo clone authentication (gitAuthEnv
+ * from the shared core) and the git mechanism it relies on: a clone
+ * authenticated through GIT_CONFIG_* env additions leaves the token out of
+ * the clone's .git/config (a tokenized remote URL would put it there), and
+ * the additions append after any config the base environment already carries.
+ * Run: `node test.mjs`.
  * @module @cldmv/.github.actions.github.steps.fetch-embedded-repos.test
  */
 
@@ -10,7 +12,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { cloneAuthEnv, plainUrl } from "./clone-auth.mjs";
+import { repoUrl, gitAuthEnv } from "../../../common/common/core.mjs";
 
 let failures = 0;
 function eq(name, got, want) {
@@ -24,19 +26,32 @@ function eq(name, got, want) {
 	}
 }
 
-eq("https server + token → one env-config extraheader", cloneAuthEnv("https://github.com", "tok"), {
+eq("https server + token → one env-config extraheader", gitAuthEnv({}, "https://github.com", "tok"), {
 	GIT_CONFIG_COUNT: "1",
 	GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
 	GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
 });
-eq("no token → no env additions", cloneAuthEnv("https://github.com", ""), {});
-eq("file:// server → no env additions", cloneAuthEnv("file:///srv", "tok"), {});
-eq("trailing slash on the server is normalized", cloneAuthEnv("https://github.com/", "tok"), cloneAuthEnv("https://github.com", "tok"));
-eq("plain clone URL carries no token", plainUrl("https://github.com", "CLDMV/rummage-tests"), "https://github.com/CLDMV/rummage-tests.git");
+eq("no token → no env additions", gitAuthEnv({}, "https://github.com", ""), {});
+eq("file:// server → no env additions", gitAuthEnv({}, "file:///srv", "tok"), {});
+eq("trailing slash on the server is normalized", gitAuthEnv({}, "https://github.com/", "tok"), gitAuthEnv({}, "https://github.com", "tok"));
+eq(
+	"an existing GIT_CONFIG_COUNT appends at the next index instead of clobbering it",
+	gitAuthEnv({ GIT_CONFIG_COUNT: "2" }, "https://github.com", "tok"),
+	{
+		GIT_CONFIG_COUNT: "3",
+		GIT_CONFIG_KEY_2: "http.https://github.com/.extraheader",
+		GIT_CONFIG_VALUE_2: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+	}
+);
+eq(
+	"plain clone URL carries no token",
+	repoUrl("https://github.com", { owner: "CLDMV", repo: "rummage-tests" }),
+	"https://github.com/CLDMV/rummage-tests.git"
+);
 
-// The mechanism the helpers rely on: git applies env-config (`GIT_CONFIG_*`)
-// settings to the clone command only — it never writes them into the clone's
-// .git/config, unlike a tokenized remote URL.
+// The mechanism the helpers rely on: git applies GIT_CONFIG_* env settings to
+// the clone command only — it never writes them into the clone's .git/config,
+// unlike a tokenized remote URL.
 const tmp = mkdtempSync(join(tmpdir(), "clone-auth-"));
 try {
 	const bare = join(tmp, "srv.git");
@@ -50,7 +65,7 @@ try {
 
 	const dest = join(tmp, "cloned");
 	execFileSync("git", ["clone", "--no-checkout", "--quiet", bare, dest], {
-		env: { ...gitEnv(tmp), ...cloneAuthEnv("https://github.com", "secret-token") }
+		env: { ...gitEnv(tmp), ...gitAuthEnv(gitEnv(tmp), "https://github.com", "secret-token") }
 	});
 
 	const config = readFileSync(join(dest, ".git", "config"), "utf8");

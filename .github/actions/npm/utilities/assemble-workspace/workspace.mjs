@@ -200,32 +200,6 @@ export function buildPlan({ workspaceRepo, workspacePath, members, callerRepo })
 }
 
 /**
- * The clone URL for a repo on the given server.
- * @public
- * @param {string} serverUrl - GITHUB_SERVER_URL (e.g. https://github.com).
- * @param {{ owner: string, repo: string }} r
- * @returns {string}
- */
-export function repoUrl(serverUrl, { owner, repo }) {
-	return `${String(serverUrl || "https://github.com").replace(/\/+$/, "")}/${owner}/${repo}.git`;
-}
-
-/**
- * git `-c` arguments that authenticate one command with the token, without
- * writing it to the clone's .git/config (the same header actions/checkout uses).
- * Empty for a non-http(s) server or no token.
- * @public
- * @param {string} serverUrl
- * @param {string} token
- * @returns {string[]}
- */
-export function authArgs(serverUrl, token) {
-	if (!token || !/^https?:\/\//.test(String(serverUrl || ""))) return [];
-	const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
-	return ["-c", `http.${String(serverUrl).replace(/\/+$/, "")}/.extraheader=AUTHORIZATION: basic ${basic}`];
-}
-
-/**
  * The frozen pnpm install. Always frozen: there is deliberately no switch here,
  * and CLDMV_SKIP_FROZEN_LOCKFILE is never consulted on this path.
  * @public
