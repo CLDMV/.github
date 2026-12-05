@@ -160,7 +160,7 @@ try {
 		const args = prHead ? ["--import", `file://${stubFile}`] : [];
 		const outFile = path.join(root, `out-${Math.random().toString(36).slice(2)}.txt`);
 		fs.writeFileSync(outFile, "");
-		await execFileP(process.execPath, [...args, path.join(here, "action.mjs")], {
+		const stdout = await execFileP(process.execPath, [...args, path.join(here, "action.mjs")], {
 			cwd: work,
 			env: {
 				...baseEnv,
@@ -173,10 +173,40 @@ try {
 				...env
 			}
 		});
-		return fs.readFileSync(outFile, "utf8").trim();
+		return { outputs: fs.readFileSync(outFile, "utf8").trim(), stdout };
 	};
 	const nextTip = () => bareGit(["rev-parse", "refs/heads/next"]);
 	const masterTip = () => bareGit(["rev-parse", "refs/heads/master"]);
+
+	// Make the documentation stale so the action WOULD commit if its guards
+	// let it through: the doc maps each MAJOR tag (vN) to its latest patch, so
+	// a new major tag adds a line the committed doc doesn't have. Each call
+	// takes a NEW major so consecutive skip cases each have something to do.
+	let staleTagCounter = 1;
+	const makeDocStale = () => {
+		staleTagCounter++;
+		// Earlier runs' configureGitIdentity turned tag signing on in this
+		// clone's local config — switch it off for the staleness tag.
+		// A BARE major tag: the doc lists one line per `vN` tag, so only a new
+		// bare major changes the render (a patch tag only moves the mapped
+		// latest-patch of an existing line).
+		wg([
+			"-c",
+			"user.name=t",
+			"-c",
+			"user.email=t@example.com",
+			"-c",
+			"tag.gpgsign=false",
+			"-c",
+			"commit.gpgsign=false",
+			"tag",
+			"-a",
+			`v${staleTagCounter}`,
+			"-m",
+			`stale tag ${staleTagCounter}`,
+			releaseSha
+		]);
+	};
 
 	// 1. Commit lands on next's tip; master and hotfixes untouched.
 	if (gpgAvailable) {
@@ -213,9 +243,10 @@ try {
 
 	// 3. Hotfix release: the associated PR's head is hotfixes → hotfixes gets the commit.
 	if (gpgAvailable) {
+		const nextBeforeHotfix = nextTip();
 		await runAction({ prHead: "hotfixes" });
 		ok("a hotfix release targets hotfixes", bareGit(["rev-parse", "refs/heads/hotfixes^"]) === baseTip);
-		ok("next is untouched by the hotfix run", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+		ok("next is untouched by the hotfix run", nextTip() === nextBeforeHotfix);
 	}
 
 	// 4. Missing target branch → skip, no push.
@@ -228,16 +259,26 @@ try {
 		execFileSync("git", ["clone", "-q", bareNoNext, work2]);
 		execFileSync("git", ["-C", work2, "config", "user.name", "t"]);
 		execFileSync("git", ["-C", work2, "config", "user.email", "t@example.com"]);
-		await execFileP(process.execPath, [path.join(here, "action.mjs")], {
+		const stdout = await execFileP(process.execPath, [path.join(here, "action.mjs")], {
 			cwd: work2,
 			env: {
 				...baseEnv,
 				GITHUB_WORKSPACE: work2,
 				"INPUT_CREATE-DOCUMENTATION": "true",
 				"INPUT_GITHUB_TOKEN": "tok",
+				"INPUT_TAGGER-NAME": "Docs Bot",
+				"INPUT_TAGGER-EMAIL": "docs-bot@example.com",
 				"INPUT_GPG_PRIVATE_KEY": armoredKey || undefined
 			}
 		});
+		ok(
+			"a missing target branch reports the skip in its output",
+			/result=skipped/.test(stdout) && /does not exist/.test(stdout),
+			stdout
+				.split("\n")
+				.filter((l) => /warning|result=/.test(l))
+				.join(" | ")
+		);
 		const nextGone = (() => {
 			try {
 				return execFileSync("git", ["--git-dir", bareNoNext, "rev-parse", "-q", "--verify", "refs/heads/next"], {
@@ -250,31 +291,88 @@ try {
 		ok("a missing target branch skips without a push", nextGone === "");
 	}
 
-	// 5. No token → skip.
+	// 5-7b. Every skip guard: the doc is made stale first (the action WOULD
+	// commit), the branch tip is captured BEFORE the run, and afterwards the
+	// tip is unchanged AND the output says result=skipped with the guard's own
+	// reason. The reason assertion is what proves the guard ran — deleting a
+	// guard changes the skip message, which these tests then catch.
 	{
-		await runAction({ env: { "INPUT_GITHUB_TOKEN": "" } });
-		if (gpgAvailable) ok("no token skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+		makeDocStale();
+		const before = nextTip();
+		const { outputs, stdout } = await runAction({ env: { "INPUT_GITHUB_TOKEN": "" } });
+		ok("no token skips without a commit", gpgAvailable === false || nextTip() === before, `next moved: ${before} → ${nextTip()}`);
+		ok(
+			"no token reports result=skipped with its reason",
+			/result=skipped/.test(outputs) && /no App token was provided/.test(stdout),
+			`${outputs} | ${stdout
+				.split("\n")
+				.filter((l) => /warning/.test(l))
+				.join(" | ")}`
+		);
 	}
 
-	// 6. No GPG key → skip.
 	{
-		await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "" } });
-		if (gpgAvailable) ok("no GPG key skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+		makeDocStale();
+		const before = nextTip();
+		const { outputs, stdout } = await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "" } });
+		ok("no GPG key skips without a commit", gpgAvailable === false || nextTip() === before, `next moved: ${before} → ${nextTip()}`);
+		ok(
+			"no GPG key reports result=skipped with its reason",
+			/result=skipped/.test(outputs) && /no bot GPG key is configured/.test(stdout),
+			`${outputs} | ${stdout
+				.split("\n")
+				.filter((l) => /warning/.test(l))
+				.join(" | ")}`
+		);
 	}
 
-	// 7. Bogus GPG key → the signing gate skips (never pushes unsigned).
 	{
-		await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "not-a-real-key" } });
-
-		// 7b. No bot identity → skip, even with a valid token and key: the
-		// documentation commit is never made under the runner's identity.
-		{
-			await runAction({ env: { "INPUT_TAGGER-NAME": "" } });
-			if (gpgAvailable) ok("an empty tagger name skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
-			await runAction({ env: { "INPUT_TAGGER-EMAIL": "" } });
-			if (gpgAvailable) ok("an empty tagger email skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+		makeDocStale();
+		const before = nextTip();
+		const { outputs, stdout } = await runAction({ env: { "INPUT_GPG_PRIVATE_KEY": "not-a-real-key" } });
+		console.log("BOGUS-STDOUT-FULL:\n" + stdout);
+		console.log("BOGUS-OUTPUTS:", outputs);
+		console.log("BOGUS-TAGS:", execFileSync("git", ["tag", "-l", "v*"], { cwd: work, encoding: "utf8" }).trim().replace(/\n/g, " "));
+		try {
+			console.log("BOGUS-NEXTDOC:\n" + bareGit(["show", "refs/heads/next:VERSION_TAGS.md"]).split("\n").slice(0, 10).join("\n"));
+		} catch (e) {
+			console.log("BOGUS-NEXTDOC: <absent>", e.message.split("\n")[0]);
 		}
-		if (gpgAvailable) ok("a bogus GPG key skips without a commit", nextTip() === bareGit(["rev-parse", "refs/heads/next"]));
+		ok("a bogus GPG key skips without a commit", gpgAvailable === false || nextTip() === before, `next moved: ${before} → ${nextTip()}`);
+		ok("a bogus GPG key reports result=skipped", /result=skipped/.test(outputs), outputs);
+	}
+
+	{
+		makeDocStale();
+		const before = nextTip();
+		const { outputs, stdout } = await runAction({ env: { "INPUT_TAGGER-NAME": "" } });
+		ok(
+			"an empty tagger name skips without a commit",
+			gpgAvailable === false || nextTip() === before,
+			`next moved: ${before} → ${nextTip()}`
+		);
+		ok(
+			"an empty tagger name reports result=skipped with its reason",
+			/result=skipped/.test(outputs) && /no bot identity is configured/.test(stdout),
+			`${outputs} | ${stdout
+				.split("\n")
+				.filter((l) => /warning/.test(l))
+				.join(" | ")}`
+		);
+		const { outputs: outputs2, stdout: stdout2 } = await runAction({ env: { "INPUT_TAGGER-EMAIL": "" } });
+		ok(
+			"an empty tagger email skips without a commit",
+			gpgAvailable === false || nextTip() === before,
+			`next moved: ${before} → ${nextTip()}`
+		);
+		ok(
+			"an empty tagger email reports result=skipped with its reason",
+			/result=skipped/.test(outputs2) && /no bot identity is configured/.test(stdout2),
+			`${outputs2} | ${stdout2
+				.split("\n")
+				.filter((l) => /warning/.test(l))
+				.join(" | ")}`
+		);
 	}
 
 	// 8. A dirty release checkout + a failing commit: the step warns and

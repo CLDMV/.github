@@ -180,6 +180,9 @@ async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey
 	const fetchTarget = () => {
 		const r = gitCapturing(["fetch", "origin", `+refs/heads/${target}:refs/remotes/origin/${target}`], { cwd, env: authEnv });
 		if (!r.ok) {
+			// A missing remote ref is the target-missing case, not a fetch
+			// failure: fall through so the branch check below reports it.
+			if (/couldn't find remote ref|not found/i.test(r.stderr)) return true;
 			console.log(`::warning::Could not fetch ${target} (${(r.stderr || "").trim().split("\n")[0]}) — skipping the documentation update`);
 			return false;
 		}
