@@ -13,6 +13,10 @@
 //      shape is a step-level `env:` mapping the value to a variable the
 //      script reads.
 //
+// The check flags key material — `secrets` references and private-key /
+// passphrase expressions. A token already minted and passed through a step
+// output (`steps.*.outputs.token`) is not flagged.
+//
 // The repo has no YAML dependency (the actions are dependency-free), so this
 // test carries a minimal YAML-subset parser. It covers exactly what the repo's
 // workflows and action.yml files use: block mappings, block sequences
@@ -25,11 +29,12 @@
 // scanned partially. Tab-indented files are also outside the subset. Run:
 // node credential-scope.test.mjs
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const actionsDir = path.join(here, "..", "actions");
 
 // ── Minimal YAML-subset parser ──────────────────────────────────────────────
 
@@ -287,16 +292,19 @@ const KEY_MATERIAL = /private[-_]?key|passphrase|secrets[.[]/i;
  */
 const ENV_FALLBACK_ALLOWLIST = [
 	{
-		match: /create-app-token/,
+		match: /^(?:\.\/|CLDMV\/\.github\/\.github\/)actions\/github\/steps\/create-app-token(@[\w.-]+)?$/,
+		envNames: /^BOT_APP_(CLIENT_ID|PRIVATE_KEY)$/,
 		reason: "create-app-token resolves its fallback credentials in the check-app step's env"
 	},
 	{
-		match: /community\/jobs\/release-notifier/,
+		match: /^(?:\.\/|CLDMV\/\.github\/\.github\/)actions\/community\/jobs\/release-notifier(@[\w.-]+)?$/,
+		envNames: /_WEBHOOK$/,
 		reason:
 			"release-notifier reads its <TYPE>_<KIND>_<VIS>_WEBHOOK variables from the environment by contract (its action.yml documents the secret names); there is no input path for them"
 	},
 	{
-		match: /common\/jobs\/publish-gh-pages/,
+		match: /^(?:\.\/|CLDMV\/\.github\/\.github\/)actions\/common\/jobs\/publish-gh-pages(@[\w.-]+)?$/,
+		envNames: /^TAGGER_(NAME|EMAIL)$/,
 		reason:
 			"publish-gh-pages reads TAGGER_NAME / TAGGER_EMAIL from the environment with defaults (its own identity for signing the gh-pages commit); there is no input path for them"
 	}
@@ -404,20 +412,27 @@ function scanFile(filePath, text, violations) {
 			}
 		}
 		// A `uses:` step's env reaches every nested step of the composite it
-		// calls, so it may not carry credentials unless the target is a
-		// token-minting action that resolves them in its own steps.
+		// calls, so it may not carry credentials unless the target is an
+		// allowlisted action and the env name is one that action reads by
+		// contract. A scalar env value (flow mapping or whole-env expression)
+		// has no names to scope, so it is flagged on any uses: step.
 		if (entry.key === "steps" && entry.val && entry.val.t === "seq") {
 			for (const step of entry.val.items) {
 				if (!step || step.t !== "map") continue;
 				const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
-				if (!usesEntry || ENV_FALLBACK_ALLOWLIST.some((a) => a.match.test(usesEntry.val.value))) continue;
-				const envEntry = step.entries.find((e) => e.key === "env" && e.val && e.val.t === "map");
-				if (!envEntry) continue;
-				for (const { key, val, line } of envEntry.val.entries) {
-					const value = val && val.t === "scalar" ? val.value : "";
-					if (interpolatesKeyMaterial(value)) {
-						violations.push(`${filePath}:${line}: key material in the env of the '${usesEntry.val.value}' step's entry '${key}'`);
+				if (!usesEntry) continue;
+				const uses = usesEntry.val.value;
+				const allowed = ENV_FALLBACK_ALLOWLIST.find((a) => a.match.test(uses));
+				const envEntry = step.entries.find((e) => e.key === "env");
+				if (!envEntry || !envEntry.val) continue;
+				if (envEntry.val.t === "map") {
+					for (const { key, val, line } of envEntry.val.entries) {
+						if (!interpolatesKeyMaterial(val && val.t === "scalar" ? val.value : "")) continue;
+						if (allowed && allowed.envNames.test(key)) continue;
+						violations.push(`${filePath}:${line}: key material in the env of the '${uses}' step's entry '${key}'`);
 					}
+				} else if (envEntry.val.t === "scalar" && interpolatesKeyMaterial(envEntry.val.value)) {
+					violations.push(`${filePath}:${envEntry.val.line}: key material in the env of the '${uses}' step`);
 				}
 			}
 		}
@@ -431,6 +446,120 @@ function scanFile(filePath, text, violations) {
 			}
 		}
 	});
+	checkPersistedCredentials(filePath, root, violations);
+}
+
+// ── Jobs that run installs or builds must not keep persisted credentials ────
+
+const INSTALL_OR_BUILD_USES = /install-dependencies|workspace-install|build-project|build-and-test/;
+const INSTALL_OR_BUILD_RUN = /\b(?:npm (?:ci|install)|pnpm (?:install|i)\b|yarn install\b|npm run build)/;
+const CHECKOUT_USES = /actions\/checkout@|steps\/checkout-code/;
+
+/**
+ * Jobs whose checkout may keep persisted credentials, with the reason. Keyed
+ * on `<file relative to .github/workflows>:<job name>`.
+ */
+const PERSISTED_CREDENTIALS_ALLOWLIST = [
+	// Pending 44b: these jobs run installs or builds and still check out with
+	// persisted credentials. Out of scope for this change; the parent audits
+	// them separately.
+	{ match: /^reusable-build-and-test\.yml:validate-docs$/, reason: "pending 44b" },
+	{ match: /^reusable-bundle-size\.yml:build-base$/, reason: "pending 44b" },
+	{ match: /^reusable-bundle-size\.yml:build-head$/, reason: "pending 44b" },
+	{ match: /^reusable-coverage-badge\.yml:coverage-badge$/, reason: "pending 44b" },
+	{ match: /^reusable-coverage-pr-comment\.yml:coverage-pr-comment$/, reason: "pending 44b" },
+	{ match: /^reusable-docs-publish\.yml:publish$/, reason: "pending 44b" },
+	{ match: /^reusable-publishing\.yml:create-release$/, reason: "pending 44b" },
+	{ match: /^reusable-publishing\.yml:publish-extras$/, reason: "pending 44b" },
+	{ match: /^reusable-release-management\.yml:create-release-pr$/, reason: "pending 44b" },
+	{ match: /^workflow-hotfixes-release\.yml:create$/, reason: "pending 44b" },
+	{ match: /^workflow-hotfixes-release\.yml:refresh$/, reason: "pending 44b" },
+	{ match: /^workflow-next-release\.yml:create$/, reason: "pending 44b" },
+	{ match: /^workflow-next-release\.yml:refresh$/, reason: "pending 44b" },
+	{ match: /^workflow-release\.yml:update-existing-pr$/, reason: "pending 44b" }
+];
+
+/** The steps of the composite action a `uses:` value points at, or null. */
+const actionStepsCache = new Map();
+function actionSteps(uses) {
+	const match = uses.match(/^(?:\.\/|CLDMV\/\.github\/\.github\/)actions\/(.+?)(@[\w.-]+)?$/);
+	if (!match) return null;
+	const key = match[1];
+	if (actionStepsCache.has(key)) return actionStepsCache.get(key);
+	actionStepsCache.set(key, null); // cycle guard
+	const file = path.join(actionsDir, key, "action.yml");
+	let steps = null;
+	if (existsSync(file)) {
+		try {
+			const actionRoot = parseYaml(readFileSync(file, "utf8"));
+			const runs = actionRoot.entries.find((e) => e.key === "runs" && e.val && e.val.t === "map");
+			const stepsEntry = runs && runs.val.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+			steps = stepsEntry ? stepsEntry.val.items : null;
+		} catch {
+			steps = null;
+		}
+	}
+	actionStepsCache.set(key, steps);
+	return steps;
+}
+
+/** A step's effective persist-credentials value: its own, else the caller's. */
+function withPersist(step, inherited) {
+	const withEntry = step.entries.find((e) => e.key === "with" && e.val && e.val.t === "map");
+	const persistEntry = withEntry && withEntry.val.entries.find((e) => e.key === "persist-credentials" && e.val && e.val.t === "scalar");
+	if (!persistEntry) return inherited;
+	const value = persistEntry.val.value.trim();
+	// `${{ inputs.persist-credentials }}` passes the caller's value through.
+	if (/^\$\{\{\s*inputs\.persist-credentials\s*\}\}$/.test(value)) return inherited;
+	return value;
+}
+
+function collectSteps(steps, visited, out, inheritedPersist) {
+	for (const step of steps || []) {
+		if (!step || step.t !== "map") continue;
+		const persist = withPersist(step, inheritedPersist);
+		out.push({ step, persist });
+		const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+		const uses = usesEntry ? usesEntry.val.value : "";
+		if (/\.github\/workflows\//.test(uses)) continue; // a called workflow's own jobs are scanned directly
+		const inner = actionSteps(uses);
+		if (inner && !visited.has(uses)) {
+			visited.add(uses);
+			collectSteps(inner, visited, out, persist);
+		}
+	}
+}
+
+function jobInstallsOrBuilds(steps) {
+	return steps.some(({ step }) => {
+		const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+		if (usesEntry && INSTALL_OR_BUILD_USES.test(usesEntry.val.value)) return true;
+		const run = step.entries.find((e) => e.key === "run" && e.val && e.val.t === "scalar");
+		return Boolean(run && INSTALL_OR_BUILD_RUN.test(run.val.value));
+	});
+}
+
+function checkPersistedCredentials(filePath, root, violations) {
+	const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+	if (!jobs) return;
+	for (const { key: jobName, val: job } of jobs.val.entries) {
+		if (!job || job.t !== "map") continue;
+		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+		if (!stepsEntry) continue;
+		const all = [];
+		collectSteps(stepsEntry.val.items, new Set(), all, undefined);
+		if (!jobInstallsOrBuilds(all)) continue;
+		for (const { step, persist } of all) {
+			const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+			if (!usesEntry || !CHECKOUT_USES.test(usesEntry.val.value)) continue;
+			if (persist === "false") continue;
+			const jobKey = `${path.relative(here, filePath)}:${jobName}`;
+			if (PERSISTED_CREDENTIALS_ALLOWLIST.some((a) => a.match.test(jobKey))) continue;
+			violations.push(
+				`${filePath}: job '${jobName}' runs an install or build with persisted checkout credentials (${usesEntry.val.value})`
+			);
+		}
+	}
 }
 
 // ── Parser self-tests (synthetic fixtures) ──────────────────────────────────
@@ -774,10 +903,86 @@ jobs:
 `;
 ok("fixture: key material in a github-script script: is flagged", violationsFor("x/.github/workflows/w.yml", scriptFixture).length === 1);
 
+const usesStepEnvScalarFixture = `
+jobs:
+    build:
+        steps:
+            - name: Build and Test
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              env: \${{ fromJSON(secrets.ALL_ENV) }}
+`;
+ok(
+	"fixture: a scalar env value carrying key material on a uses: step is flagged",
+	violationsFor("x/.github/workflows/w.yml", usesStepEnvScalarFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", usesStepEnvScalarFixture))
+);
+
+const allowlistEscapeFixture = `
+jobs:
+    build:
+        steps:
+            - name: Impostor
+              uses: someone/create-app-token-and-build@v1
+              env:
+                BOT_APP_CLIENT_ID: \${{ secrets.BOT_APP_CLIENT_ID }}
+`;
+ok(
+	"fixture: an unanchored lookalike action name does not match the allowlist",
+	violationsFor("x/.github/workflows/w.yml", allowlistEscapeFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", allowlistEscapeFixture))
+);
+
+const allowlistNameEscapeFixture = `
+jobs:
+    build:
+        steps:
+            - name: Notify
+              uses: CLDMV/.github/.github/actions/community/jobs/release-notifier@v4
+              env:
+                BOT_APP_PRIVATE_KEY: \${{ secrets.BOT_APP_PRIVATE_KEY }}
+`;
+ok(
+	"fixture: an env name outside the allowlisted action's contract is flagged",
+	violationsFor("x/.github/workflows/w.yml", allowlistNameEscapeFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", allowlistNameEscapeFixture))
+);
+
+const persistedCredentialsFixture = `
+jobs:
+    build:
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+            - name: Install dependencies
+              run: npm ci
+            - name: Build
+              run: npm run build
+`;
+ok(
+	"fixture: a job that installs and builds may not keep persisted checkout credentials",
+	violationsFor("x/.github/workflows/w.yml", persistedCredentialsFixture).some((v) => v.includes("persisted checkout credentials")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", persistedCredentialsFixture))
+);
+
+const tokenFreeCheckoutFixture = `
+jobs:
+    build:
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  persist-credentials: "false"
+            - name: Install dependencies
+              run: npm ci
+`;
+ok(
+	"fixture: a token-free checkout satisfies the install/build rule",
+	violationsFor("x/.github/workflows/w.yml", tokenFreeCheckoutFixture).length === 0
+);
+
 // ── Scan the repo ───────────────────────────────────────────────────────────
 
 const workflowsDir = here;
-const actionsDir = path.join(here, "..", "actions");
 
 const files = [];
 for (const name of readdirSync(workflowsDir).sort()) {
