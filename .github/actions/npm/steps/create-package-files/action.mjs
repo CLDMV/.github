@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { getInput, setOutput } from "../../../common/common/core.mjs";
 
 /**
@@ -40,12 +40,30 @@ try {
 
 	console.log("📦 Creating release package files...");
 
-	// Prefer an already-extracted package-contents directory; fall back to a .tgz.
+	// An explicitly named tarball wins over any directory: the caller pointed
+	// at a specific file on purpose (the release flow passes the artifact's
+	// validated .tgz, whose entries still carry the package's file modes —
+	// the uploaded package-contents tree is stored mode-less).
 	let packageDir;
 	let packageJsonPath;
 	let tempDir = "";
 
-	if (isDir("package-contents")) {
+	const explicitTgz =
+		packagePathInput &&
+		packagePathInput !== "*.tgz" &&
+		path.isAbsolute(packagePathInput) &&
+		fs.existsSync(packagePathInput) &&
+		fs.statSync(packagePathInput).isFile()
+			? packagePathInput
+			: "";
+
+	if (explicitTgz) {
+		console.log(`📦 Extracting from the explicitly named tarball: ${explicitTgz}`);
+		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cpf-extract-"));
+		execFileSync("tar", ["-xzf", explicitTgz, "-C", tempDir], { stdio: "inherit" });
+		packageDir = path.join(tempDir, "package");
+		packageJsonPath = path.join(tempDir, "package", "package.json");
+	} else if (isDir("package-contents")) {
 		console.log("✅ Using package-contents from current directory");
 		packageDir = "package-contents";
 		packageJsonPath = path.resolve("package-contents/package.json");
@@ -57,21 +75,14 @@ try {
 		console.log("📦 Extracting from .tgz file as fallback...");
 		let tgzFile = "";
 
-		// First honour an explicit package-path input.
+		// Relative pattern or common locations.
 		if (packagePathInput && packagePathInput !== "*.tgz") {
-			if (path.isAbsolute(packagePathInput)) {
-				if (fs.existsSync(packagePathInput)) {
-					tgzFile = packagePathInput;
-					console.log(`📦 Found .tgz file with absolute path: ${tgzFile}`);
-				}
-			} else {
-				const globRe = new RegExp("^" + packagePathInput.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
-				tgzFile =
-					walkFiles(".")
-						.map((f) => path.relative(".", f))
-						.find((f) => globRe.test(f) || globRe.test("./" + f)) || "";
-				if (tgzFile) console.log(`📦 Found .tgz file with relative path pattern: ${tgzFile}`);
-			}
+			const globRe = new RegExp("^" + packagePathInput.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+			tgzFile =
+				walkFiles(".")
+					.map((f) => path.relative(".", f))
+					.find((f) => globRe.test(f) || globRe.test("./" + f)) || "";
+			if (tgzFile) console.log(`📦 Found .tgz file with relative path pattern: ${tgzFile}`);
 		}
 
 		// Otherwise scan common locations for any .tgz.
@@ -97,7 +108,7 @@ try {
 		console.log(`📦 Found npm pack file: ${tgzFile}`);
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cpf-extract-"));
 		console.log("📂 Extracting npm pack contents...");
-		execSync(`tar -xzf "${tgzFile}" -C "${tempDir}"`, { stdio: "inherit" });
+		execFileSync("tar", ["-xzf", tgzFile, "-C", tempDir], { stdio: "inherit" });
 		packageDir = path.join(tempDir, "package");
 		packageJsonPath = path.join(tempDir, "package", "package.json");
 	}
@@ -119,11 +130,14 @@ try {
 	fs.cpSync(packageDir, finalPackageDir, { recursive: true });
 
 	console.log("Creating tar.gz file...");
-	execSync(`tar -czf "${tarGzPath}" -C "${buildDir}" "${packageName}"`, { stdio: "inherit" });
+	execFileSync("tar", ["-czf", tarGzPath, "-C", buildDir, packageName], { stdio: "inherit" });
 
 	console.log("Creating zip file...");
 	const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
-	execSync(`zip -r "${path.join(workspace, zipPath)}" "${packageName}"`, { stdio: "inherit", cwd: buildDir });
+	// -y stores symbolic links as links instead of following them: the
+	// package contents are treated as data, and a link must never pull in
+	// something outside the archive.
+	execFileSync("zip", ["-ry", path.join(workspace, zipPath), packageName], { stdio: "inherit", cwd: buildDir });
 
 	// Clean up temp directories.
 	fs.rmSync(buildDir, { recursive: true, force: true });

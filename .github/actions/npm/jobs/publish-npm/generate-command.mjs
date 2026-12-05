@@ -7,7 +7,7 @@
 
 import { getEventPayload, setOutput } from "../../../common/common/core.mjs";
 import { resolvePackageManager } from "../../utilities/detect-package-manager/resolve.mjs";
-import { buildPublishCommand } from "../../utilities/publish-command/build.mjs";
+import { buildPublishCommand, customPublishCommandProblem } from "../../utilities/publish-command/build.mjs";
 
 const customCommand = process.env.CUSTOM_CMD || "";
 const packageManager = resolvePackageManager(process.env.PACKAGE_MANAGER || "auto", ".");
@@ -15,6 +15,17 @@ const packageManager = resolvePackageManager(process.env.PACKAGE_MANAGER || "aut
 let finalCommand;
 if (customCommand) {
 	console.log("🔧 Using custom publish command");
+	// A custom command runs inside the job that holds the registry token,
+	// against the downloaded package-contents directory — no lifecycle
+	// script has legitimate work left there, and none is run: a custom
+	// command must carry --ignore-scripts as its own token itself.
+	const problem = customPublishCommandProblem(customCommand);
+	if (problem) {
+		console.error(
+			`::error::The custom publish_command is not safe to run inside the token-holding job: ${problem}. Add --ignore-scripts yourself or pass an empty publish_command to use the generated command.`
+		);
+		process.exit(1);
+	}
 	finalCommand = customCommand;
 } else {
 	console.log("🔧 Generating publish command based on repository and package settings");

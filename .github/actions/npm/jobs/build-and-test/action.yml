@@ -158,7 +158,10 @@ runs:
       id: get_node_version
       uses: CLDMV/.github/.github/actions/node/steps/get-node-version@v4
       with:
-        label: ${{ (inputs.node-version == 'lts/*' || inputs.node-version == 'lts') && 'lts' || '' }}
+        # The raw node_version selection: the shared nodeArtifactLabel cleaner
+        # (inside get-node-version) names the artifact exactly like the release
+        # flow's calculate-names does.
+        label: ${{ inputs.node-version }}
 
     # Opt-in build cache (docs/conventions/build-cache.md): restore before the
     # build, save right after it. A no-op when build-cache-paths is empty.
