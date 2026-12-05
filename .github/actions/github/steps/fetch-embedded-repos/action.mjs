@@ -15,7 +15,7 @@
 
 import { sh, exec, getInput, setOutput, appendSummary, debugLog } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { cloneAuthArgs, plainUrl } from "./clone-auth.mjs";
+import { cloneAuthEnv, plainUrl } from "./clone-auth.mjs";
 import { mkdtempSync, rmSync, mkdirSync, existsSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -154,13 +154,15 @@ function pathToSuffix(p) {
 }
 
 /**
- * Clone `repoFullName` into `dest`, authenticating the one command with a
- * process-level extraheader (clone-auth.mjs) so the token never lands in the
- * clone's .git/config the way a tokenized remote URL would.
+ * Clone `repoFullName` into `dest`, authenticating the one command through
+ * the clone's environment (clone-auth.mjs) so the token never lands in the
+ * clone's .git/config the way a tokenized remote URL would, and stays out of
+ * the process argv.
  */
 function cloneRepo(repoFullName, dest, extraArgs = []) {
-	execFileSync("git", [...cloneAuthArgs(serverUrl, token), "clone", ...extraArgs, "--quiet", plainUrl(serverUrl, repoFullName), dest], {
-		stdio: "inherit"
+	execFileSync("git", ["clone", ...extraArgs, "--quiet", plainUrl(serverUrl, repoFullName), dest], {
+		stdio: "inherit",
+		env: { ...process.env, ...cloneAuthEnv(serverUrl, token) }
 	});
 }
 

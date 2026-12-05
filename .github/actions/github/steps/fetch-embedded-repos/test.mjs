@@ -10,7 +10,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { cloneAuthArgs, plainUrl } from "./clone-auth.mjs";
+import { cloneAuthEnv, plainUrl } from "./clone-auth.mjs";
 
 let failures = 0;
 function eq(name, got, want) {
@@ -24,17 +24,18 @@ function eq(name, got, want) {
 	}
 }
 
-eq("https server + token → one process-level extraheader", cloneAuthArgs("https://github.com", "tok"), [
-	"-c",
-	`http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
-]);
-eq("no token → no auth args", cloneAuthArgs("https://github.com", ""), []);
-eq("file:// server → no auth args", cloneAuthArgs("file:///srv", "tok"), []);
-eq("trailing slash on the server is normalized", cloneAuthArgs("https://github.com/", "tok"), cloneAuthArgs("https://github.com", "tok"));
+eq("https server + token → one env-config extraheader", cloneAuthEnv("https://github.com", "tok"), {
+	GIT_CONFIG_COUNT: "1",
+	GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+	GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok").toString("base64")}`
+});
+eq("no token → no env additions", cloneAuthEnv("https://github.com", ""), {});
+eq("file:// server → no env additions", cloneAuthEnv("file:///srv", "tok"), {});
+eq("trailing slash on the server is normalized", cloneAuthEnv("https://github.com/", "tok"), cloneAuthEnv("https://github.com", "tok"));
 eq("plain clone URL carries no token", plainUrl("https://github.com", "CLDMV/rummage-tests"), "https://github.com/CLDMV/rummage-tests.git");
 
-// The mechanism the helpers rely on: git applies a process-level `-c` config
-// to the clone command only — it never writes it into the clone's
+// The mechanism the helpers rely on: git applies env-config (`GIT_CONFIG_*`)
+// settings to the clone command only — it never writes them into the clone's
 // .git/config, unlike a tokenized remote URL.
 const tmp = mkdtempSync(join(tmpdir(), "clone-auth-"));
 try {
@@ -48,8 +49,8 @@ try {
 	execFileSync("git", ["-C", src, "push", "-q", bare, "main"], { env: gitEnv(tmp) });
 
 	const dest = join(tmp, "cloned");
-	execFileSync("git", [...cloneAuthArgs("https://github.com", "secret-token"), "clone", "--no-checkout", "--quiet", bare, dest], {
-		env: gitEnv(tmp)
+	execFileSync("git", ["clone", "--no-checkout", "--quiet", bare, dest], {
+		env: { ...gitEnv(tmp), ...cloneAuthEnv("https://github.com", "secret-token") }
 	});
 
 	const config = readFileSync(join(dest, ".git", "config"), "utf8");
