@@ -48,7 +48,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { appendSummary, getBooleanInput, getInput, setOutputs } from "../../../common/common/core.mjs";
+import { appendSummary, getBooleanInput, getInput, setOutputs, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 import { buildTreeItems, parseDiffTreeRaw, parseMergeTreeOutput } from "../../../github/steps/merge-master-into-branch/action.mjs";
 
@@ -589,7 +589,12 @@ async function main() {
 	const { owner, repo } = parseRepo(repository);
 	const ctx = { token, owner, repo };
 	const cwd = process.env.GITHUB_WORKSPACE || process.cwd();
-	const remote = `https://x-access-token:${token}@github.com/${owner}/${repo}.git`;
+	// The remote URL carries no credential: the fetch, ls-remote and lease-push
+	// commands authenticate through their environment (gitAuthEnv), so the token
+	// never reaches the process argv or .git/config.
+	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+	const remote = `${serverUrl.replace(/\/+$/, "")}/${owner}/${repo}.git`;
+	const authEnv = { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) };
 	const runUrl = process.env.GITHUB_RUN_ID
 		? `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repository}/actions/runs/${process.env.GITHUB_RUN_ID}`
 		: "";
@@ -601,9 +606,9 @@ async function main() {
 	const fetchArgs = ["fetch", "--no-tags", "--quiet"];
 	if (git(cwd, ["rev-parse", "--is-shallow-repository"]).stdout.trim() === "true") fetchArgs.push("--unshallow");
 	const fetchSha = (sha) =>
-		hasCommit(cwd, sha) || git(cwd, ["fetch", "--no-tags", "--quiet", remote, sha]).status === 0 || hasCommit(cwd, sha);
+		hasCommit(cwd, sha) || git(cwd, ["fetch", "--no-tags", "--quiet", remote, sha], { env: authEnv }).status === 0 || hasCommit(cwd, sha);
 	const readRemote = async () => {
-		const r = git(cwd, ["ls-remote", remote, `refs/heads/${targetBranch}`]);
+		const r = git(cwd, ["ls-remote", remote, `refs/heads/${targetBranch}`], { env: authEnv });
 		if (r.status !== 0) throw new Error(`ls-remote ${targetBranch} failed: ${redact(r.stderr.trim())}`);
 		return r.stdout.split("\t")[0].trim();
 	};
@@ -626,7 +631,7 @@ async function main() {
 	};
 	const leasePush = async ({ expectedSha, newSha }) => {
 		if (!fetchSha(newSha)) throw new Error(`could not fetch ${newSha} for the lease push`);
-		const r = git(cwd, buildLeasePushArgs({ remote, targetBranch, expectedSha, newSha }));
+		const r = git(cwd, buildLeasePushArgs({ remote, targetBranch, expectedSha, newSha }), { env: authEnv });
 		if (r.status !== 0) throw new Error(r.stderr.trim() || `git push exit ${r.status}`);
 	};
 	const restForce = async (sha, exists) => {

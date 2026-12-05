@@ -146,6 +146,8 @@ jobs:
                   # .github/workflows/**) requires contents + workflows write.
                   permission_contents: "true"
                   permission_workflows: "true"
+                  # Scoped mint: only this repository.
+                  repositories: ${{ github.repository }}
                   # create-app-token enters fine-grained mode as soon as ANY
                   # permission flag is set — granting ONLY the flags requested.
                   # Pull requests: the lane detection below reads the released PR
@@ -165,6 +167,9 @@ jobs:
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
               with:
                   fetch-depth: 0
+                  # No stored credential: the reset fallbacks authenticate their
+                  # own git commands through the environment (gitAuthEnv).
+                  persist-credentials: false
 
             - name: Determine released lane
               id: lane

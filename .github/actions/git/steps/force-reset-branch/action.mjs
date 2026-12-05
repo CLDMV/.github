@@ -22,7 +22,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { getInput, setOutputs } from "../../../common/common/core.mjs";
+import { getInput, setOutputs, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 
 /**
@@ -178,13 +178,13 @@ export function isRefNotFound(message) {
 
 // ---- side-effecting main flow (gated to script entry only) ----------------
 
-function run(file, args) {
-	return execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+function run(file, args, env = process.env) {
+	return execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
 }
 
-function runCapturingStderr(file, args) {
+function runCapturingStderr(file, args, env = process.env) {
 	try {
-		const stdout = execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+		const stdout = execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
 		return { ok: true, stdout, stderr: "" };
 	} catch (e) {
 		return { ok: false, stdout: e.stdout?.toString() || "", stderr: e.stderr?.toString() || e.message };
@@ -192,9 +192,9 @@ function runCapturingStderr(file, args) {
 }
 
 /** Read the target branch's current remote SHA via ls-remote ("" if absent/error). */
-function remoteSha(remote, targetBranch) {
+function remoteSha(remote, targetBranch, env = process.env) {
 	try {
-		return parseLsRemoteSha(run("git", ["ls-remote", remote, `refs/heads/${targetBranch}`]), targetBranch);
+		return parseLsRemoteSha(run("git", ["ls-remote", remote, `refs/heads/${targetBranch}`], env), targetBranch);
 	} catch {
 		return "";
 	}
@@ -234,24 +234,29 @@ async function apiForceReset({ targetBranch, sha, ctx }) {
 
 /** Original CLI path: `git push --force-with-lease`, bounded retry on lease failure. */
 function cliForceReset({ targetBranch, sourceRef, token, repository, maxRetries }) {
-	const remote = token && repository ? buildRemoteUrl(repository, token) : getInput("remote") || "origin";
-	let expectedSha = remoteSha(remote, targetBranch);
+	// The remote URL carries no credential: the ls-remote and push commands
+	// authenticate through their environment (gitAuthEnv), so the token never
+	// reaches the process argv or .git/config.
+	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+	const remote = repository ? `${serverUrl.replace(/\/+$/, "")}/${repository}.git` : getInput("remote") || "origin";
+	const authEnv = { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) };
+	let expectedSha = remoteSha(remote, targetBranch, authEnv);
 
 	let attempts = 0;
 	let result;
 	while (true) {
 		const pushArgs = buildPushArgs({ remote, sourceRef, targetBranch, expectedSha });
-		console.log(`▶️  ${redactToken(`git ${pushArgs.join(" ")}`)}`);
-		result = runCapturingStderr("git", pushArgs);
+		console.log(`▶️  git push --force-with-lease ${targetBranch}`);
+		result = runCapturingStderr("git", pushArgs, authEnv);
 		if (result.ok) break;
 		if (attempts >= maxRetries || !isLeaseFailure(result.stderr)) break;
 		attempts++;
 		console.log(`⚠️  Lease failure on attempt ${attempts} — the target moved; re-reading its SHA and retrying…`);
-		console.log(redactToken(result.stderr.trim()));
-		expectedSha = remoteSha(remote, targetBranch);
+		console.log(result.stderr.trim());
+		expectedSha = remoteSha(remote, targetBranch, authEnv);
 	}
 
-	return { ok: result.ok, resetSha: result.ok ? remoteSha(remote, targetBranch) : "", stderr: result.stderr, retries: attempts };
+	return { ok: result.ok, resetSha: result.ok ? remoteSha(remote, targetBranch, authEnv) : "", stderr: result.stderr, retries: attempts };
 }
 
 async function main() {
