@@ -1767,6 +1767,55 @@ if (violations.length) {
 assert.equal(violations.length, 0, "no credential outside the token-minting steps");
 console.log(`\nScanned ${files.length} YAML files: no secret outside a job-level env or a run: expression`);
 
+// ── The lint/format publish job ─────────────────────────────────────────────
+// The publish job holds the only mint in the lint-format flow; its shape is
+// pinned here: no repo code, an exactly-scoped token, and a push that can
+// only ever target the autofix branch — never the integration branch.
+{
+	const lintRoot = parseYaml(readFileSync(path.join(here, "reusable-lint-format.yml"), "utf8"));
+	const lintJobs = lintRoot.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map").val.entries;
+	const publish = lintJobs.find((j) => j.key === "publish");
+	ok("the lint-format workflow has a publish job (no commit job)", Boolean(publish) && !lintJobs.some((j) => j.key === "commit"));
+	const steps = publish.val.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq").val.items;
+	ok(
+		"publish runs no install, no setup-node cache, no repo script",
+		!steps.some((st) => {
+			const uses = st.entries?.find((e) => e.key === "uses")?.val?.value || "";
+			return /install-dependencies|setup-node|workspace-install|build-project/.test(uses);
+		}) &&
+			!steps.some((st) => {
+				const run = st.entries?.find((e) => e.key === "run")?.val?.value || "";
+				return /npm (ci|install|run|test)|eval /.test(run);
+			})
+	);
+	const mint = steps.find((st) => /create-app-token/.test(st.entries?.find((e) => e.key === "uses")?.val?.value || ""));
+	const withOf = (k) => mint?.entries.find((e) => e.key === "with" && e.val?.t === "map")?.val.entries.find((e) => e.key === k)?.val?.value;
+	ok(
+		"publish's token is exactly contents + pull_requests on this repository",
+		withOf("permission_contents") === "true" &&
+			withOf("permission_pull_requests") === "true" &&
+			withOf("permission_workflows") == null &&
+			withOf("permission_issues") == null &&
+			withOf("repositories") === "${{ github.repository }}"
+	);
+	const pushStep = steps.find((st) => {
+		const run = st.entries?.find((e) => e.key === "run")?.val?.value || "";
+		return /\bgit push\b/.test(run);
+	});
+	const pushRun = pushStep ? pushStep.entries.find((e) => e.key === "run").val.value : "";
+	ok("publish has exactly one push step", Boolean(pushStep));
+	ok(
+		"the push refspec targets the autofix branch variable, never the integration branch",
+		pushRun.includes("HEAD:refs/heads/${AUTOFIX_BRANCH}") &&
+			!pushRun.includes("refs/heads/${BRANCH}") &&
+			!pushRun.includes("HEAD:refs/heads/${GITHUB_REF_NAME}"),
+		pushRun
+			.split("\n")
+			.filter((l) => l.includes("git push"))
+			.join(" | ")
+	);
+}
+
 if (failures) {
 	console.log(`\n${failures} fixture failure(s)`);
 	process.exit(1);

@@ -118,7 +118,7 @@ on:
                 description: "Optional command run after the dependency install and before the build in the 🌐 Browser Tests job, to fetch the browsers the suite needs (e.g. `npx playwright install --with-deps chromium-headless-shell`). Runs as written. Ignored when `browser_test_command` is empty."
             # ── Lint & format (autofix) ──────────────────────────────────────
             # The lint-format job runs these. On internal branches it applies safe
-            # fixes and commits them back (bot-signed); on fork PRs it runs the
+            # fixes and opens them as a pull request; on fork PRs it runs the
             # check variants and fails with instructions (can't push to a fork).
             # Every command uses `--if-present`, so a repo with no such script is a
             # graceful no-op. Override per repo (monorepo-aware invocation) or set
