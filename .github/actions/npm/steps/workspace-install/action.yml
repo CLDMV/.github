@@ -58,3 +58,6 @@ runs:
         workspace-members: ${{ inputs.workspace-members }}
         install-env: ${{ inputs.install-env }}
         token: ${{ steps.token.outputs.token }}
+        # Only a real App token may be revoked: the token output falls back to
+        # the workflow's GITHUB_TOKEN when no App secrets exist.
+        revoke-token: ${{ steps.token.outputs.using_app_token }}

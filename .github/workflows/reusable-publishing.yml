@@ -25,6 +25,11 @@
 #
 
 # Publishing Workflow Package
+#
+# The release assets are attached from the build artifact the build-and-test
+# job uploads, with a 1-day retention. Re-running the release jobs alone
+# after that artifact expired cannot attach assets — re-run the full publish
+# workflow so the artifact is rebuilt first.
 name: 📦 Publishing Jobs
 
 on:
@@ -129,27 +134,6 @@ on:
                 required: false
                 type: boolean
                 default: false
-            build_command:
-                description: "Command to build package for release"
-                required: false
-                type: string
-                default: "npm run build:ci"
-            build_cache_paths:
-                description: "Multiline list of paths to cache around the build step (actions/cache
-                    `path` syntax), e.g. a downloaded toolchain or an expensive compiled output. Empty
-                    (default) = no cache. Restored before the build; saved only on pushes to the default
-                    branch, next and hotfixes. See docs/conventions/build-cache.md."
-                required: false
-                type: string
-                default: ""
-            build_cache_key_files:
-                description: "Multiline globs whose file contents key the build cache (`*`, `**`, `?`,
-                    `{a,b}`, `!` excludes). The key also covers the OS, arch, build command and
-                    cached paths. Ignored when build_cache_paths is empty. See docs/conventions/build-cache.md."
-                required: false
-                type: string
-                default: ""
-
             # GPG signing control
             use_gpg:
                 description: "Force GPG signing for release tags. Signing is also enabled automatically whenever the GPG_PRIVATE_KEY secret is provided."
@@ -164,7 +148,7 @@ on:
                 type: boolean
                 default: false
             attest_sbom:
-                description: "Sigstore-attest the SBOM. Only relevant when generate_sbom is true. Un-attested SBOMs are 'trust me bro' data."
+                description: "Kept for caller compatibility. SBOM attestation needs its own OIDC identity (id-token + attestations write), which the release job no longer holds — attestation is not performed in the release job; generate_sbom still attaches the SBOM as a release asset."
                 required: false
                 type: boolean
                 default: true
@@ -238,15 +222,12 @@ on:
                 description: "Whether rolling version tags were successfully updated"
                 value: ${{ jobs.update-version-tags.outputs.updated }}
 
-# Workflow-level: publish jobs need to create GitHub releases (contents),
-# publish to GitHub Packages (packages), and use OIDC for npm provenance
-# (id-token). The detect-version + dry-run jobs only read, but the
-# workflow-level grant matches the broadest consumer to keep the
-# permissions surface declared in one place.
+# Workflow-level: the minimum. Every job that needs more declares it on the
+# job — the npm publish jobs take `id-token: write` for trusted publishing
+# (OIDC), the GitHub Packages publish takes `packages: write`, and the
+# tag-moving jobs take `contents: write`.
 permissions:
-    contents: write
-    packages: write
-    id-token: write
+    contents: read
 
 jobs:
     detect-version:
@@ -451,6 +432,10 @@ jobs:
             )
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         needs: [ detect-version ]
+        # Reads the repo and the downloaded build artifact; every write (tag,
+        # release, assets) goes through the App token, not GITHUB_TOKEN.
+        permissions:
+            contents: read
         outputs:
             release-id: ${{ steps.create.outputs.release-id }}
             has-standalone-tag-workflow: ${{ steps.standalone.outputs.present }}
@@ -517,9 +502,6 @@ jobs:
                   package-manager: ${{ inputs.package_manager }}
                   release-source-only: ${{ inputs.release_source_only }}
                   node-version: ${{ inputs.node_version }}
-                  build-command: ${{ inputs.build_command }}
-                  build-cache-paths: ${{ inputs.build_cache_paths }}
-                  build-cache-key-files: ${{ inputs.build_cache_key_files }}
                   dry-run: ${{ inputs.dry_run }}
                   github-token: ${{ steps.app-token.outputs.token }}
                   # GPG signing parameters
@@ -533,13 +515,13 @@ jobs:
                   tagger_email: ${{ secrets.TAGGER_EMAIL }}
                   gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
                   gpg_passphrase: ${{ secrets.GPG_PASSPHRASE }}
-                  skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
 
-            # SBOM generation + attestation. Anchore's syft does the per-
-            # ecosystem dep-tree walking (~2000 lines of correctness logic);
-            # actions/attest-sbom is GitHub-owned Sigstore signing. Both
-            # substantive external systems — we wrap, don't roll our own.
-            # Batch 4.2.
+            # SBOM generation. Anchore's syft does the per-ecosystem dep-tree
+            # walking (~2000 lines of correctness logic) — a substantive
+            # external system we wrap, not roll our own. Batch 4.2.
+            # (The former attest-sbom step is retired from this job: Sigstore
+            # attestation needs its own OIDC identity, and this job no longer
+            # holds id-token. See the attest_sbom input description.)
             - name: Generate SBOM (CycloneDX)
               if: inputs.generate_sbom == true && inputs.dry_run != true
               uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
@@ -547,13 +529,6 @@ jobs:
                   format: ${{ inputs.sbom_format }}
                   output-file: sbom.${{ inputs.sbom_format == 'spdx-json' && 'spdx.json' || 'cdx.json' }}
                   artifact-name: sbom.${{ inputs.sbom_format == 'spdx-json' && 'spdx.json' || 'cdx.json' }}
-
-            - name: Attest SBOM (Sigstore)
-              if: inputs.generate_sbom == true && inputs.attest_sbom == true && inputs.dry_run != true
-              uses: actions/attest-sbom@v3
-              with:
-                  subject-path: "*.tgz"
-                  sbom-path: sbom.${{ inputs.sbom_format == 'spdx-json' && 'spdx.json' || 'cdx.json' }}
 
             - name: Attach SBOM to release
               if: inputs.generate_sbom == true && inputs.dry_run != true && steps.create.outputs.release-id != ''
@@ -682,6 +657,104 @@ jobs:
                   gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
                   gpg_passphrase: ${{ secrets.GPG_PASSPHRASE }}
 
+    pack-extras:
+        name: "🛰️ Pack ${{ matrix.name }}"
+        # Packs each satellite's release tarball in a job that holds no
+        # credential at all: packing runs the satellite's own pack lifecycle
+        # scripts (repo code), so it happens here — no secrets, no token mint,
+        # no write permissions — and the finished tarball travels to the
+        # publish job as data. Reads the same build artifact the publish jobs
+        # consume.
+        if: |
+            !cancelled()
+            && inputs.run_create_release == true
+            && inputs.dry_run != true
+            && needs.discover-extras.outputs.has-extras == 'true'
+        needs: [ detect-version, discover-extras ]
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        # No credential of any kind — the whole point of this job.
+        permissions: {}
+        strategy:
+            fail-fast: false
+            matrix:
+                include: ${{ fromJSON(needs.discover-extras.outputs.matrix || '[]') }}
+        steps:
+            - name: Calculate artifact names
+              id: names
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              with:
+                  node-version: ${{ inputs.node_version }}
+                  package-name: ${{ inputs.package_name }}
+                  version: ${{ needs.detect-version.outputs.version }}
+
+            - name: Download build artifacts
+              uses: actions/download-artifact@v7
+              with:
+                  name: ${{ steps.names.outputs.artifact-name }}
+                  path: artifact
+
+            # Pin Node before packing so the attached tarball is produced by the
+            # requested npm version, not whatever the runner image defaults to.
+            - name: Setup Node.js (deterministic pack)
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              with:
+                  node-version: ${{ inputs.node_version }}
+
+            - name: Resolve package manager
+              id: pm
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Pack satellite tarball
+              id: pack
+              shell: bash
+              env:
+                  SAT_DIR: ${{ matrix.dir }}
+                  PM: ${{ steps.pm.outputs.package-manager }}
+              run: |
+                  set -euo pipefail
+                  dest="${RUNNER_TEMP}/sat-asset"
+                  mkdir -p "$dest"
+                  # pnpm/yarn resolve `workspace:*` deps into the packed tarball; npm
+                  # ships them literally, so route the pack through the resolved PM.
+                  # pnpm/yarn pack the CURRENT directory, so cd into the staged dir.
+                  case "$PM" in
+                    pnpm)
+                      # cd must succeed (fail-fast if the staged dir is missing);
+                      # only `corepack enable` is best-effort. Grouping the `|| true`
+                      # with `&&` around it — rather than `cd && corepack || true` —
+                      # keeps the `|| true` from also masking a failed `cd`, which
+                      # would otherwise pack the wrong directory and "succeed".
+                      ( cd "./artifact/${SAT_DIR}" && { corepack enable >/dev/null 2>&1 || true; } && pnpm pack --pack-destination "$dest" >/dev/null )
+                      # Newest .tgz basename, via find (not `ls`, per shellcheck SC2012).
+                      tgz=$(cd "$dest" && find . -maxdepth 1 -name '*.tgz' -printf '%T@\t%f\n' | sort -rn | head -n1 | cut -f2)
+                      ;;
+                    yarn)
+                      # Flag-less `yarn pack` (NOT `--out`, which is Yarn Berry-only):
+                      # classic (v1) writes <name>-v<ver>.tgz and Berry (v2+) writes
+                      # package.tgz, both into the CURRENT dir — move it into $dest.
+                      ( cd "./artifact/${SAT_DIR}" && { corepack enable >/dev/null 2>&1 || true; } && yarn pack >/dev/null && mv ./*.tgz "$dest/" )
+                      tgz=$(cd "$dest" && find . -maxdepth 1 -name '*.tgz' -printf '%T@\t%f\n' | sort -rn | head -n1 | cut -f2)
+                      ;;
+                    *)
+                      tgz=$(npm pack "./artifact/${SAT_DIR}" --pack-destination "$dest" --silent | tail -n1)
+                      ;;
+                  esac
+                  # The tarball keeps its original pack filename end to end, so
+                  # the release asset is named exactly like an npm tarball
+                  # (<pkg>-<version>.tgz); the artifact NAME uses the slash-free
+                  # `asset` key from the matrix.
+                  echo "tarball=${dest}/${tgz}" >> "$GITHUB_OUTPUT"
+                  echo "📦 Packed ${SAT_DIR} -> ${dest}/${tgz}"
+
+            - name: Upload satellite tarball
+              uses: actions/upload-artifact@v6
+              with:
+                  name: sat-asset-${{ matrix.asset }}
+                  path: ${{ steps.pack.outputs.tarball }}
+                  retention-days: 1
+
     publish-extras:
         name: "🛰️ Publish ${{ matrix.name }}"
         # Runs after the core publish AND the core release. `!cancelled()` lets this
@@ -702,7 +775,15 @@ jobs:
         # satellite(s) actually missing, on either re-run-all or a fresh trigger.
         # Skipped core jobs report result 'skipped' (not 'failure'), so the guards
         # above still let the satellites proceed.
-        needs: [ detect-version, detect-repo-config, discover-extras, publish-npm, publish-github-packages, create-release ]
+        # pack-extras is in `needs` for ORDERING (the tarballs must be uploaded
+        # before this job downloads them) but deliberately NOT in the result
+        # guards: a matrix job's combined result fails when ONE leg fails, and
+        # one bad satellite must never block its siblings — the `!cancelled()`
+        # in the `if` keeps this job running when a pack leg failed or was
+        # skipped, and each leg's own tarball download below fails only that
+        # leg (the repo has no workflow-level test harness for this — the
+        # guard's absence IS the test).
+        needs: [ detect-version, detect-repo-config, discover-extras, pack-extras, publish-npm, publish-github-packages, create-release ]
         if: |
             !cancelled()
             && needs.discover-extras.outputs.has-extras == 'true'
@@ -714,7 +795,7 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || 'ubuntu-latest') }}
         permissions:
             id-token: write # NPM trusted publishers (OIDC) — provenance parity with core
-            contents: write # Create the satellite's tag + GitHub Release
+            contents: read # The satellite's tag + release writes go through the App token
             packages: write # Publish to GitHub Packages
         strategy:
             fail-fast: false
@@ -775,69 +856,40 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-            # Pack the satellite tarball from the build artifact into RUNNER_TEMP so it
-            # survives create-release's own (clean) checkout, then attach it as a release
-            # asset. Skipped on dry-run (no asset needed).
-            - name: Download build artifacts (release asset)
+            # The satellite tarball was packed by pack-extras — a job with no
+            # secrets and no token — and arrives here as data. Downloaded into
+            # RUNNER_TEMP so it survives create-release's own (clean) checkout,
+            # and validated before anything attaches it.
+            - name: Download satellite tarball
               if: inputs.run_create_release == true && inputs.dry_run != true
               uses: actions/download-artifact@v7
               with:
-                  name: ${{ steps.names.outputs.artifact-name }}
-                  path: artifact
+                  name: sat-asset-${{ matrix.asset }}
+                  path: ${{ runner.temp }}/sat-asset
 
-            # Pin Node before packing so the attached tarball is produced by the
-            # requested npm version, not whatever the runner image defaults to.
-            - name: Setup Node.js (deterministic pack)
+            - name: Resolve and validate the satellite tarball
               if: inputs.run_create_release == true && inputs.dry_run != true
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
-              with:
-                  node-version: ${{ inputs.node_version }}
-
-            - name: Resolve package manager
-              if: inputs.run_create_release == true && inputs.dry_run != true
-              id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
-              with:
-                  package-manager: ${{ inputs.package_manager }}
-
-            - name: Pack satellite tarball
-              if: inputs.run_create_release == true && inputs.dry_run != true
-              id: pack
+              id: tarball
               shell: bash
               env:
-                  SAT_DIR: ${{ matrix.dir }}
-                  PM: ${{ steps.pm.outputs.package-manager }}
+                  SAT_NAME: ${{ matrix.name }}
+                  SAT_VERSION: ${{ needs.detect-version.outputs.version }}
               run: |
                   set -euo pipefail
-                  dest="${RUNNER_TEMP}/sat-asset"
-                  mkdir -p "$dest"
-                  # pnpm/yarn resolve `workspace:*` deps into the packed tarball; npm
-                  # ships them literally, so route the pack through the resolved PM.
-                  # pnpm/yarn pack the CURRENT directory, so cd into the staged dir.
-                  case "$PM" in
-                    pnpm)
-                      # cd must succeed (fail-fast if the staged dir is missing);
-                      # only `corepack enable` is best-effort. Grouping the `|| true`
-                      # with `&&` around it — rather than `cd && corepack || true` —
-                      # keeps the `|| true` from also masking a failed `cd`, which
-                      # would otherwise pack the wrong directory and "succeed".
-                      ( cd "./artifact/${SAT_DIR}" && { corepack enable >/dev/null 2>&1 || true; } && pnpm pack --pack-destination "$dest" >/dev/null )
-                      # Newest .tgz basename, via find (not `ls`, per shellcheck SC2012).
-                      tgz=$(cd "$dest" && find . -maxdepth 1 -name '*.tgz' -printf '%T@\t%f\n' | sort -rn | head -n1 | cut -f2)
-                      ;;
-                    yarn)
-                      # Flag-less `yarn pack` (NOT `--out`, which is Yarn Berry-only):
-                      # classic (v1) writes <name>-v<ver>.tgz and Berry (v2+) writes
-                      # package.tgz, both into the CURRENT dir — move it into $dest.
-                      ( cd "./artifact/${SAT_DIR}" && { corepack enable >/dev/null 2>&1 || true; } && yarn pack >/dev/null && mv ./*.tgz "$dest/" )
-                      tgz=$(cd "$dest" && find . -maxdepth 1 -name '*.tgz' -printf '%T@\t%f\n' | sort -rn | head -n1 | cut -f2)
-                      ;;
-                    *)
-                      tgz=$(npm pack "./artifact/${SAT_DIR}" --pack-destination "$dest" --silent | tail -n1)
-                      ;;
-                  esac
-                  echo "tarball=${dest}/${tgz}" >> "$GITHUB_OUTPUT"
-                  echo "📦 Packed ${SAT_DIR} -> ${dest}/${tgz}"
+                  tgz=$(find "${RUNNER_TEMP}/sat-asset" -maxdepth 1 -name '*.tgz' | head -n1)
+                  [ -n "$tgz" ] || { echo "::error::No satellite tarball in the pack-extras artifact"; exit 1; }
+                  # gzip+tar must parse, and the payload must be this satellite
+                  # at this release's version.
+                  tar -tzf "$tgz" > /dev/null
+                  pkg_json=$(tar -xOzf "$tgz" package/package.json)
+                  name=$(printf '%s' "$pkg_json" | jq -r .name)
+                  version=$(printf '%s' "$pkg_json" | jq -r .version)
+                  if [ "$name" != "$SAT_NAME" ] || [ "$version" != "$SAT_VERSION" ]; then
+                      echo "::error::Tarball is ${name}@${version}, expected ${SAT_NAME}@${SAT_VERSION}"
+                      exit 1
+                  fi
+                  echo "tgz=$tgz" >> "$GITHUB_OUTPUT"
+                  echo "📦 Validated ${name}@${version} (${tgz})"
 
             - name: Create satellite release
               if: inputs.run_create_release == true
@@ -852,7 +904,7 @@ jobs:
                   # is created first (needs: create-release) but satellites finishing after it
                   # would otherwise claim GitHub's make_latest=true default.
                   make-latest: "false"
-                  assets: ${{ steps.pack.outputs.tarball }}
+                  assets: ${{ inputs.dry_run != true && steps.tarball.outputs.tgz || '' }}
                   release-notes: ${{ format('Part of [`{0}` v{1}]({2}/{3}/releases/tag/v{1}) — built from the same commit and published at the same version.', inputs.package_name, needs.detect-version.outputs.version, github.server_url, github.repository) }}
                   node-version: ${{ inputs.node_version }}
                   dry-run: ${{ inputs.dry_run }}

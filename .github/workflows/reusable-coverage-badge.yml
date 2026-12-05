@@ -208,6 +208,11 @@ jobs:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
               uses: actions/checkout@v6
+              with:
+                  # The badge fetches and pushes go through the push-badge
+                  # action's own token-bearing remote; nothing here reads a
+                  # checkout credential.
+                  persist-credentials: "false"
 
             # ── 2. Runtime ──────────────────────────────────────────────────────
             - name: Resolve package manager

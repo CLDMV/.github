@@ -11,6 +11,11 @@ G
 chmod +x "$W/fakegpg"
 export GIT_CONFIG_GLOBAL="$W/gitconfig"
 git config --global url."$W/remote.git".insteadOf "https://x-access-token:tok@github.com/o/r.git"
+# A bare origin must never be used for the fetch: the token-bearing remote is
+# the only authenticated path (the workspace install removes persisted checkout
+# credentials before this action runs). Redirect the tokenless URL to a dead
+# local path so any bare-origin fetch fails loudly instead of silently.
+git config --global url."$W/dead.git".insteadOf "https://github.com/"
 git config --global gpg.program "$W/fakegpg"
 git config --global init.defaultBranch master
 run() { # $1 workdir, then NAME=VALUE inputs
@@ -18,7 +23,7 @@ run() { # $1 workdir, then NAME=VALUE inputs
   ( cd "$d" && env BOT_TOKEN=tok RUNNER_TEMP="$W/tmp" INPUT_REPOSITORY=o/r 'INPUT_BOT-NAME=bot' 'INPUT_BOT-EMAIL=b@x' "$@" node "$ACTION" )
 }
 mkdir -p "$W/tmp"
-mk() { local d="$W/$1"; git init -q "$d"; (cd "$d"; git config user.name t; git config user.email t@x; git commit -q --allow-empty -m init; git remote add origin https://x-access-token:tok@github.com/o/r.git; echo '{"x":1}' > badge.json); echo "$d"; }
+mk() { local d="$W/$1"; git init -q "$d"; (cd "$d"; git config user.name t; git config user.email t@x; git commit -q --allow-empty -m init; git remote add origin https://github.com/o/r.git; echo '{"x":1}' > badge.json); echo "$d"; }
 
 # 1. with an index
 d=$(mk a); mkdir -p "$d/coverage"; echo '{"src/a.mjs":["t.test.mjs"]}' > "$d/coverage/coverage-index.json"
@@ -72,4 +77,20 @@ run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverag
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$before" ] || { echo "FAIL 7: committed"; exit 1; }
 grep -q "nothing to do" "$W/out7" || { echo "FAIL 7: no message"; exit 1; }
 echo "ok 7 - publish-badge false with no index is a no-op"
+# 8. badges exists upstream but the checkout has no usable credential: the
+#    fetch must go through the token remote and land on the existing tip, not
+#    orphan and collide.
+seed="$W/seed"; git init -q "$seed"; (
+  cd "$seed"; git config user.name t; git config user.email t@x
+  git checkout -q --orphan badges; (git rm -q -rf . 2>/dev/null || true); echo marker > marker.json
+  git add marker.json; git commit -q -m "seed badges"
+  git push -qf "$W/remote.git" badges
+)
+d=$(mk i)
+run "$d" 'INPUT_BADGE-FILENAME=coverage-next.json' > "$W/out8"
+files=$(git --git-dir="$W/remote.git" ls-tree --name-only badges | tr '
+' ' ')
+[ "$files" = "coverage-next.json marker.json " ] || { echo "FAIL 8: $files"; exit 1; }
+echo "ok 8 - existing badges branch fetched through the token remote"
+
 echo "all push-badge e2e checks passed"

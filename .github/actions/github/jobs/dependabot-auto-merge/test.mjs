@@ -11,7 +11,14 @@ import {
 	allowedMergeMethodsFromRules,
 	chooseMergeMethod,
 	isAlreadyMergeableError,
-	isProtectedBase
+	isProtectedBase,
+	checkDependabotCommits,
+	checkPushActors,
+	headPushConfirmed,
+	entriesUpToBranchCreation,
+	dismissStaleReviewsFromRules,
+	buildCommitGateComment,
+	COMMIT_GATE_SENTINEL
 } from "./_impl.mjs";
 
 let failures = 0;
@@ -123,6 +130,175 @@ eq(isProtectedBase("trunk", ""), false, "unknown default + non-conventional base
 // ...and master/main stay protected even when the real default is something else.
 eq(isProtectedBase("master", "next"), true, "master always protected even if default is 'next'");
 eq(isProtectedBase("", "master"), false, "empty base → not protected (handled elsewhere)");
+
+console.log("\ncheckDependabotCommits:");
+const depCommit = (sha, author, committer, verified = true) => ({
+	sha,
+	author: author ? { login: author } : null,
+	committer: committer ? { login: committer } : null,
+	commit: { verification: { verified } }
+});
+const allowed = ["dependabot[bot]"];
+
+eq(
+	checkDependabotCommits([depCommit("a".repeat(40), "dependabot[bot]", "web-flow")], allowed),
+	{ ok: true, failures: [] },
+	"Dependabot-authored, web-flow-committed, verified → ok"
+);
+eq(
+	checkDependabotCommits([depCommit("a".repeat(40), "dependabot[bot]", "dependabot[bot]")], allowed),
+	{ ok: true, failures: [] },
+	"Dependabot as its own committer → ok"
+);
+eq(
+	checkDependabotCommits([depCommit("b".repeat(40), "renovate[bot]", "web-flow")], ["dependabot[bot]", "renovate[bot]"]),
+	{ ok: true, failures: [] },
+	"a configured additional bot as author → ok"
+);
+eq(checkDependabotCommits([depCommit("c".repeat(40), "someone-else", "web-flow")], allowed).ok, false, "foreign author → fails");
+eq(
+	checkDependabotCommits([depCommit("d".repeat(40), "dependabot[bot]", "someone-else")], allowed).failures[0].reason,
+	"committer someone-else is not an allowed bot account or web-flow",
+	"foreign committer → named"
+);
+eq(
+	checkDependabotCommits([depCommit("e".repeat(40), "dependabot[bot]", "web-flow", false)], allowed).failures[0].reason,
+	"the commit carries no GitHub verification",
+	"unverified commit → named"
+);
+eq(
+	checkDependabotCommits(
+		[
+			depCommit("f".repeat(40), "dependabot[bot]", "web-flow"),
+			depCommit("1".repeat(40), "someone-else", "web-flow"),
+			depCommit("2".repeat(40), "dependabot[bot]", "web-flow")
+		],
+		allowed
+	),
+	{ ok: false, failures: [{ sha: "1111111", reason: "author someone-else is not an allowed bot account" }] },
+	"one bad commit of three → only that one listed"
+);
+eq(checkDependabotCommits([], allowed), { ok: false, failures: [] }, "empty commit list → fails");
+eq(
+	checkDependabotCommits([depCommit("g".repeat(40), "web-flow", "web-flow")], allowed).failures[0].reason,
+	"author web-flow is not an allowed bot account",
+	"web-flow as AUTHOR (it is committer-only) → fails"
+);
+eq(
+	checkDependabotCommits([depCommit("g".repeat(40), "web-flow", "web-flow")], [...allowed, "web-flow"]).failures[0].reason,
+	"author web-flow is not an allowed bot account",
+	"web-flow in also_for_actors does NOT make it allowed as author"
+);
+eq(
+	checkDependabotCommits([depCommit("i".repeat(40), "Dependabot[Bot]", "Web-Flow")], allowed),
+	{ ok: true, failures: [] },
+	"login case is normalized on both sides"
+);
+eq(
+	checkDependabotCommits([{ sha: "h".repeat(40) }], allowed).failures[0].reason,
+	"author <none> is not an allowed bot account; committer <none> is not an allowed bot account or web-flow; the commit carries no GitHub verification",
+	"a commit with no login info fails on every part"
+);
+
+console.log("\nbuildCommitGateComment:");
+const comment = buildCommitGateComment([{ sha: "abc1234", reason: "author someone-else is not an allowed bot account" }], allowed);
+eq(comment.startsWith(COMMIT_GATE_SENTINEL), true, "comment starts with the sentinel");
+eq(comment.includes("`abc1234` — author someone-else is not an allowed bot account"), true, "comment names the failing SHA and reason");
+eq(comment.includes("dependabot[bot]"), true, "comment names the allowed accounts");
+
+console.log("\nheadPushConfirmed:");
+eq(
+	headPushConfirmed([{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: "A".repeat(40) }], "a".repeat(40)),
+	true,
+	"the newest push lands on the head (case-insensitive)"
+);
+eq(
+	headPushConfirmed([{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: "b".repeat(40) }], "a".repeat(40)),
+	false,
+	"the newest push is an older commit → not confirmed"
+);
+eq(
+	headPushConfirmed([{ activity_type: "pr_merge", actor: { login: "x" }, after: "a".repeat(40) }], "a".repeat(40)),
+	false,
+	"a non-push entry never confirms"
+);
+eq(headPushConfirmed([], "a".repeat(40)), false, "an empty feed never confirms");
+eq(
+	headPushConfirmed(
+		[
+			{ activity_type: "force_push", actor: { login: "dependabot[bot]" }, after: "a".repeat(40) },
+			{ activity_type: "push", actor: { login: "dependabot[bot]" }, after: "b".repeat(40) }
+		],
+		"a".repeat(40)
+	),
+	true,
+	"the NEWEST push-type entry decides"
+);
+
+console.log("\nentriesUpToBranchCreation:");
+eq(
+	entriesUpToBranchCreation([
+		{ activity_type: "push", actor: { login: "someone-else" }, after: "1".repeat(40) },
+		{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: "2".repeat(40) },
+		{ activity_type: "push", actor: { login: "someone-else" }, after: "3".repeat(40) }
+	]),
+	[
+		{ activity_type: "push", actor: { login: "someone-else" }, after: "1".repeat(40) },
+		{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: "2".repeat(40) }
+	],
+	"an old same-named branch's entries are cut at the creation"
+);
+eq(
+	entriesUpToBranchCreation([{ activity_type: "push", actor: { login: "dependabot[bot]" } }]).length,
+	1,
+	"no creation entry keeps everything"
+);
+eq(entriesUpToBranchCreation([]), [], "empty stays empty");
+
+console.log("\ndismissStaleReviewsFromRules:");
+eq(
+	dismissStaleReviewsFromRules([
+		{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }] } },
+		{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: true } }
+	]),
+	true,
+	"ruleset pull_request flag"
+);
+eq(
+	dismissStaleReviewsFromRules([{ type: "required_pull_request_reviews", parameters: { dismiss_stale_reviews: true } }]),
+	true,
+	"classic protection flag"
+);
+eq(
+	dismissStaleReviewsFromRules([{ type: "pull_request", parameters: { dismiss_stale_reviews_on_push: false } }]),
+	false,
+	"explicitly false ruleset flag"
+);
+eq(dismissStaleReviewsFromRules([{ type: "required_status_checks", parameters: { required_status_checks: [] } }]), false, "absent → false");
+
+console.log("\ncheckPushActors:");
+eq(
+	checkPushActors(
+		[
+			{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: "a".repeat(40) },
+			{ activity_type: "force_push", actor: { login: "DEPENDABOT[BOT]" }, after: "b".repeat(40) }
+		],
+		["dependabot[bot]"]
+	),
+	{ ok: true, failures: [] },
+	"creation and force-push from the bot (any case) → ok"
+);
+eq(
+	checkPushActors([{ activity_type: "push", actor: { login: "someone-else" }, after: "c".repeat(40) }], ["dependabot[bot]"]),
+	{ ok: false, failures: [{ sha: "ccccccc", reason: "pushed by someone-else" }] },
+	"a push by a foreign account is named"
+);
+eq(
+	checkPushActors([{ activity_type: "push", actor: { login: "Web-Flow" }, after: "d".repeat(40) }], ["dependabot[bot]"]),
+	{ ok: false, failures: [{ sha: "ddddddd", reason: "pushed by web-flow" }] },
+	"web-flow pushing directly is not allowed"
+);
+eq(checkPushActors([], ["dependabot[bot]"]), { ok: false, failures: [] }, "an empty activity feed covers nothing → fails");
 
 if (failures) {
 	console.error(`\n${failures} test(s) failed.`);
