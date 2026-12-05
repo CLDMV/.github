@@ -113,9 +113,10 @@ const REPEATED_CHECKOUT_ALLOWLIST = [
 	}
 ];
 
-function collectCheckouts(steps, visited, out) {
+function collectCheckouts(steps, visited, out, callerInputs = {}) {
 	for (const step of steps) {
 		if (!step || step.t !== "map") continue;
+		if (stepExcludedByInputs(step, callerInputs)) continue;
 		const uses = stepUses(step);
 		if (/actions\/checkout@|steps\/checkout-code/.test(uses)) {
 			out.push({ uses, persist: stepPersist(step) });
@@ -123,10 +124,47 @@ function collectCheckouts(steps, visited, out) {
 		}
 		const dir = localActionPath(uses);
 		if (!dir) continue;
-		if (visited.has(dir)) continue;
-		visited.add(dir);
-		collectCheckouts(compositeSteps(dir), visited, out);
+		const inputs = literalWith(step);
+		// Keyed on the inputs too: one composite called in two modes runs
+		// different steps each time.
+		const key = `${dir}\0${JSON.stringify(inputs)}`;
+		if (visited.has(key)) continue;
+		visited.add(key);
+		collectCheckouts(compositeSteps(dir), visited, out, inputs);
 	}
+}
+
+/**
+ * The literal `with:` values a step passes to a composite. Expressions are
+ * left out: their value isn't known statically.
+ */
+function literalWith(step) {
+	const withNode = step?.entries?.find((e) => e.key === "with" && e.val && e.val.t === "map");
+	const inputs = {};
+	for (const e of withNode?.val.entries || []) {
+		if (e.val?.t === "scalar" && !String(e.val.value).includes("${{")) inputs[e.key] = String(e.val.value);
+	}
+	return inputs;
+}
+
+/**
+ * True when a composite step can't run for the inputs its caller passed: a
+ * top-level `&&` clause of its `if:` reads `inputs.<name> == '<value>'` and
+ * the caller passed a different literal value for <name>. Anything else
+ * (an `||`, an expression input, no `if:`) counts as reachable.
+ */
+function stepExcludedByInputs(step, callerInputs) {
+	const ifNode = step?.entries?.find((e) => e.key === "if" && e.val && e.val.t === "scalar");
+	if (!ifNode) return false;
+	const cond = String(ifNode.val.value)
+		.trim()
+		.replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1");
+	if (cond.includes("||")) return false;
+	for (const clause of cond.split("&&")) {
+		const m = /^\s*inputs\.([\w-]+)\s*==\s*'([^']*)'\s*$/.exec(clause);
+		if (m && Object.hasOwn(callerInputs, m[1]) && callerInputs[m[1]] !== m[2]) return true;
+	}
+	return false;
 }
 
 function listWorkflows() {
@@ -791,6 +829,28 @@ run("git", ["fetch", "origin", "next"], authEnv);`).length === 0
 fixtureOk(
 	"a local-only git call passes untouched",
 	violationsForCode(`${authId}execFileSync("git", ["tag", "-f", "v1", "abc123"]);`).length === 0
+);
+
+// A composite's mode-gated steps count only for the mode the caller passes.
+const stepOf = (yaml) => parseYaml(yaml).entries[0].val.items[0];
+fixtureOk(
+	"a step gated on another mode is skipped",
+	stepExcludedByInputs(stepOf("s:\n  - if: inputs.mode == 'publish'\n    uses: x\n"), { mode: "prepare" }) === true
+);
+fixtureOk(
+	"a step gated on the caller's mode still runs",
+	stepExcludedByInputs(stepOf("s:\n  - if: inputs.mode == 'prepare' && inputs.x != ''\n    uses: x\n"), { mode: "prepare" }) === false
+);
+fixtureOk(
+	"an || condition is never skipped",
+	stepExcludedByInputs(stepOf("s:\n  - if: inputs.mode == 'publish' || always()\n    uses: x\n"), { mode: "prepare" }) === false
+);
+fixtureOk(
+	"an expression-valued input is never assumed",
+	stepExcludedByInputs(
+		stepOf("s:\n  - if: inputs.mode == 'publish'\n    uses: x\n"),
+		literalWith(stepOf("s:\n  - uses: x\n    with:\n      mode: ${{ inputs.m }}\n"))
+	) === false
 );
 
 if (fixtureFailures > 0) {
