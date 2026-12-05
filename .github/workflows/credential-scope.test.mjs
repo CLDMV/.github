@@ -281,6 +281,38 @@ export function parseYaml(text) {
 const KEY_MATERIAL = /private[-_]?key|passphrase|secrets[.[]/i;
 
 /**
+ * Steps may hand credentials to an action by env fallback where the action
+ * reads those variables from its environment by contract. Everything else
+ * must take them as inputs.
+ */
+const ENV_FALLBACK_ALLOWLIST = [
+	{
+		match: /create-app-token/,
+		reason: "create-app-token resolves its fallback credentials in the check-app step's env"
+	},
+	{
+		match: /community\/jobs\/release-notifier/,
+		reason:
+			"release-notifier reads its <TYPE>_<KIND>_<VIS>_WEBHOOK variables from the environment by contract (its action.yml documents the secret names); there is no input path for them"
+	},
+	{
+		match: /common\/jobs\/publish-gh-pages/,
+		reason:
+			"publish-gh-pages reads TAGGER_NAME / TAGGER_EMAIL from the environment with defaults (its own identity for signing the gh-pages commit); there is no input path for them"
+	}
+];
+
+/**
+ * Whether an env value interpolates key material: it references `secrets.` /
+ * `secrets[`, or it is an expression naming a private key or passphrase. A
+ * literal value that merely contains those words is inert.
+ */
+function interpolatesKeyMaterial(value) {
+	if (/secrets[.[]/.test(value)) return true;
+	return /\$\{\{/.test(value) && /private[-_]?key|passphrase/i.test(value);
+}
+
+/**
  * `${{ ... }}` expressions in a script, scanned quote-aware so a `}}` inside
  * a string literal doesn't end the expression early (a `[^}]*` regex would
  * truncate there and hide whatever follows it).
@@ -337,12 +369,16 @@ function walk(node, path, visit) {
 }
 
 function isEnvNode(entry, filePath) {
-	if (entry.key !== "env" || !entry.val || entry.val.t !== "map") return false;
-	// Only in workflow files, and only at workflow or job level. Step-level
-	// `env:` blocks are the sanctioned way to hand a value to one step's script.
+	if (entry.key !== "env" || !entry.val) return false;
+	// Only in workflow files. Step-level `env:` blocks are the sanctioned way
+	// to hand a value to one step's script; every other env under a job —
+	// workflow level, job level, container, services — is flagged.
 	if (!filePath.includes(`${path.sep}workflows${path.sep}`)) return false;
 	const p = entry.path;
-	return p.length === 1 || (p.length === 3 && p[0] === "jobs");
+	if (p.length === 1) return true;
+	if (p[0] !== "jobs") return false;
+	const isStepEnv = p.length >= 5 && p[p.length - 3] === "steps" && Number.isInteger(p[p.length - 2]);
+	return !isStepEnv;
 }
 
 function scanFile(filePath, text, violations) {
@@ -356,17 +392,41 @@ function scanFile(filePath, text, violations) {
 	walk(root, [], (entry, entryPath) => {
 		entry.path = entryPath;
 		if (isEnvNode(entry, filePath)) {
-			for (const { key, val, line } of entry.val.entries) {
-				const value = val && val.t === "scalar" ? val.value : "";
-				if (/secrets[.[]/.test(value)) {
-					violations.push(`${filePath}:${line}: secrets. or secrets[ in a job-level or workflow-level env: entry '${key}'`);
+			if (entry.val.t === "map") {
+				for (const { key, val, line } of entry.val.entries) {
+					const value = val && val.t === "scalar" ? val.value : "";
+					if (/secrets[.[]/.test(value)) {
+						violations.push(`${filePath}:${line}: secrets. or secrets[ in a job-level or workflow-level env: entry '${key}'`);
+					}
+				}
+			} else if (entry.val.t === "scalar" && /secrets[.[]/.test(entry.val.value)) {
+				violations.push(`${filePath}:${entry.val.line}: secrets. or secrets[ in a job-level or workflow-level env value`);
+			}
+		}
+		// A `uses:` step's env reaches every nested step of the composite it
+		// calls, so it may not carry credentials unless the target is a
+		// token-minting action that resolves them in its own steps.
+		if (entry.key === "steps" && entry.val && entry.val.t === "seq") {
+			for (const step of entry.val.items) {
+				if (!step || step.t !== "map") continue;
+				const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+				if (!usesEntry || ENV_FALLBACK_ALLOWLIST.some((a) => a.match.test(usesEntry.val.value))) continue;
+				const envEntry = step.entries.find((e) => e.key === "env" && e.val && e.val.t === "map");
+				if (!envEntry) continue;
+				for (const { key, val, line } of envEntry.val.entries) {
+					const value = val && val.t === "scalar" ? val.value : "";
+					if (interpolatesKeyMaterial(value)) {
+						violations.push(`${filePath}:${line}: key material in the env of the '${usesEntry.val.value}' step's entry '${key}'`);
+					}
 				}
 			}
 		}
-		if (entry.key === "run" && entry.val && entry.val.t === "scalar") {
+		// `run:` and github-script's `with: script:` are scripts whose `${{ }}`
+		// expressions are interpolated before the interpreter runs.
+		if ((entry.key === "run" || entry.key === "script") && entry.val && entry.val.t === "scalar") {
 			for (const expression of extractExpressions(entry.val.value)) {
 				if (KEY_MATERIAL.test(expression)) {
-					violations.push(`${filePath}:${entry.val.line}: key material in a run: expression '${expression.trim()}'`);
+					violations.push(`${filePath}:${entry.val.line}: key material in a ${entry.key}: expression '${expression.trim()}'`);
 				}
 			}
 		}
@@ -606,6 +666,113 @@ ok(
 	violationsFor("x/.github/workflows/w.yml", bracesInExpressionFixture).length === 1,
 	JSON.stringify(violationsFor("x/.github/workflows/w.yml", bracesInExpressionFixture))
 );
+
+const usesStepEnvFixture = `
+jobs:
+    build:
+        steps:
+            - name: Build and Test
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              env:
+                BOT_APP_PRIVATE_KEY: \${{ secrets.BOT_APP_PRIVATE_KEY }}
+`;
+ok(
+	"fixture: credentials in a uses: step's env are flagged (they reach every nested step)",
+	violationsFor("x/.github/workflows/w.yml", usesStepEnvFixture).length === 1,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", usesStepEnvFixture))
+);
+
+const usesStepEnvAllowlistedFixture = `
+jobs:
+    build:
+        steps:
+            - name: Create App token
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              env:
+                BOT_APP_PRIVATE_KEY: \${{ secrets.BOT_APP_PRIVATE_KEY }}
+`;
+ok(
+	"fixture: credentials in a token-minting step's env are allowed",
+	violationsFor("x/.github/workflows/w.yml", usesStepEnvAllowlistedFixture).length === 0
+);
+
+const usesStepEnvKeyMaterialFixture = `
+jobs:
+    build:
+        steps:
+            - name: Build and Test
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              env:
+                PRIVATE_KEY: \${{ env.BOT_APP_PRIVATE_KEY }}
+`;
+ok(
+	"fixture: key material via an expression in a uses: step's env is flagged",
+	violationsFor("x/.github/workflows/w.yml", usesStepEnvKeyMaterialFixture).length === 1
+);
+
+const flowEnvFixture = `
+jobs:
+    build:
+        env: { BOT_APP_CLIENT_ID: "\${{ secrets.BOT_APP_CLIENT_ID }}" }
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: a flow-mapping job-level env with a secret is flagged",
+	violationsFor("x/.github/workflows/w.yml", flowEnvFixture).length === 1
+);
+
+const wholeEnvExpressionFixture = `
+jobs:
+    build:
+        env: \${{ fromJSON(secrets.ALL_ENV) }}
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok(
+	"fixture: a whole-env expression referencing secrets is flagged",
+	violationsFor("x/.github/workflows/w.yml", wholeEnvExpressionFixture).length === 1
+);
+
+const containerEnvFixture = `
+jobs:
+    build:
+        container:
+            image: node:22
+            env:
+                BOT_APP_CLIENT_ID: \${{ secrets.BOT_APP_CLIENT_ID }}
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok("fixture: a container env with a secret is flagged", violationsFor("x/.github/workflows/w.yml", containerEnvFixture).length === 1);
+
+const servicesEnvFixture = `
+jobs:
+    build:
+        services:
+            db:
+                image: postgres:16
+                env:
+                    POSTGRES_PASSWORD: \${{ secrets.DB_PASSWORD }}
+        steps:
+            - name: Step
+              run: echo hi
+`;
+ok("fixture: a services env with a secret is flagged", violationsFor("x/.github/workflows/w.yml", servicesEnvFixture).length === 1);
+
+const scriptFixture = `
+jobs:
+    build:
+        steps:
+            - uses: actions/github-script@v8
+              with:
+                  script: |
+                      const k = "\${{ secrets.BOT_APP_PRIVATE_KEY }}";
+`;
+ok("fixture: key material in a github-script script: is flagged", violationsFor("x/.github/workflows/w.yml", scriptFixture).length === 1);
 
 // ── Scan the repo ───────────────────────────────────────────────────────────
 
