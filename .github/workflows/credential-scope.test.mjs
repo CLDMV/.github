@@ -1790,20 +1790,24 @@ console.log(`\nScanned ${files.length} YAML files: no secret outside a job-level
 	);
 	const mint = steps.find((st) => /create-app-token/.test(st.entries?.find((e) => e.key === "uses")?.val?.value || ""));
 	const withOf = (k) => mint?.entries.find((e) => e.key === "with" && e.val?.t === "map")?.val.entries.find((e) => e.key === k)?.val?.value;
+	const permissionKeys = (mint?.entries.find((e) => e.key === "with" && e.val?.t === "map")?.val.entries || [])
+		.filter((e) => e.key.startsWith("permission_"))
+		.map((e) => e.key)
+		.sort();
 	ok(
 		"publish's token is exactly contents + pull_requests on this repository",
-		withOf("permission_contents") === "true" &&
+		JSON.stringify(permissionKeys) === JSON.stringify(["permission_contents", "permission_pull_requests"]) &&
+			withOf("permission_contents") === "true" &&
 			withOf("permission_pull_requests") === "true" &&
-			withOf("permission_workflows") == null &&
-			withOf("permission_issues") == null &&
-			withOf("repositories") === "${{ github.repository }}"
+			withOf("repositories") === "${{ github.repository }}",
+		JSON.stringify(permissionKeys)
 	);
-	const pushStep = steps.find((st) => {
+	const pushSteps = steps.filter((st) => {
 		const run = st.entries?.find((e) => e.key === "run")?.val?.value || "";
 		return /\bgit push\b/.test(run);
 	});
-	const pushRun = pushStep ? pushStep.entries.find((e) => e.key === "run").val.value : "";
-	ok("publish has exactly one push step", Boolean(pushStep));
+	ok("publish has exactly one push step", pushSteps.length === 1, `found ${pushSteps.length}`);
+	const pushRun = pushSteps[0] ? pushSteps[0].entries.find((e) => e.key === "run").val.value : "";
 	ok(
 		"the push refspec targets the autofix branch variable, never the integration branch",
 		pushRun.includes("HEAD:refs/heads/${AUTOFIX_BRANCH}") &&
