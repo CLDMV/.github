@@ -187,6 +187,16 @@ eq(
 	"web-flow as AUTHOR (it is committer-only) → fails"
 );
 eq(
+	checkDependabotCommits([depCommit("g".repeat(40), "web-flow", "web-flow")], [...allowed, "web-flow"]).failures[0].reason,
+	"author web-flow is not an allowed bot account",
+	"web-flow in also_for_actors does NOT make it allowed as author"
+);
+eq(
+	checkDependabotCommits([depCommit("i".repeat(40), "Dependabot[Bot]", "Web-Flow")], allowed),
+	{ ok: true, failures: [] },
+	"login case is normalized on both sides"
+);
+eq(
 	checkDependabotCommits([{ sha: "h".repeat(40) }], allowed).failures[0].reason,
 	"author <none> is not an allowed bot account; committer <none> is not an allowed bot account or web-flow; the commit carries no GitHub verification",
 	"a commit with no login info fails on every part"

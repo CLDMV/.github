@@ -245,18 +245,35 @@ export async function postOrUpdateCommitGateComment({ token, owner, repo, prNumb
  * @returns {Promise<{ ok: true, headSha: string, commits: Array<object> } | { ok: false, failures: Array<{ sha: string, reason: string }> }>}
  */
 export async function enforceCommitGate({ token, owner, repo, prNumber, prNodeId, allowedLogins }) {
-	const { items: commits } = await paginate(`/pulls/${prNumber}/commits`, { token, owner, repo });
-	const check = checkDependabotCommits(commits, allowedLogins);
-	if (check.ok) {
-		// The head right now is the head the commits were listed at (list and
-		// read are adjacent); the caller re-reads once more immediately before
-		// approving to close the remaining gap. The listed commits travel with
-		// the result so a caller that acts on them (the redirector's
-		// cherry-pick) acts on exactly the checked set.
-		const live = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
-		return { ok: true, headSha: live?.head?.sha || "", commits };
+	const { items: commits, rateLimitedOut } = await paginate(`/pulls/${prNumber}/commits`, { token, owner, repo });
+	// A rate-limited listing is a PARTIAL listing: an all-allowed prefix must
+	// never approve the PR. Skip — the next run re-checks.
+	if (rateLimitedOut) {
+		console.log(
+			`ℹ️ PR #${prNumber}: the commit listing hit the rate-limit floor after ${commits.length} commits; skipping rather than approving a partially checked PR.`
+		);
+		return { ok: false, rateLimited: true, failures: [] };
 	}
-	await disablePullRequestAutoMerge(token, prNodeId);
-	await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: check.failures, allowedLogins });
-	return { ok: false, failures: check.failures };
+	const check = checkDependabotCommits(commits, allowedLogins);
+	if (!check.ok) {
+		await disablePullRequestAutoMerge(token, prNodeId);
+		await postOrUpdateCommitGateComment({ token, owner, repo, prNumber, failures: check.failures, allowedLogins });
+		return { ok: false, failures: check.failures };
+	}
+	// The head must still be the last listed commit: a push that landed between
+	// the listing and this read means the checked set no longer describes the
+	// PR. Skip — the next run re-checks. The caller re-reads the head once more
+	// immediately before approving and compares it against the last checked
+	// commit, closing the remaining gap.
+	const live = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
+	const headSha = live?.head?.sha || "";
+	if (!headSha || headSha !== (commits[commits.length - 1]?.sha || "")) {
+		console.log(
+			`ℹ️ PR #${prNumber}: the head moved between the commit listing and this read (${(commits[commits.length - 1]?.sha || "?").slice(0, 7)} → ${headSha.slice(0, 7) || "?"}); skipping rather than approving a partially checked PR.`
+		);
+		return { ok: false, moved: true, headSha, commits, failures: [] };
+	}
+	// The listed commits travel with the result so a caller that acts on them
+	// (the redirector's cherry-pick) acts on exactly the checked set.
+	return { ok: true, headSha, commits };
 }

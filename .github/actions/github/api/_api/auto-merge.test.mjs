@@ -123,6 +123,63 @@ try {
 		"one gate comment names the failing commit"
 	);
 
+	console.log("enforceCommitGate, head moved between listing and read:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) return json(200, [depCommit(SHA)]);
+		if (method === "GET" && url.endsWith("/pulls/1")) return json(200, { number: 1, head: { sha: OTHER_SHA }, node_id: NODE_ID });
+		if (url === "https://api.github.com/graphql")
+			return json(200, { data: { disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } } });
+		if (method === "GET" && url.includes("/issues/1/comments")) return json(200, []);
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const moved = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"]
+	});
+	eq(moved.ok, false, "a head that no longer matches the last listed commit fails the gate");
+	eq(moved.moved, true, "…as a moved-head skip, not a check failure");
+	eq(
+		calls.some((c) => c.url === "https://api.github.com/graphql"),
+		false,
+		"auto-merge is NOT turned off for a moved head"
+	);
+	eq(
+		calls.some((c) => c.method === "POST" && c.url.includes("/issues/1/comments")),
+		false,
+		"no gate comment for a moved head"
+	);
+
+	console.log("enforceCommitGate, rate-limited partial listing:");
+	calls = [];
+	respond = ({ method, url }) => {
+		if (method === "GET" && url.includes("/pulls/1/commits")) {
+			// A full page with the rate-limit floor hit: paginate aborts with a
+			// PARTIAL listing.
+			return new Response(JSON.stringify(Array.from({ length: 100 }, (_, i) => depCommit((i % 16).toString(16).repeat(40)))), {
+				status: 200,
+				headers: { "content-type": "application/json", "x-ratelimit-remaining": "5" }
+			});
+		}
+		if (method === "GET" && url.endsWith("/pulls/1")) return json(200, { number: 1, head: { sha: SHA }, node_id: NODE_ID });
+		throw new Error(`unexpected ${method} ${url}`);
+	};
+	const limited = await enforceCommitGate({
+		token: "t",
+		owner: OWNER,
+		repo: REPO,
+		prNumber: 1,
+		prNodeId: NODE_ID,
+		allowedLogins: ["dependabot[bot]"]
+	});
+	eq(limited.ok, false, "a rate-limited partial listing never passes the gate");
+	eq(limited.rateLimited, true, "…reported as rate-limited");
+	eq(limited.commits, undefined, "…and carries no commit set to act on");
+
 	console.log("enforceCommitGate, passing check:");
 	calls = [];
 	respond = ({ method, url }) => {

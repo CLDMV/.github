@@ -29,7 +29,7 @@ try {
 		"dependabot[bot]",
 		...alsoActorsRaw
 			.split(",")
-			.map((s) => s.trim())
+			.map((s) => s.trim().toLowerCase())
 			.filter(Boolean)
 	];
 
@@ -44,7 +44,7 @@ try {
 		process.exit(0);
 	}
 
-	const author = pr.user?.login || "";
+	const author = (pr.user?.login || "").toLowerCase();
 	if (!exemptActors.includes(author)) {
 		console.log(`ℹ️ PR author ${author} not in auto-merge list (${exemptActors.join(", ")}); skipping.`);
 		process.exit(0);
@@ -122,6 +122,15 @@ try {
 		allowedLogins: exemptActors
 	});
 	if (!gate.ok) {
+		// A rate-limited listing or a head that moved between the listing and
+		// the gate's read leaves the PR only PARTIALLY checked: skip without
+		// approving — the next run re-checks. A genuine check failure has
+		// already turned auto-merge off and posted the gate comment.
+		if (gate.rateLimited || gate.moved) {
+			console.log(`⏭️  PR #${prNumber}: the commit check is incomplete; skipping — the next run re-checks.`);
+			appendSummary(`ℹ️ PR #${prNumber}: commit check incomplete; nothing approved this run.`);
+			process.exit(0);
+		}
 		const names = gate.failures.map((f) => `\`${f.sha}\``).join(", ");
 		console.log(
 			`⏭️  PR #${prNumber}: not every commit comes from an allowed bot account (${gate.failures.length} failing) — nothing approved.`
@@ -133,13 +142,15 @@ try {
 	}
 
 	// Approve exactly the head the gate checked: re-read the head right before
-	// approving. If it moved since the commits were listed, skip — the next
-	// synchronize run re-checks the new commits.
+	// approving and compare it against the LAST CHECKED commit. If it moved
+	// since the commits were listed, skip — the next synchronize run re-checks
+	// the new commits.
 	const freshPr = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
 	const headSha = freshPr?.head?.sha || "";
-	if (!headSha || headSha !== gate.headSha) {
+	const checkedHead = gate.commits[gate.commits.length - 1]?.sha || "";
+	if (!headSha || headSha !== checkedHead) {
 		console.log(
-			`ℹ️ PR #${prNumber} head moved while checking (${(gate.headSha || "?").slice(0, 7)} → ${headSha.slice(0, 7) || "?"}); skipping — the next run re-checks.`
+			`ℹ️ PR #${prNumber} head moved while checking (${checkedHead.slice(0, 7) || "?"} → ${headSha.slice(0, 7) || "?"}); skipping — the next run re-checks.`
 		);
 		appendSummary(`ℹ️ PR #${prNumber}: head moved during the check; nothing approved this run.`);
 		process.exit(0);

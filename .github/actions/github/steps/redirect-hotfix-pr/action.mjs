@@ -372,7 +372,7 @@ async function cherryPickOntoBranch({ remoteUrl, targetBase, branch, prNumber, c
 	return { ok: true, branch, headSha };
 }
 
-async function main() {
+export async function main() {
 	const token = process.env.GITHUB_TOKEN || getInput("github-token", { required: true });
 	const prNumber = getInput("pr-number", { required: true });
 	const targetBase = getInput("target-base") || "hotfixes";

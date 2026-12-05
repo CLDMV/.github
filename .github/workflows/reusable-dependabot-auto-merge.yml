@@ -77,7 +77,7 @@ jobs:
                   ALLOWED_ACTORS: dependabot[bot],${{ inputs.also_for_actors }}
               run: |
                   set -euo pipefail
-                  ALLOWED_ACTORS=$(printf '%s' "$ALLOWED_ACTORS" | tr -d ' ')
+                  ALLOWED_ACTORS=$(printf '%s' "$ALLOWED_ACTORS" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
                   if [ -z "$ACTOR" ] || [ -z "$TRIGGERING_ACTOR" ]; then
                       echo "::notice::Dependabot auto-merge skipped: the actor or triggering actor is missing (actor='${ACTOR}', triggering actor='${TRIGGERING_ACTOR}')."
                       echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -85,6 +85,7 @@ jobs:
                   fi
                   ok=true
                   for who in "$ACTOR" "$TRIGGERING_ACTOR"; do
+                      who=$(printf '%s' "$who" | tr '[:upper:]' '[:lower:]')
                       case ",$ALLOWED_ACTORS," in
                           *",$who,"*) ;;
                           *) ok=false ;;
