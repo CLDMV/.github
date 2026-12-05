@@ -145,6 +145,9 @@ jobs:
               uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
               with:
                   node-version: ${{ inputs.node_version }}
+                  # This job mints the branch-mode App token: no package-manager
+                  # cache an unprivileged job could have written is restored here.
+                  package-manager-cache: "false"
 
             - name: Install
               uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4

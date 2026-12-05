@@ -39,6 +39,7 @@ const actionsDir = path.join(here, "..", "actions");
 // ── Workflow YAML parsing (shared parser: yaml-subset.mjs) ──────────────────
 
 import { parseYaml } from "./yaml-subset.mjs";
+import { literalWith, stepExcludedByInputs } from "./step-inputs.mjs";
 
 // ── Credential-scope checks over the parsed tree ────────────────────────────
 
@@ -225,6 +226,275 @@ function scanFile(filePath, text, violations) {
 	checkPersistedCredentials(filePath, root, violations);
 	checkIdTokenRepoCode(filePath, root, violations);
 	checkPackPublishIgnoreScripts(filePath, root, violations);
+	checkCacheInCredentialJobs(filePath, root, violations);
+	checkArtifactExecutionInCredentialJobs(filePath, root, violations);
+}
+
+/**
+ * Like collectSteps, but follows each composite only into the steps that can
+ * run for the literal inputs its caller passes: a composite with two modes
+ * contributes only the steps of the mode the job calls it in. Used by rules
+ * R3 and R4, which judge what a job actually executes.
+ * @private
+ */
+function collectReachableSteps(steps, visited, out, callerInputs = {}) {
+	for (const step of steps || []) {
+		if (!step || step.t !== "map") continue;
+		if (stepExcludedByInputs(step, callerInputs)) continue;
+		out.push({ step });
+		const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+		const uses = usesEntry ? usesEntry.val.value : "";
+		if (/\.github\/workflows\//.test(uses)) continue; // a called workflow's own jobs are scanned directly
+		const inner = actionSteps(uses);
+		if (!inner) continue;
+		const inputs = literalWith(step);
+		// Keyed on the inputs too: one composite called in two modes runs different steps each time.
+		const key = `${uses}\0${JSON.stringify(inputs)}`;
+		if (visited.has(key)) continue;
+		visited.add(key);
+		collectReachableSteps(inner, visited, out, inputs);
+	}
+}
+
+/**
+ * A shared notion of "this job holds a credential": a write scope granted to
+ * it (or the workflow), secrets referenced anywhere in it, or a token-minting
+ * step inside it. Used by rules R3 and R4.
+ * @private
+ */
+function jobHoldsCredential(job, all, granted, root) {
+	if (granted.has("id-token") || granted.size > 0) return true;
+	// The token-mint check looks at the JOB'S OWN steps only: a mint nested
+	// inside the umbrella workspace-install composite is that action's own
+	// read-only fetch token, env-scoped to it, not a credential the job's
+	// other steps can reach.
+	const ownSteps = (job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq")?.val.items || []).filter(
+		(step) => step && step.t === "map"
+	);
+	if (
+		ownSteps.some((step) =>
+			step.entries.some((e) => e.key === "uses" && e.val && e.val.t === "scalar" && /create-(github-)?app-token/.test(e.val.value))
+		)
+	)
+		return true;
+	// A job-level or workflow-level env: block that references secrets is a
+	// credential the whole job can reach.
+	const envNodeMentions = (node) => {
+		if (!node || typeof node !== "object") return false;
+		if (node.t === "scalar") return /secrets[.[]/.test(node.value || "");
+		if (node.t === "map") return node.entries.some(({ val }) => envNodeMentions(val));
+		if (node.t === "seq") return node.items.some(envNodeMentions);
+		return false;
+	};
+	const jobEnv = job.entries.find((e) => e.key === "env");
+	const wfEnv = root.entries.find((e) => e.key === "env");
+	if (envNodeMentions(jobEnv?.val) || envNodeMentions(wfEnv?.val)) return true;
+	// The umbrella workspace-install step's App credentials are scoped to that
+	// action alone (it fetches other repos read-only through env-based git
+	// auth, and the workspace install's environment filter drops everything
+	// naming a credential — PRIVATE_KEY, PASSPHRASE, _TOKEN — so the pnpm
+	// child never sees the key); they do not make the whole job a credential
+	// holder for these rules — the caches and artifacts the job uses stay its own.
+	const installSteps = new Set(
+		all
+			.filter(({ step }) =>
+				step.entries.some((e) => e.key === "uses" && e.val && e.val.t === "scalar" && /workspace-install@/.test(e.val.value))
+			)
+			.map(({ step }) => step)
+	);
+	const mentionsOutside = (node) => {
+		if (!node || typeof node !== "object") return false;
+		if (node.t === "scalar") return /secrets[.[]/.test(node.value || "");
+		if (node.t === "map") return node.entries.some(({ val }) => mentionsOutside(val));
+		if (node.t === "seq") return node.items.some(mentionsOutside);
+		return false;
+	};
+	for (const { step } of all) {
+		if (installSteps.has(step)) continue;
+		if (mentionsOutside(step)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * R3 findings that are accepted, with the reason. Keyed like the
+ * persisted-credentials allowlist. An entry that no longer matches a live
+ * violation fails the run.
+ * @private
+ */
+const CACHE_CREDENTIAL_ALLOWLIST = [
+	// The build legs (build-and-test, bundle-size, extra-os) and the
+	// single-job publishers below restore and save their caches in the same job
+	// that runs the build, so no unprivileged job in their runs writes what
+	// they restore.
+	{
+		match: /^reusable-build-and-test\.yml:build-and-test$/,
+		reason: "the build leg restores and saves its cache in the same job that runs the build — no unprivileged job in that run writes it"
+	},
+	{
+		match: /^reusable-bundle-size\.yml:build-base$/,
+		reason: "the cache is restored and saved in the same job that runs the build; no unprivileged job in that run writes it"
+	},
+	{
+		match: /^reusable-bundle-size\.yml:build-head$/,
+		reason: "the cache is restored and saved in the same job that runs the build; no unprivileged job in that run writes it"
+	},
+	{
+		match: /^workflow-ci\.yml:extra-os$/,
+		reason: "the cache is restored and saved in the same job that runs the build; no unprivileged job in that run writes it"
+	},
+	{
+		match: /^workflow-docker-publish\.yml:build-and-push$/,
+		reason: "the docker build restores the node cache in the same job that builds the image; no unprivileged job in that run writes it"
+	},
+	{
+		match: /^workflow-sync-org-labels\.yml:sync-labels$/,
+		reason: "the label sync restores the node cache in the same job that runs the scripts; no unprivileged job in that run writes it"
+	}
+];
+
+/** Fails the run when an R3 allowlist entry no longer matches a live violation. */
+function checkDeadCacheAllowlistEntries(violations) {
+	for (const entry of CACHE_CREDENTIAL_ALLOWLIST) {
+		if (!entry.used) violations.push(`stale cache-credential allowlist entry: ${entry.match} (${entry.reason})`);
+	}
+}
+
+/**
+ * Rule R3: a job that holds a credential restores no cache an unprivileged
+ * job could have written — no actions/cache, no build-cache step, no
+ * setup-node with a `cache:` input.
+ * @private
+ */
+function checkCacheInCredentialJobs(filePath, root, violations) {
+	const workflowLevel = root.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+	const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+	if (!jobs) return;
+	for (const { key: jobName, val: job } of jobs.val.entries) {
+		if (!job || job.t !== "map") continue;
+		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+		if (!stepsEntry) continue;
+		const all = [];
+		collectReachableSteps(stepsEntry.val.items, new Set(), all);
+		if (!jobHoldsCredential(job, all, grantedScopes(job, workflowLevel), root)) continue;
+		for (const { step } of all) {
+			const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+			const uses = usesEntry ? usesEntry.val.value : "";
+			let violation = "";
+			if (/actions\/cache(@|\/restore@)|steps\/build-cache@/.test(uses)) {
+				violation = `${filePath}: job '${jobName}' restores a cache (actions/cache or build-cache) while holding a credential`;
+			} else if (/setup-node@/.test(uses)) {
+				const withEntry = step.entries.find((e) => e.key === "with" && e.val && e.val.t === "map");
+				const withNode = withEntry ? withEntry.val : null;
+				const cacheEntry = withNode && withNode.entries.find((e) => e.key === "cache" && e.val && e.val.t === "scalar");
+				const pmCache = withNode && withNode.entries.find((e) => e.key === "package-manager-cache" && e.val && e.val.t === "scalar");
+				// setup-node restores the package-manager cache whenever the
+				// input is left on (default true) or set explicitly with
+				// `cache:`; a credential job must turn both off.
+				// An inner step's `${{ inputs.… }}` inherits the caller's value, which was checked at the outer step.
+				const pmCacheOn = !pmCache || (pmCache.val.value.trim() !== "false" && !/^\$\{\{\s*inputs\./.test(pmCache.val.value.trim()));
+				if ((cacheEntry && cacheEntry.val.value.trim() && cacheEntry.val.value.trim() !== "''") || pmCacheOn) {
+					violation = `${filePath}: job '${jobName}' restores the setup-node package cache while holding a credential (set package-manager-cache: false)`;
+				}
+			}
+			if (!violation) continue;
+			const allowed = CACHE_CREDENTIAL_ALLOWLIST.find((a) => a.match.test(`${path.relative(here, filePath)}:${jobName}`));
+			if (allowed) {
+				allowed.used = true;
+				continue;
+			}
+			violations.push(violation);
+		}
+	}
+}
+
+/**
+ * R4 findings that are accepted, with the reason. An entry that no longer
+ * matches a live violation fails the run.
+ * @private
+ */
+const ARTIFACT_CREDENTIAL_ALLOWLIST = [];
+
+/** Fails the run when an R4 allowlist entry no longer matches a live violation. */
+function checkDeadArtifactAllowlistEntries(violations) {
+	for (const entry of ARTIFACT_CREDENTIAL_ALLOWLIST) {
+		if (!entry.used) violations.push(`stale artifact-credential allowlist entry: ${entry.match} (${entry.reason})`);
+	}
+}
+
+/**
+ * Rule R4: in a job that holds a credential, nothing after a
+ * `download-artifact` step may execute from the downloaded path — the
+ * artifact is data. Flags an interpreter or package-manager invocation whose
+ * argument sits inside the download path, or a local `uses: ./<downloaded>`.
+ * @private
+ */
+function checkArtifactExecutionInCredentialJobs(filePath, root, violations) {
+	const workflowLevel = root.entries.find((e) => e.key === "permissions" && e.val && e.val.t === "map");
+	const jobs = root.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map");
+	if (!jobs) return;
+	for (const { key: jobName, val: job } of jobs.val.entries) {
+		if (!job || job.t !== "map") continue;
+		const stepsEntry = job.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq");
+		if (!stepsEntry) continue;
+		const all = [];
+		collectReachableSteps(stepsEntry.val.items, new Set(), all);
+		if (!jobHoldsCredential(job, all, grantedScopes(job, workflowLevel), root)) continue;
+		let downloadPaths = [];
+		let seenDownload = false;
+		for (const { step } of all) {
+			const usesEntry = step.entries.find((e) => e.key === "uses" && e.val && e.val.t === "scalar");
+			const uses = usesEntry ? usesEntry.val.value : "";
+			if (/download-artifact@/.test(uses)) {
+				seenDownload = true;
+				const withEntry = step.entries.find((e) => e.key === "with" && e.val && e.val.t === "map");
+				const pathEntry = withEntry && withEntry.val.entries.find((e) => e.key === "path" && e.val && e.val.t === "scalar");
+				const downloadPath = pathEntry ? pathEntry.val.value.trim() : "";
+				// The workspace root (the download default) is tracked too: an
+				// artifact downloaded to the root is exactly as untrusted.
+				downloadPaths.push(downloadPath || ".");
+				continue;
+			}
+			if (!seenDownload || downloadPaths.length === 0) continue;
+			const inDownloaded = (text) =>
+				downloadPaths.some((p) => {
+					const base = String(p).replace(/\/+$/, "");
+					return text.includes(`${base}/`) || text.includes(`"${base}"`) || text.includes(`'${base}'`);
+				});
+			const runEntry = step.entries.find((e) => e.key === "run" && e.val && e.val.t === "scalar");
+			let violation = "";
+			if (runEntry && inDownloaded(runEntry.val.value)) {
+				for (const line of runEntry.val.value.split("\n")) {
+					if (line.trim().startsWith("#")) continue;
+					// An interpreter invocation touching the download path, OR the
+					// downloaded file itself as the command word (`./dl/x`,
+					// `"$DIR"/x`, "${{ runner.temp }}/…/x`).
+					const command = line.trim().split(/\s+/)[0] || "";
+					const direct = inDownloaded(command) || inDownloaded(command.replace(/^["']|["']$/g, ""));
+					if (
+						(/\b(?:node|bash|sh|npm|npx|pnpm|yarn|make|python3?|bun|deno|source|git)\s/.test(line) || direct) &&
+						(inDownloaded(line) || direct)
+					) {
+						violation = `${filePath}: job '${jobName}' executes from the downloaded artifact path (${downloadPaths.join(", ")}) while holding a credential`;
+						break;
+					}
+				}
+			}
+			if (usesEntry && /^\.\//.test(uses) && inDownloaded(uses)) {
+				violation = `${filePath}: job '${jobName}' runs a local action from the downloaded artifact path (${downloadPaths.join(", ")}) while holding a credential`;
+			}
+			if (violation) {
+				const allowed = ARTIFACT_CREDENTIAL_ALLOWLIST.find((a) => a.match.test(`${path.relative(here, filePath)}:${jobName}`));
+				if (allowed) {
+					allowed.used = true;
+					continue;
+				}
+				violations.push(violation);
+			}
+		}
+	}
 }
 
 /** Fails the run when an allowlist entry no longer matches any violating job. */
@@ -268,10 +538,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 	{
 		match: /^reusable-bundle-size\.yml:build-head$/,
 		reason: "installs and builds the package to measure its bundle size with a persisted checkout; the job pushes nothing"
-	},
-	{
-		match: /^reusable-coverage-pr-comment\.yml:coverage-pr-comment$/,
-		reason: "installs, builds and runs coverage with a persisted checkout; the PR comment posts with its own App token"
 	},
 	{
 		match: /^reusable-publishing\.yml:publish-extras$/,
@@ -878,7 +1144,7 @@ jobs:
 `;
 ok(
 	"fixture: credentials in a uses: step's env are flagged (they reach every nested step)",
-	violationsFor("x/.github/workflows/w.yml", usesStepEnvFixture).length === 1,
+	violationsFor("x/.github/workflows/w.yml", usesStepEnvFixture).some((v) => v.includes("key material in the env")),
 	JSON.stringify(violationsFor("x/.github/workflows/w.yml", usesStepEnvFixture))
 );
 
@@ -984,8 +1250,263 @@ jobs:
 `;
 ok(
 	"fixture: a scalar env value carrying key material on a uses: step is flagged",
-	violationsFor("x/.github/workflows/w.yml", usesStepEnvScalarFixture).length === 1,
+	violationsFor("x/.github/workflows/w.yml", usesStepEnvScalarFixture).some((v) => v.includes("key material in the env")),
 	JSON.stringify(violationsFor("x/.github/workflows/w.yml", usesStepEnvScalarFixture))
+);
+
+const cacheCredentialFixture = `
+on:
+    workflow_call:
+permissions:
+    contents: read
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Cache
+              uses: actions/cache@v4
+              with:
+                  path: ~/.cache
+                  key: k
+            - name: Node
+              uses: actions/setup-node@v6
+              with:
+                  node-version: lts/*
+                  cache: npm
+`;
+ok(
+	"fixture: a job holding a credential restoring actions/cache and the setup-node cache is flagged",
+	violationsFor("x/.github/workflows/w.yml", cacheCredentialFixture).filter((v) => v.includes("while holding a credential")).length === 2,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", cacheCredentialFixture))
+);
+
+const cacheUnprivilegedFixture = `
+on:
+    workflow_call:
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Cache
+              uses: actions/cache@v4
+              with:
+                  path: ~/.cache
+                  key: k
+`;
+ok(
+	"fixture: a job with no credential may restore caches",
+	violationsFor("x/.github/workflows/w.yml", cacheUnprivilegedFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", cacheUnprivilegedFixture))
+);
+
+const cacheNoCacheInputFixture = `
+on:
+    workflow_call:
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Node
+              uses: actions/setup-node@v6
+              with:
+                  node-version: lts/*
+`;
+ok(
+	"fixture: setup-node with no cache input still auto-caches (v5+ default)",
+	violationsFor("x/.github/workflows/w.yml", cacheNoCacheInputFixture).some((v) => v.includes("set package-manager-cache: false")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", cacheNoCacheInputFixture))
+);
+
+const cacheDisabledFixture = `
+on:
+    workflow_call:
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Node
+              uses: actions/setup-node@v6
+              with:
+                  node-version: lts/*
+                  package-manager-cache: "false"
+`;
+ok(
+	"fixture: package-manager-cache: false disables the auto-cache",
+	violationsFor("x/.github/workflows/w.yml", cacheDisabledFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", cacheDisabledFixture))
+);
+
+const modeFixture = (mode) => `
+on:
+    workflow_call:
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Release PR
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
+              with:
+                  mode: ${mode}
+                  build-command: npm run build
+                  build-cache-paths: dist
+`;
+ok(
+	"fixture: a credential job calling a two-mode composite in its cache-free mode is not flagged",
+	!violationsFor("x/.github/workflows/w.yml", modeFixture("publish")).some((v) => v.includes("while holding a credential")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", modeFixture("publish")))
+);
+ok(
+	"fixture: the same composite called in its caching mode is flagged",
+	violationsFor("x/.github/workflows/w.yml", modeFixture("prepare")).some((v) =>
+		v.includes("restores a cache (actions/cache or build-cache)")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", modeFixture("prepare")))
+);
+
+const artifactExecutionFixture = `
+on:
+    workflow_call:
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Download
+              uses: actions/download-artifact@v7
+              with:
+                  name: patch
+                  path: artifact
+            - name: Run the downloaded thing
+              run: node artifact/apply.mjs
+`;
+ok(
+	"fixture: executing from the downloaded artifact path in a credential job is flagged",
+	violationsFor("x/.github/workflows/w.yml", artifactExecutionFixture).some((v) =>
+		v.includes("executes from the downloaded artifact path")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", artifactExecutionFixture))
+);
+
+const artifactDirectExecFixture = `
+on:
+    workflow_call:
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Download
+              uses: actions/download-artifact@v7
+              with:
+                  name: tool
+                  path: dl
+            - name: Run the downloaded tool directly
+              run: ./dl/tool.sh
+`;
+ok(
+	"fixture: executing a downloaded file as the command word is flagged",
+	violationsFor("x/.github/workflows/w.yml", artifactDirectExecFixture).some((v) =>
+		v.includes("executes from the downloaded artifact path")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", artifactDirectExecFixture))
+);
+
+const cacheRestoreFixture = `
+on:
+    workflow_call:
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Restore
+              uses: actions/cache/restore@v4
+              with:
+                  path: ~/.cache
+                  key: k
+`;
+ok(
+	"fixture: actions/cache/restore in a credential job is flagged",
+	violationsFor("x/.github/workflows/w.yml", cacheRestoreFixture).some((v) =>
+		v.includes("restores a cache (actions/cache or build-cache)")
+	),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", cacheRestoreFixture))
+);
+
+const jobEnvSecretFixture = `
+on:
+    workflow_call:
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        env:
+            BOT_APP_PRIVATE_KEY: \${{ secrets.BOT_APP_PRIVATE_KEY }}
+        steps:
+            - name: Cache
+              uses: actions/cache@v4
+              with:
+                  path: ~/.cache
+                  key: k
+`;
+ok(
+	"fixture: a job-level env block referencing secrets makes the job a credential holder",
+	violationsFor("x/.github/workflows/w.yml", jobEnvSecretFixture).some((v) => v.includes("while holding a credential")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", jobEnvSecretFixture))
+);
+
+const wfEnvSecretFixture = `
+on:
+    workflow_call:
+env:
+    BOT_APP_PRIVATE_KEY: \${{ secrets.BOT_APP_PRIVATE_KEY }}
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Cache
+              uses: actions/cache@v4
+              with:
+                  path: ~/.cache
+                  key: k
+`;
+ok(
+	"fixture: a workflow-level env block referencing secrets makes the job a credential holder",
+	violationsFor("x/.github/workflows/w.yml", wfEnvSecretFixture).some((v) => v.includes("while holding a credential")),
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", wfEnvSecretFixture))
+);
+
+const artifactDataOnlyFixture = `
+on:
+    workflow_call:
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Download
+              uses: actions/download-artifact@v7
+              with:
+                  name: patch
+                  path: patch
+            - name: Read it as data
+              run: wc -c patch/lint-format.patch
+`;
+ok(
+	"fixture: reading the artifact as data (no interpreter on its path) passes",
+	violationsFor("x/.github/workflows/w.yml", artifactDataOnlyFixture).length === 0,
+	JSON.stringify(violationsFor("x/.github/workflows/w.yml", artifactDataOnlyFixture))
 );
 
 const idTokenRepoCodeFixture = `
@@ -1461,6 +1982,8 @@ for (const file of files) scanFile(file, readFileSync(file, "utf8"), violations)
 checkReusablePermissionSubsets(violations);
 checkDeadAllowlistEntries(violations);
 checkDeadIdTokenAllowlistEntries(violations);
+checkDeadCacheAllowlistEntries(violations);
+checkDeadArtifactAllowlistEntries(violations);
 
 if (violations.length) {
 	console.log(`\n${violations.length} credential-scope violation(s):`);
@@ -1468,6 +1991,59 @@ if (violations.length) {
 }
 assert.equal(violations.length, 0, "no credential outside the token-minting steps");
 console.log(`\nScanned ${files.length} YAML files: no secret outside a job-level env or a run: expression`);
+
+// ── The lint/format publish job ─────────────────────────────────────────────
+// The publish job holds the only mint in the lint-format flow; its shape is
+// pinned here: no repo code, an exactly-scoped token, and a push that can
+// only ever target the autofix branch — never the integration branch.
+{
+	const lintRoot = parseYaml(readFileSync(path.join(here, "reusable-lint-format.yml"), "utf8"));
+	const lintJobs = lintRoot.entries.find((e) => e.key === "jobs" && e.val && e.val.t === "map").val.entries;
+	const publish = lintJobs.find((j) => j.key === "publish");
+	ok("the lint-format workflow has a publish job (no commit job)", Boolean(publish) && !lintJobs.some((j) => j.key === "commit"));
+	const steps = publish.val.entries.find((e) => e.key === "steps" && e.val && e.val.t === "seq").val.items;
+	ok(
+		"publish runs no install, no setup-node cache, no repo script",
+		!steps.some((st) => {
+			const uses = st.entries?.find((e) => e.key === "uses")?.val?.value || "";
+			return /install-dependencies|setup-node|workspace-install|build-project/.test(uses);
+		}) &&
+			!steps.some((st) => {
+				const run = st.entries?.find((e) => e.key === "run")?.val?.value || "";
+				return /npm (ci|install|run|test)|eval /.test(run);
+			})
+	);
+	const mint = steps.find((st) => /create-app-token/.test(st.entries?.find((e) => e.key === "uses")?.val?.value || ""));
+	const withOf = (k) => mint?.entries.find((e) => e.key === "with" && e.val?.t === "map")?.val.entries.find((e) => e.key === k)?.val?.value;
+	const permissionKeys = (mint?.entries.find((e) => e.key === "with" && e.val?.t === "map")?.val.entries || [])
+		.filter((e) => e.key.startsWith("permission_"))
+		.map((e) => e.key)
+		.sort();
+	ok(
+		"publish's token is exactly contents + pull_requests on this repository",
+		JSON.stringify(permissionKeys) === JSON.stringify(["permission_contents", "permission_pull_requests"]) &&
+			withOf("permission_contents") === "true" &&
+			withOf("permission_pull_requests") === "true" &&
+			withOf("repositories") === "${{ github.repository }}",
+		JSON.stringify(permissionKeys)
+	);
+	const pushSteps = steps.filter((st) => {
+		const run = st.entries?.find((e) => e.key === "run")?.val?.value || "";
+		return /\bgit push\b/.test(run);
+	});
+	ok("publish has exactly one push step", pushSteps.length === 1, `found ${pushSteps.length}`);
+	const pushRun = pushSteps[0] ? pushSteps[0].entries.find((e) => e.key === "run").val.value : "";
+	ok(
+		"the push refspec targets the autofix branch variable, never the integration branch",
+		pushRun.includes("HEAD:refs/heads/${AUTOFIX_BRANCH}") &&
+			!pushRun.includes("refs/heads/${BRANCH}") &&
+			!pushRun.includes("HEAD:refs/heads/${GITHUB_REF_NAME}"),
+		pushRun
+			.split("\n")
+			.filter((l) => l.includes("git push"))
+			.join(" | ")
+	);
+}
 
 if (failures) {
 	console.log(`\n${failures} fixture failure(s)`);

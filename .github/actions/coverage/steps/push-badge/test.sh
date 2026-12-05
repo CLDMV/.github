@@ -9,18 +9,22 @@ cat > "$W/fakegpg" <<'G'
 cat >/dev/null; echo "[GNUPG:] SIG_CREATED D 1 8 00 0 0" >&2; printf -- "-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----\n"
 G
 chmod +x "$W/fakegpg"
-export GIT_CONFIG_GLOBAL="$W/gitconfig"
-git config --global url."$W/remote.git".insteadOf "https://x-access-token:tok@github.com/o/r.git"
-# A bare origin must never be used for the fetch: the token-bearing remote is
-# the only authenticated path (the workspace install removes persisted checkout
-# credentials before this action runs). Redirect the tokenless URL to a dead
-# local path so any bare-origin fetch fails loudly instead of silently.
-git config --global url."$W/dead.git".insteadOf "https://github.com/"
-git config --global gpg.program "$W/fakegpg"
-git config --global init.defaultBranch master
+# The action authenticates through git's environment-based configuration
+# (GIT_CONFIG_* extraheader for https://github.com), reads no global or
+# system git config, and never writes a token into a remote URL or config
+# file. The URL rewrite and the stub signer therefore travel as per-command
+# config entries (GIT_CONFIG_COUNT), which the action's env-nulling of the
+# global config does not touch.
+export GIT_CONFIG_COUNT=2
+export GIT_CONFIG_KEY_0="url.$W/remote.git.insteadOf"
+export GIT_CONFIG_VALUE_0="https://github.com/o/r.git"
+export GIT_CONFIG_KEY_1="gpg.program"
+export GIT_CONFIG_VALUE_1="$W/fakegpg"
 run() { # $1 workdir, then NAME=VALUE inputs
   local d="$1"; shift
-  ( cd "$d" && env BOT_TOKEN=tok RUNNER_TEMP="$W/tmp" INPUT_REPOSITORY=o/r 'INPUT_BOT-NAME=bot' 'INPUT_BOT-EMAIL=b@x' "$@" node "$ACTION" )
+  # The signing key travels as an explicit input: a clean CI pod has no key
+  # in the runner user's keyring, and the fake signer's key id is not in it.
+  ( cd "$d" && env BOT_TOKEN=tok RUNNER_TEMP="$W/tmp" INPUT_REPOSITORY=o/r 'INPUT_BOT-NAME=bot' 'INPUT_BOT-EMAIL=b@x' 'INPUT_SIGNING-KEY=FAKEKEY0000000000' "$@" node "$ACTION" )
 }
 mkdir -p "$W/tmp"
 mk() { local d="$W/$1"; git init -q "$d"; (cd "$d"; git config user.name t; git config user.email t@x; git commit -q --allow-empty -m init; git remote add origin https://github.com/o/r.git; echo '{"x":1}' > badge.json); echo "$d"; }
@@ -52,8 +56,26 @@ echo "ok 3 - unchanged badge+index skips the commit"
 
 # 4. bad index filename rejected
 d=$(mk e)
-if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=x' 'INPUT_INDEX-FILENAME=../evil.json' >"$W/out4" 2>&1; then echo "FAIL 4"; exit 1; fi
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=x' 'INPUT_INDEX-FILENAME=../outside.json' >"$W/out4" 2>&1; then echo "FAIL 4"; exit 1; fi
 echo "ok 4 - path-like index filename rejected"
+
+# 4b. the index path is a directory → skipped, badge only (no race-shaped
+# exists/stat error; read through one descriptor)
+d=$(mk e2); mkdir -p "$d/coverage/coverage-index.json"
+tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
+run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' > "$W/out4b"
+grep -q "not a regular file" "$W/out4b" || { echo "FAIL 4b msg"; cat "$W/out4b"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4b: the badges branch moved"; exit 1; }
+echo "ok 4b - directory at the index path skipped"
+
+# 4c. an oversized index → the cap error, before anything is read
+d=$(mk e3); mkdir -p "$d/coverage"; head -c 1000001 /dev/zero | tr '\0' 'x' > "$d/coverage/coverage-index.json"
+tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
+grep -q "exceeds the 1000000-byte size cap" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4c: the badges branch moved"; exit 1; }
+echo "ok 4c - oversized index refused"
+
 # 5. tests failed → "tests failing" badge (no number) + index
 d=$(mk f); mkdir -p "$d/coverage"; echo '{"src/b.mjs":["u.test.mjs"]}' > "$d/coverage/coverage-index.json"; rm "$d/badge.json"
 run "$d" 'INPUT_BADGE-FILENAME=coverage-next.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-FILENAME=coverage-index-next.json' 'INPUT_TESTS-FAILED=true'
@@ -77,9 +99,9 @@ run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverag
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$before" ] || { echo "FAIL 7: committed"; exit 1; }
 grep -q "nothing to do" "$W/out7" || { echo "FAIL 7: no message"; exit 1; }
 echo "ok 7 - publish-badge false with no index is a no-op"
-# 8. badges exists upstream but the checkout has no usable credential: the
-#    fetch must go through the token remote and land on the existing tip, not
-#    orphan and collide.
+# 8. badges exists upstream: the fetch goes through the env-authenticated
+#    remote and lands on the existing tip, not orphan and collide. The temp
+#    work repo must also carry no hooks path from any checkout.
 seed="$W/seed"; git init -q "$seed"; (
   cd "$seed"; git config user.name t; git config user.email t@x
   git checkout -q --orphan badges; (git rm -q -rf . 2>/dev/null || true); echo marker > marker.json
