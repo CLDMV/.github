@@ -62,12 +62,10 @@ The `*-` prefix is convention, not enforced by GitHub Actions. What matters tech
 │   ├── workflow-docker-publish.yml              # Docker publish entry point
 │   ├── workflow-sync-org-labels.yml             # Org label sync entry point
 │   ├── workflow-update-major-version-tags.yml   # Floating-tag maintainer entry point
-│   ├── workflow-release.yml                     # Legacy v3 release-PR entry point (frozen)
 │   │
 │   ├── reusable-build-and-test.yml              # Lower-level building blocks
-│   ├── reusable-release-management.yml          #   (called by entry points;
-│   ├── reusable-publishing.yml                  #    gated by run_* boolean inputs)
-│   ├── reusable-tag-health.yml
+│   ├── reusable-publishing.yml                  #   (called by entry points;
+│   ├── reusable-tag-health.yml                  #    gated by run_* boolean inputs)
 │   ├── reusable-coverage-badge.yml
 │   ├── reusable-coverage-pr-comment.yml
 │   ├── reusable-codeql.yml                      # CodeQL SAST
@@ -167,12 +165,6 @@ These `workflow-*.yml` files are what consumer repos invoke via `uses: CLDMV/.gi
 - **Purpose**: Validates and repairs tag health — fixes bot signature drift, re-signs unsigned tags, recreates orphaned tags for GitHub Releases, relocates tags pointing at orphaned commits, maintains rolling major/minor references.
 - **Triggers** (in the consumer repo's `tag-health.yml`): weekly cron + manual dispatch.
 - **Usage**: `CLDMV/.github/.github/workflows/reusable-tag-health.yml@v4`
-
-### Release Workflow (`workflow-release.yml`) — legacy v3 only
-
-- **Purpose**: The v3 per-PR release model — emits release PRs when commits with `release:` / `release!:` prefixes are pushed. **In v4, this workflow isn't used.** v4 consumers use the staging-branch flow ([above](#-release-flow--v4-current)): `next-release.yml` / `hotfixes-release.yml` open the release PRs from accumulated commits, no `release:` commits required.
-- **Triggers** (consumer's `release.yml`): push of `release:` / `release!:` commits to a non-default branch.
-- **Usage**: not part of the v4 setup. The workflow is frozen at the final v3 release line for repos that haven't migrated; new repos using v4 should skip this workflow entirely.
 
 ## 🧩 Reusable building blocks (consumer-facing)
 
