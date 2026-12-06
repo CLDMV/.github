@@ -1,0 +1,13 @@
+{
+	"comment": "The shared caller templates that trigger pull_request_target, and the events they use. Patterns are matched against the workflow file's basename as a glob (* and ?); the .github/workflows/ prefix is the conventional location in a consumer repo, and the leading * also covers this repository's local-* dogfood copies. GitHub's default Actions event policy blocks pull_request_target in public repositories, so an org Actions event policy must allow these events for these files or the templates never run. See docs/migration/actions-event-policies.md.",
+	"workflow_patterns": [
+		".github/workflows/*cla.yml",
+		".github/workflows/*dependabot-recreate.yml",
+		".github/workflows/*hotfix-redirector.yml",
+		".github/workflows/*labeler.yml",
+		".github/workflows/*member-auto-merge.yml",
+		".github/workflows/*pr-title-normalizer.yml",
+		".github/workflows/*welcome.yml"
+	],
+	"allowed_events": ["pull_request_target", "issue_comment", "issues", "pull_request"]
+}
