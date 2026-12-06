@@ -84,6 +84,9 @@ outputs:
   new-version:
     description: "The new version that was computed (prepare half)"
     value: ${{ steps.version.outputs.new-version }}
+  release:
+    description: "'true' when this run has a release to prepare — an explicit version-bump or a found release commit; 'false' when the branch has nothing to release (prepare half)"
+    value: ${{ steps.release-gate-prep.outputs.release }}
   has-changes:
     description: "'true' when the staged bump patch is non-empty (prepare half)"
     value: ${{ steps.patch.outputs.has-changes }}
@@ -139,8 +142,29 @@ runs:
         base-ref: ${{ steps.divergence-prep.outputs.merge-base }}
         base-version: ${{ steps.divergence-prep.outputs.base-version }}
 
-    - name: Calculate new version
+    # The release decision: an explicit inputs.version-bump forces a release;
+    # otherwise check-release-commit must have found one. Everything after this
+    # step in the prepare half is gated on it, so a branch with nothing to
+    # release (e.g. a no-op merge commit) stops cleanly here instead of failing
+    # "Input 'version-bump' is required" in calculate-version (#656).
+    - name: Decide whether there is a release to prepare
       if: inputs.mode == 'prepare'
+      id: release-gate-prep
+      shell: bash
+      env:
+        EXPLICIT_BUMP: ${{ inputs.version-bump }}
+        SHOULD_CREATE_PR: ${{ steps.commit-check-prep.outputs.should-create-pr }}
+      run: |
+        if [ -n "$EXPLICIT_BUMP" ] || [ "$SHOULD_CREATE_PR" = "true" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "🚀 a release bump to prepare"
+        else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ nothing to release on this branch — stopping before the version bump"
+        fi
+
+    - name: Calculate new version
+      if: inputs.mode == 'prepare' && steps.release-gate-prep.outputs.release == 'true'
       id: version-prep
       uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
       with:
@@ -151,7 +175,7 @@ runs:
     # Opt-in build cache (docs/conventions/build-cache.md): restore before the
     # build, save right after it. A no-op when build-cache-paths is empty.
     - name: Restore build cache
-      if: inputs.mode == 'prepare' && inputs.build-cache-paths != '' && inputs.build-command != ''
+      if: inputs.mode == 'prepare' && inputs.build-cache-paths != '' && inputs.build-command != '' && steps.release-gate-prep.outputs.release == 'true'
       id: build-cache
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
@@ -161,14 +185,14 @@ runs:
         build-command: ${{ inputs.build-command }}
 
     - name: Build package
-      if: inputs.mode == 'prepare' && inputs.build-command != ''
+      if: inputs.mode == 'prepare' && inputs.build-command != '' && steps.release-gate-prep.outputs.release == 'true'
       uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
       with:
         build-command: ${{ inputs.build-command }}
         environment: production
 
     - name: Save build cache
-      if: inputs.mode == 'prepare' && inputs.build-command != '' && steps.build-cache.outputs.save == 'true'
+      if: inputs.mode == 'prepare' && inputs.build-command != '' && steps.build-cache.outputs.save == 'true' && steps.release-gate-prep.outputs.release == 'true'
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: save
@@ -176,14 +200,14 @@ runs:
         key: ${{ steps.build-cache.outputs.key }}
 
     - name: Update package version
-      if: inputs.mode == 'prepare'
+      if: inputs.mode == 'prepare' && steps.release-gate-prep.outputs.release == 'true'
       uses: CLDMV/.github/.github/actions/npm/steps/update-package-version@v4
       with:
         new-version: ${{ steps.version-prep.outputs.new-version }}
         package-manager: ${{ inputs.package-manager }}
 
     - name: Restore src/ deleted by build
-      if: inputs.mode == 'prepare'
+      if: inputs.mode == 'prepare' && steps.release-gate-prep.outputs.release == 'true'
       uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@v4
 
     # Stage everything — tracked changes AND untracked files, so a stray file
@@ -192,7 +216,7 @@ runs:
     # commit or silently staying out of it. The patch is a plain diff against
     # HEAD; the artifact name is agreed with the publish half.
     - name: Stage and export the bump patch
-      if: inputs.mode == 'prepare'
+      if: inputs.mode == 'prepare' && steps.release-gate-prep.outputs.release == 'true'
       id: patch
       shell: bash
       env:
@@ -210,7 +234,7 @@ runs:
         fi
 
     - name: Upload the bump patch
-      if: inputs.mode == 'prepare'
+      if: inputs.mode == 'prepare' && steps.release-gate-prep.outputs.release == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: release-bump-${{ github.run_id }}
@@ -315,8 +339,28 @@ runs:
         base-ref: ${{ steps.divergence.outputs.merge-base }}
         base-version: ${{ steps.divergence.outputs.base-version }}
 
-    - name: Calculate new version
+    # Same release decision as the prepare half, from this checkout's own
+    # check-release-commit: an explicit inputs.version-bump forces it, otherwise
+    # the check must have found one. A direct mode=publish call with nothing to
+    # release stops cleanly here instead of failing in calculate-version.
+    - name: Decide whether there is a release to publish
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: release-gate-pub
+      shell: bash
+      env:
+        EXPLICIT_BUMP: ${{ inputs.version-bump }}
+        SHOULD_CREATE_PR: ${{ steps.commit-check.outputs.should-create-pr }}
+      run: |
+        if [ -n "$EXPLICIT_BUMP" ] || [ "$SHOULD_CREATE_PR" = "true" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "🚀 a release bump to publish"
+        else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ nothing to release on this branch — stopping before the version bump"
+        fi
+
+    - name: Calculate new version
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: version
       uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
       with:
@@ -325,7 +369,7 @@ runs:
         base-version: ${{ steps.divergence.outputs.base-version }}
 
     - name: Validate and apply the bump patch
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: validate
       uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@v4
       with:
@@ -338,7 +382,7 @@ runs:
     # A superseded run (the branch moved on while this one was building, #467)
     # doesn't open the PR: the newer run queued behind it does.
     - name: Create signed commit
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: commit
       uses: CLDMV/.github/.github/actions/github/api/commit@v4
       with:
@@ -350,7 +394,7 @@ runs:
         GIT_CONFIG_GLOBAL: /dev/null
 
     - name: Generate comprehensive changelog
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: changelog
       uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@v4
       env:
@@ -395,7 +439,7 @@ runs:
         bot-email: ${{ inputs.bot-email }}
 
     - name: Detect default branch
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: default-branch
       uses: CLDMV/.github/.github/actions/git/utilities/detect-default-branch@v4
 
@@ -404,7 +448,7 @@ runs:
     # — not just the label corresponding to the bump-type (the highest).
     # Filters bot/merge/release commits + the auto chore-bump (loop noise).
     - name: Compute commit types in range
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: pr-types
       shell: bash
       env:
@@ -422,7 +466,7 @@ runs:
         echo "📊 commit types in range: ${types:-<none>}"
 
     - name: Compute raw label aliases
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: raw-labels
       uses: CLDMV/.github/.github/actions/github/steps/compute-label-aliases@v4
       with:
@@ -430,7 +474,7 @@ runs:
         types-present: ${{ steps.pr-types.outputs.types }}
 
     - name: Resolve PR label aliases
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: pr-labels
       uses: CLDMV/.github/.github/actions/github/steps/resolve-labels@v4
       with:
@@ -441,7 +485,7 @@ runs:
     # The label name's leading `!` sorts it first in GitHub's alphabetical
     # label display, making the PR's lane visible at a glance from any list.
     - name: Append flow label
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       id: final-labels
       shell: bash
       env:
@@ -489,7 +533,7 @@ runs:
     # The two `! …` flow labels are in the allowlist so a hotfix → release
     # head-ref change (rare but possible) doesn't strand the wrong label.
     - name: Create pull request
-      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.commit.outputs.superseded != 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true' && steps.commit.outputs.superseded != 'true'
       id: create-pr
       uses: CLDMV/.github/.github/actions/github/api/pull-requests@v4
       with:
@@ -514,7 +558,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
 
     - name: Release PR summary
-      if: inputs.mode == 'publish'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-gate-pub.outputs.release == 'true'
       shell: bash
       run: node "${{ github.action_path }}/summary.mjs"
       env:

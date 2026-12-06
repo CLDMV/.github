@@ -232,6 +232,7 @@ jobs:
             contents: read
         outputs:
             has-changes: ${{ steps.prepare.outputs.has-changes }}
+            release: ${{ steps.prepare.outputs.release }}
         steps:
             # Runs on the `next` ref → create-release-pr opens next → master and
             # pushes the chore-bump commit to next.
@@ -257,7 +258,11 @@ jobs:
     create-publish:
         name: "🆕 Create release PR (publish)"
         needs: [plan, create-prepare]
-        if: needs.plan.outputs.has-changes == 'true' && needs.plan.outputs.pr-number == ''
+        # The prepare half's release decision gates the publish half: when
+        # there is nothing to release (#656), publish must skip. NOT the
+        # has-changes output — an empty patch is a legitimate release (the
+        # branch already carries the version), and publish must still run.
+        if: needs.plan.outputs.has-changes == 'true' && needs.plan.outputs.pr-number == '' && needs.create-prepare.outputs.release == 'true'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:
             contents: read
