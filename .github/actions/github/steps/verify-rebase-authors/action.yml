@@ -1,0 +1,23 @@
+name: "🧾 Verify Rebase Authors"
+description: "Refuses the rebase when the branch carries commits whose author is not the commenter, or whose author cannot be resolved to an account. The `rebase` command re-signs every rebased commit with the bot's key, so it must only ever rebase the commenter's own commits."
+
+inputs:
+  pr-number:
+    description: "The pull request number the command targets."
+    required: true
+  commenter:
+    description: "The login of the user who issued the command."
+    required: true
+  github-token:
+    description: "Token that can read the pull request's commits."
+    required: true
+
+outputs:
+  refuse:
+    description: "'true' when the rebase must be refused, else empty."
+  detail:
+    description: "The offending commits as `shortsha name`, one per line."
+
+runs:
+  using: node24
+  main: action.mjs

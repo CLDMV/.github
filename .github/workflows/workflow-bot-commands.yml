@@ -280,9 +280,35 @@ jobs:
                   git_user_signingkey: true
                   git_commit_gpgsign: true
 
+            # The rebase re-signs every rebased commit with the bot's key, so
+            # it must only ever rebase the commenter's own commits.
+            - name: Verify the branch carries only the commenter's commits
+              id: authors
+              if: steps.rebase-args.outputs.ok == 'true'
+              uses: CLDMV/.github/.github/actions/github/steps/verify-rebase-authors@v4
+              with:
+                  pr-number: ${{ env.PR_NUMBER }}
+                  commenter: ${{ env.COMMENTER }}
+                  github-token: ${{ steps.app-token.outputs.token }}
+
+            - name: Refuse commits by other authors
+              if: steps.rebase-args.outputs.ok == 'true' && steps.authors.outputs.refuse == 'true'
+              shell: bash
+              env:
+                  DETAIL: ${{ steps.authors.outputs.detail }}
+                  BASE_REF: ${{ steps.pr.outputs.base_ref }}
+                  HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+              run: |
+                  {
+                      echo "Rebase refused: this branch carries commits that aren't yours, and the rebase re-signs every commit it rewrites. Rebasing here would sign \`${DETAIL}\` with the bot's key."
+                      echo
+                      echo "Rebase locally instead: \`git rebase --onto origin/${BASE_REF} ${HEAD_REF}\`."
+                  } > "$RUNNER_TEMP/bot-reply.md"
+                  echo "outcome=fail" > "$RUNNER_TEMP/bot-outcome"
+
             - name: Rebase and push
               id: rebase
-              if: steps.rebase-args.outputs.ok == 'true'
+              if: steps.rebase-args.outputs.ok == 'true' && steps.authors.outputs.refuse != 'true'
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
