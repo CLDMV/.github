@@ -57,8 +57,10 @@ jobs:
                   repositories: ${{ github.repository }}
                   # Reads the welcome template, posts the welcome comment.
                   permission_issues: "true"
-                  # Searches prior PRs to count first-time contributions.
-                  permission_pull_requests_read: "true"
+                  # Searches prior PRs to count first-time contributions, and
+                  # commenting on a pull request needs pull-requests write as
+                  # well as issues write.
+                  permission_pull_requests: "true"
                   permission_contents_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
