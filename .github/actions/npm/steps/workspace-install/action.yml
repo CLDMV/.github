@@ -37,6 +37,37 @@ outputs:
 runs:
   using: composite
   steps:
+    # Compute the repository list the token may touch BEFORE minting it: the
+    # umbrella repo plus every workspace member. Passing this list to
+    # create-app-token keeps the token from reaching anything else, and an
+    # empty list fails the install loudly instead of falling back to every
+    # repository the App is installed on.
+    - name: Compute the umbrella repository list
+      id: repos
+      shell: bash
+      env:
+        WORKSPACE_REPO: ${{ inputs.workspace-repo }}
+        WORKSPACE_MEMBERS: ${{ inputs.workspace-members }}
+      run: |
+        set -euo pipefail
+        repos="${WORKSPACE_REPO%%@*}"
+        # Members are `owner/repo[@ref] [path]` lines; keep only owner/repo.
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          case "$line" in \#*) continue ;; esac
+          member="${line%%@*}"
+          member="${member%%[[:space:]]*}"
+          case "$member" in
+            */*) repos="$repos,$member" ;;
+            *) echo "::error::workspace-members entry is not owner/repo: '$line'" >&2; exit 1 ;;
+          esac
+        done <<< "$WORKSPACE_MEMBERS"
+        if [ -z "$repos" ]; then
+          echo "::error::No umbrella repository to scope the App token to — refusing to mint an all-repositories token" >&2
+          exit 1
+        fi
+        echo "repositories=$repos" >> "$GITHUB_OUTPUT"
+
     # Read-only token for the extra checkouts. Passing a permission_* flag puts
     # create-app-token in fine-grained mode, so this token carries contents:read
     # (plus the implicit metadata:read) and nothing else; nothing later in this
@@ -48,6 +79,7 @@ runs:
         client_id: ${{ inputs.app-client-id || env.BOT_APP_CLIENT_ID }}
         private_key: ${{ inputs.app-private-key || env.BOT_APP_PRIVATE_KEY }}
         permission_contents_read: "true"
+        repositories: ${{ steps.repos.outputs.repositories }}
 
     - name: Assemble the umbrella workspace and install (frozen)
       id: assemble
