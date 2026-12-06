@@ -125,7 +125,7 @@ runs:
     - name: Create installation access token (all app permissions)
       id: app-token-full
       if: ${{ steps.check-app.outputs.use_app_token == 'true' && steps.perms-mode.outputs.fine_grained == 'false' }}
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
       with:
         client-id: ${{ inputs.client_id || env.BOT_APP_CLIENT_ID }}
         private-key: ${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}
@@ -135,7 +135,7 @@ runs:
     - name: Create installation access token (fine-grained permissions)
       id: app-token-scoped
       if: ${{ steps.check-app.outputs.use_app_token == 'true' && steps.perms-mode.outputs.fine_grained == 'true' }}
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
       with:
         client-id: ${{ inputs.client_id || env.BOT_APP_CLIENT_ID }}
         private-key: ${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}

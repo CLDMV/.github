@@ -180,7 +180,7 @@ jobs:
 
             - name: Initialize CodeQL
               if: ${{ env.SKIP_CODE_SCANNING == '' }}
-              uses: github/codeql-action/init@v4
+              uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   languages: ${{ matrix.language }}
                   queries: ${{ inputs.queries }}
@@ -189,7 +189,7 @@ jobs:
 
             - name: Autobuild
               if: ${{ inputs.build_mode == 'autobuild' && env.SKIP_CODE_SCANNING == '' }}
-              uses: github/codeql-action/autobuild@v4
+              uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4
 
             - name: Manual build
               if: ${{ inputs.build_mode == 'manual' && inputs.manual_build_command != '' && env.SKIP_CODE_SCANNING == '' }}
@@ -198,7 +198,7 @@ jobs:
 
             - name: Analyze
               if: ${{ env.SKIP_CODE_SCANNING == '' }}
-              uses: github/codeql-action/analyze@v4
+              uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   category: "/language:${{ matrix.language }}"
 
@@ -277,7 +277,7 @@ jobs:
 
             - name: Upload empty CodeQL SARIF
               if: ${{ env.SKIP_CODE_SCANNING != '' && steps.scanning_api.outputs.available == 'true' }}
-              uses: github/codeql-action/upload-sarif@v4
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   sarif_file: empty.sarif
                   category: "/language:${{ matrix.language }}"

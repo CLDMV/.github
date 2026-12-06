@@ -126,7 +126,7 @@ jobs:
             - name: Review dependencies
               if: ${{ env.SKIP_DEPENDENCY_REVIEW == '' }}
               id: depreview
-              uses: actions/dependency-review-action@v4.9.0
+              uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
               with:
                   repo-token: ${{ steps.app-token.outputs.token }}
                   fail-on-severity: ${{ inputs.fail_on_severity }}
@@ -150,7 +150,7 @@ jobs:
             # repo out of the comment entirely.
             - name: Post dependency-review summary comment
               if: ${{ always() && env.SKIP_DEPENDENCY_REVIEW == '' && inputs.comment_summary && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') }}
-              uses: actions/github-script@v7
+              uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
               env:
                   # Structured outputs from the review step — we compose the comment
                   # ourselves so each "N packages with …" count lists its packages

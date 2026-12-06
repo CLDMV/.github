@@ -202,7 +202,7 @@ jobs:
             - name: Resolve lts/* Node.js version
               id: resolve-lts
               if: inputs.skip_matrix_tests != true
-              uses: actions/setup-node@v6
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
               with:
                   node-version: "lts/*"
 

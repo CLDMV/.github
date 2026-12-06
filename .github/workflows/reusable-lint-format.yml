@@ -134,7 +134,7 @@ jobs:
             # base never travels through a job output, which repo code could
             # write.
             - name: Checkout the run's commit
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: "false"
@@ -146,7 +146,7 @@ jobs:
                   package-manager: ${{ inputs.package_manager }}
 
             - name: Setup Node.js
-              uses: actions/setup-node@v6
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
               with:
                   node-version: ${{ inputs.node_version }}
                   cache: ${{ steps.pm.outputs.cache }}
@@ -254,7 +254,7 @@ jobs:
 
             - name: Upload the fix patch
               if: steps.diff.outputs.dirty == 'true'
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               with:
                   name: lint-format-patch
                   path: ${{ runner.temp }}/lint-format.patch
@@ -337,7 +337,7 @@ jobs:
             # patch against — with no persisted credential and no hooks:
             # nothing from the repository runs in this job.
             - name: Checkout the run's commit
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: "false"
@@ -409,7 +409,7 @@ jobs:
 
             - name: Download the fix patch
               if: steps.base-check.outputs.ok == 'true' && steps.autofix-branch.outputs.branch != '' && needs.fix.outputs.state == 'dirty'
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   name: lint-format-patch
                   # Outside the checkout: the patch is data and must never be

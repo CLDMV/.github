@@ -1,0 +1,35 @@
+# @Project: @cldmv/.github
+# @Filename: /.github/dependabot.yml
+# @Date: 2026-12-05
+# @Author: Shinrai
+# @Last modified: 2026-12-05
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+
+# Dependabot configuration tuned for the v4 staging-branch release flow:
+# every bump pools into `next` and batches into the next release.
+# `directories` (not `directory`) because globbing covers the composites
+# under .github/actions/** — `directory: /` only scans .github/workflows.
+
+version: 2
+updates:
+    # GitHub Actions: keep pinned action SHAs / version tags fresh.
+    - package-ecosystem: "github-actions"
+      directories:
+          - "/"
+          - "/.github/actions/**"
+      target-branch: "next"
+      schedule:
+          interval: "weekly"
+      open-pull-requests-limit: 5
+      commit-message:
+          prefix: "deps"
+      groups:
+          security:
+              applies-to: security-updates
+              patterns: ["*"]
+          patch:
+              applies-to: version-updates
+              update-types: ["patch"]
+          minor:
+              applies-to: version-updates
+              update-types: ["minor"]

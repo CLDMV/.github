@@ -105,7 +105,7 @@ try {
 	const prNumber = getInput("pr-number", { required: true });
 	const configPath = getInput("config-path") || ".github/labeler.yml";
 	const defaultRepo = getInput("default-config-repo") || "CLDMV/.github";
-	const defaultRef = getInput("default-config-ref") || "v2";
+	const defaultRef = getInput("default-config-ref") || "v4";
 	const defaultPath = getInput("default-config-path") || ".github/labeler.default.yml";
 
 	const repository = process.env.GITHUB_REPOSITORY || "";
