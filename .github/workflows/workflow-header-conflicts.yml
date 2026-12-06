@@ -27,7 +27,10 @@
 # as "approver not configured; approval not restored".
 #
 # Triggers the caller can use: push to next / hotfixes (every open PR into the
-# pushed branch), pull_request synchronize (only that PR; fork, draft,
+# pushed branch; this is the path that resolves conflicts and restores
+# approvals), pull_request synchronize (read-only: detects and comments, but
+# never publishes a merge commit — a conflicted PR is resolved on the next
+# push to the integration branch, not on its own synchronize; fork, draft,
 # dependabot/* and copilot/* PRs are skipped before any secret is used), and
 # workflow_dispatch.
 #
@@ -151,8 +154,12 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-                  permission_contents: "true"
-                  permission_workflows: "true"
+                  # Write scopes only on the push path: the pull_request path
+                  # reads, fetches and comments, so it carries contents read
+                  # (the two git fetches) and never mints a write scope.
+                  permission_contents: ${{ github.event_name != 'pull_request' }}
+                  permission_workflows: ${{ github.event_name != 'pull_request' }}
+                  permission_contents_read: "true"
                   permission_pull_requests: "true"
                   permission_issues: "true"
               env:
@@ -160,20 +167,30 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             # The approver App is optional: detect it once, then gate the
-            # approver steps on this output.
+            # approver steps on this output. The approver App only acts on
+            # the push path — a pull_request run resolves nothing and
+            # restores nothing — so `allowed` also requires the event.
             - name: Detect approver App configuration
               id: approver-config
               shell: bash
               env:
                   HAS_APPROVER: ${{ secrets.APPROVER_APP_CLIENT_ID != '' && secrets.APPROVER_APP_PRIVATE_KEY != '' }}
-              run: echo "configured=$HAS_APPROVER" >> "$GITHUB_OUTPUT"
+                  ON_PUSH_PATH: ${{ github.event_name != 'pull_request' }}
+              run: |
+                  configured="$HAS_APPROVER"
+                  allowed="false"
+                  if [ "$configured" = "true" ] && [ "$ON_PUSH_PATH" = "true" ]; then
+                      allowed="true"
+                  fi
+                  echo "configured=$configured" >> "$GITHUB_OUTPUT"
+                  echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
 
             # Only pull requests write: the approver App submits one review. A
             # failure here doesn't block the merges; the action then reports the
             # approval as failed and fails the run after the merges.
             - name: Create approver App token
               id: approver-token
-              if: steps.approver-config.outputs.configured == 'true' && inputs.dry_run != true
+              if: steps.approver-config.outputs.allowed == 'true' && inputs.dry_run != true
               continue-on-error: true
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
@@ -181,14 +198,19 @@ jobs:
                   private_key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
                   permission_pull_requests: "true"
 
-            # Full history for the local merge. Nothing is pushed with git: the
-            # merge commit goes up through the Git Data API with the App token.
+            # Full history of the BASE branch for the local merge. The
+            # checkout never carries a persisted credential (nothing here
+            # pushes with git — the merge commit goes up through the Git Data
+            # API with the App token), and it checks out the base branch's
+            # tree rather than the pull request's merge ref on the
+            # pull_request path.
             - name: Checkout (full history)
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
               with:
                   fetch-depth: 0
+                  ref: ${{ matrix.base }}
                   token: ${{ steps.app-token.outputs.token }}
-                  persist-credentials: "true"
+                  persist-credentials: "false"
 
             - name: Resolve
               uses: CLDMV/.github/.github/actions/github/steps/resolve-header-conflicts@v4
@@ -196,6 +218,10 @@ jobs:
                   base-branch: ${{ matrix.base }}
                   pr: ${{ needs.plan.outputs.pr }}
                   dry-run: ${{ inputs.dry_run }}
+                  # The pull_request path is read-only: detect and comment,
+                  # never publish a merge commit. Resolution lands when the
+                  # bot pushes to the integration branch.
+                  publish: ${{ github.event_name != 'pull_request' }}
                   github-token: ${{ steps.app-token.outputs.token }}
                   approver-token: ${{ steps.approver-token.outputs.using_app_token == 'true' && steps.approver-token.outputs.token || '' }}
                   approver-configured: ${{ steps.approver-config.outputs.configured }}
