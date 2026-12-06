@@ -8,6 +8,7 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 - **Pull-request labels and comments work again** — v4.50.1's scoped tokens lacked pull-requests write for the PR labeler and the welcome, bundle-size, dependency-review and pending-release comments, so GitHub refused them with 403. They now carry it, and a test keeps every PR-writing job that way.
 - **Release PRs open again, and header-conflicts loads** — two composites shipped with a repeated YAML key, which the Actions runner refuses, so no repo could open a new release PR. Both are fixed, and a test now fails CI on a repeated key in any YAML file.
+- **Approved release PRs merge again** — v4.50.1's scoped tokens couldn't see private org memberships, so release-merge read the approving maintainer as `CONTRIBUTOR` and kept waiting, and member auto-merge skipped member PRs. Both tokens now request organization members read.
 - [View full v4.50.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.2.md)
 
 ### Recent Releases
