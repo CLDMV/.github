@@ -107,7 +107,8 @@ function mintsOf(body) {
 function check(file, text) {
 	const problems = [];
 	for (const job of jobsOf(text)) {
-		const writes = PR_WRITERS.filter((w) => new RegExp(`uses:\\s*\\S*${w.replace(/\//g, "\\/")}@`).test(job.body));
+		const used = [...job.body.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+		const writes = PR_WRITERS.filter((w) => used.some((u) => u.includes(`${w}@`)));
 		if (!writes.length) continue;
 		for (const mint of mintsOf(job.body)) {
 			const scoped = Object.keys(mint).some((k) => k.startsWith("permission_"));
