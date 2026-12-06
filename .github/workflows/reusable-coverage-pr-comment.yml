@@ -172,7 +172,7 @@ jobs:
         steps:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   # Nothing here authenticates with a stored credential: the
                   # PR-body edit happens in the publish job with its own token.
@@ -186,7 +186,7 @@ jobs:
                   package-manager: ${{ inputs.package_manager }}
 
             - name: Setup Node.js
-              uses: actions/setup-node@v6
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
               with:
                   node-version: ${{ inputs.node_version }}
                   cache: ${{ steps.pm.outputs.cache }}
@@ -326,7 +326,7 @@ jobs:
 
             - name: Upload coverage summary
               if: ${{ !cancelled() }}
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               with:
                   name: coverage-summary
                   path: ${{ runner.temp }}/summary
@@ -346,7 +346,7 @@ jobs:
             pull-requests: write
         steps:
             - name: Download coverage summary
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   name: coverage-summary
                   path: summary

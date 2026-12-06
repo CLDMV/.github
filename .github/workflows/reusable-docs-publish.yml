@@ -106,7 +106,7 @@ jobs:
         steps:
             - name: Configure Pages
               id: pages
-              uses: actions/configure-pages@v6
+              uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
 
     build:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
@@ -175,13 +175,13 @@ jobs:
 
             - name: Upload Pages artifact
               if: inputs.deploy_mode == 'pages'
-              uses: actions/upload-pages-artifact@v5
+              uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
               with:
                   path: ${{ inputs.output_dir }}
 
             - name: Upload site artifact
               if: inputs.deploy_mode == 'branch'
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               with:
                   name: docs-site
                   path: ${{ inputs.output_dir }}
@@ -209,7 +209,7 @@ jobs:
             contents: read
         steps:
             - name: Download site artifact
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   name: docs-site
                   path: docs-site
@@ -263,8 +263,8 @@ jobs:
             # Configures (and can enable) the Pages site before the deployment.
             - name: Configure Pages
               if: inputs.deploy_mode == 'pages'
-              uses: actions/configure-pages@v6
+              uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
 
             - name: Deploy
               id: deployment
-              uses: actions/deploy-pages@v5
+              uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

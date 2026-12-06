@@ -173,7 +173,7 @@ jobs:
             validation-message: ${{ steps.validate.outputs.message }}
         steps:
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   ref: ${{ github.sha }}
                   fetch-depth: 0 # Need full history to check commit ancestry
@@ -211,7 +211,7 @@ jobs:
             user-email: ${{ steps.setup-git.outputs.user-email }}
         steps:
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   ref: ${{ github.sha }}
                   fetch-depth: 0
@@ -285,7 +285,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # No stored credential: later steps authenticate
@@ -352,7 +352,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # No stored credential: later steps authenticate
@@ -441,7 +441,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # No stored credential: later steps authenticate
@@ -519,7 +519,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # No stored credential: later steps authenticate
@@ -597,7 +597,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # No stored credential: later steps authenticate
@@ -675,7 +675,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   token: ${{ steps.app-token.outputs.token }}
                   # No stored credential: later steps authenticate
@@ -748,7 +748,7 @@ jobs:
             orphans-found: ${{ needs.unified-update-major-minor.outputs.orphans-found }}
         steps:
             - name: Checkout repository
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   ref: ${{ github.sha }}
                   fetch-depth: 0

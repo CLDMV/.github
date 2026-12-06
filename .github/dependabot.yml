@@ -1,0 +1,15 @@
+# @Project: @cldmv/.github
+# @Filename: /.github/dependabot.yml
+# @Date: 2026-12-05
+# @Author: Shinrai
+# @Last modified: 2026-12-05
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+
+version: 2
+updates:
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+      commit-message:
+          prefix: deps
