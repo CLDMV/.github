@@ -1,6 +1,17 @@
 # Individual repo: .github/workflows/update-major-version-tags.yml
 name: 🏷️ Update Major Version Tags
 
+# The job below calls reusable-tag-health.yml DIRECTLY instead of through
+# workflow-update-major-version-tags.yml. A reusable workflow cannot call
+# another one with `./`, so the workflow-* file's own call resolves at @v4 —
+# the PREVIOUS release. Calling the reusable from this file makes a release
+# run its own copy of the tag flow, so a release that adds an input to the
+# reusable and forwards it can never fail at startup on a stale reusable.
+# workflow-update-major-version-tags.yml stays unchanged (consumer callers
+# need its entry point), and self-release-same-ref.test.mjs fails CI when
+# this job drifts from it — mirror every job, `needs`, `if`, permission and
+# `with:` / `secrets:` key there.
+
 on:
     release:
         types: [published]
@@ -51,16 +62,33 @@ on:
                 required: false
                 default: "[]"
 
+# Serialize tag operations across this workflow AND reusable-publishing.yml's
+# update-version-tags job (which declares the same group at job-level). Git
+# tags are atomic so a final race would land correctly, but flicker during
+# intermediate states is visible to consumers. Matches
+# workflow-update-major-version-tags.yml.
+concurrency:
+    group: tags-${{ github.repository }}
+    cancel-in-progress: false
+
+permissions:
+    contents: write
+
 jobs:
-    update-tags:
+    version-tag-operations:
+        name: Version Tag Operations
+        uses: ./.github/workflows/reusable-tag-health.yml
         permissions:
             contents: write
-            actions: write
-        uses: ./.github/workflows/workflow-update-major-version-tags.yml
         with:
+            # No runs_on input here: empty = auto (RUNS_ON_DEFAULT, then
+            # cldmv-runners for CLDMV private repos, then ubuntu-latest).
+            runs_on: ""
             debug: ${{ github.event.inputs.debug == 'true' }}
+            run_unified_tag_health: true
             create_documentation: ${{ github.event.inputs.create_documentation == 'true' }}
             use_gpg: ${{ github.event.inputs.use_gpg != 'false' }}
+            # Tag health configuration
             max_tags: ${{ github.event.inputs.max_tags || '100' }}
             max_major_versions: ${{ github.event.inputs.max_major_versions || '10' }}
             max_minor_versions: ${{ github.event.inputs.max_minor_versions || '10' }}

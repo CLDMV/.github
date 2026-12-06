@@ -380,7 +380,7 @@ try {
 				{ id: 73, state: "COMMENTED", user: { type: "Bot", login: "cldmv-bot[bot]" } }
 			]);
 		}
-		if (method === "PATCH" && url.includes("/pulls/1/reviews/71")) return json(200, { id: 71 });
+		if (method === "PUT" && url.endsWith("/pulls/1/reviews/71/dismissals")) return json(200, { id: 71 });
 		throw new Error(`unexpected ${method} ${url}`);
 	};
 	await protectDependabotPR({ token: "t", owner: OWNER, repo: REPO, prNumber: 1, prNodeId: NODE_ID });
@@ -390,7 +390,7 @@ try {
 		"auto-merge was turned off"
 	);
 	eq(
-		calls.filter((c) => c.method === "PATCH" && c.url.includes("/pulls/1/reviews")).map((c) => c.url.split("/").pop()),
+		calls.filter((c) => c.method === "PUT" && c.url.includes("/pulls/1/reviews/")).map((c) => c.url.split("/reviews/")[1].split("/")[0]),
 		["71"],
 		"only the bot's own approval was dismissed"
 	);
@@ -872,7 +872,7 @@ try {
 				{ id: 83, state: "APPROVED", user: { login: "a-human" } }
 			]);
 		}
-		if (method === "PATCH" && url.includes("/pulls/1/reviews/81")) return json(200, { id: 81 });
+		if (method === "PUT" && url.endsWith("/pulls/1/reviews/81/dismissals")) return json(200, { id: 81 });
 		throw new Error(`unexpected ${method} ${url}`);
 	};
 	await protectDependabotPR({
@@ -885,12 +885,12 @@ try {
 		reason: "base"
 	});
 	eq(
-		calls.filter((c) => c.method === "PATCH" && c.url.includes("/pulls/1/reviews")).map((c) => c.url.split("/").pop()),
+		calls.filter((c) => c.method === "PUT" && c.url.includes("/pulls/1/reviews/")).map((c) => c.url.split("/reviews/")[1].split("/")[0]),
 		["81"],
 		"only the bot's own approval was dismissed"
 	);
 	eq(
-		calls.find((c) => c.method === "PATCH" && c.url.includes("/pulls/1/reviews/81"))?.body?.body,
+		calls.find((c) => c.method === "PUT" && c.url.includes("/pulls/1/reviews/81/dismissals"))?.body?.message,
 		"Dismissing the bot approval: the base branch changed.",
 		"the dismissal names the base change"
 	);
@@ -906,17 +906,17 @@ try {
 				{ id: 92, state: "APPROVED", user: { login: "a-human" } }
 			]);
 		}
-		if (method === "PATCH" && url.includes("/pulls/1/reviews/91")) return json(200, { id: 91 });
+		if (method === "PUT" && url.endsWith("/pulls/1/reviews/91/dismissals")) return json(200, { id: 91 });
 		throw new Error(`unexpected ${method} ${url}`);
 	};
 	await protectDependabotPR({ token: "t", owner: OWNER, repo: REPO, prNumber: 1, prNodeId: NODE_ID, reason: "push" });
 	eq(
-		calls.filter((c) => c.method === "PATCH" && c.url.includes("/pulls/1/reviews")).map((c) => c.url.split("/").pop()),
+		calls.filter((c) => c.method === "PUT" && c.url.includes("/pulls/1/reviews/")).map((c) => c.url.split("/reviews/")[1].split("/")[0]),
 		["91"],
 		"an App-performed review was dismissed"
 	);
 	eq(
-		calls.find((c) => c.method === "PATCH" && c.url.includes("/pulls/1/reviews/91"))?.body?.body,
+		calls.find((c) => c.method === "PUT" && c.url.includes("/pulls/1/reviews/91/dismissals"))?.body?.message,
 		"Dismissing the bot approval: a commit was pushed by someone other than Dependabot.",
 		"the dismissal names the push"
 	);
