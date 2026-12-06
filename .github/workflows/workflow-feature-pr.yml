@@ -68,6 +68,15 @@ jobs:
               shell: bash
               run: |
                   branch="${GITHUB_REF#refs/heads/}"
+                  # Validate before anything downstream uses the name in a
+                  # script: the value comes from the pushed ref and every
+                  # later step receives it through the environment. A branch
+                  # name outside the expected characters stops the run here,
+                  # before any token is minted.
+                  if ! printf '%s' "$branch" | grep -qE '^[A-Za-z0-9._/-]+$'; then
+                      echo "::error::Refusing branch name with unexpected characters: '$branch' (expected [A-Za-z0-9._/-])"
+                      exit 1
+                  fi
                   echo "branch=$branch" >> "$GITHUB_OUTPUT"
                   # CUSTOMIZE: adjust the case arms to match your branch
                   # conventions. Anything not matched is silently skipped
@@ -140,10 +149,12 @@ jobs:
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  HEAD_BRANCH: ${{ steps.target.outputs.branch }}
+                  BASE_BRANCH: ${{ steps.target.outputs.target }}
               run: |
                   pr=$(gh pr list --repo "$GITHUB_REPOSITORY" \
-                       --head "${{ steps.target.outputs.branch }}" \
-                       --base "${{ steps.target.outputs.target }}" \
+                       --head "$HEAD_BRANCH" \
+                       --base "$BASE_BRANCH" \
                        --state open \
                        --json number --jq '.[0].number // ""')
                   echo "number=$pr" >> "$GITHUB_OUTPUT"
@@ -160,9 +171,11 @@ jobs:
             - name: Fetch target branch ref
               if: steps.target.outputs.target != ''
               shell: bash
+              env:
+                  BASE_BRANCH: ${{ steps.target.outputs.target }}
               run: |
                   # Need origin/<target> available locally for git log range.
-                  git fetch --quiet origin "${{ steps.target.outputs.target }}"
+                  git fetch --quiet origin "$BASE_BRANCH"
 
             - name: Get categorized commits (base..head)
               id: commits
@@ -222,6 +235,8 @@ jobs:
                   HEAD_COMMIT_MSG: ${{ github.event.head_commit.message }}
                   HEAD_BRANCH: ${{ steps.target.outputs.branch }}
                   BASE_BRANCH: ${{ steps.target.outputs.target }}
+                  FLOW_LABEL: ${{ steps.target.outputs.flow_label }}
+                  HAS_FEATURE: ${{ steps.feat.outputs.has_feature }}
               run: |
                   # Title = head commit's first line — preserves the
                   # conventional-commit prefix the release-PR title-normalizer
@@ -238,11 +253,11 @@ jobs:
                   # `|| true` so a missing label in the repo (catalog not yet
                   # synced) doesn't fail the workflow — the PR is open at
                   # this point, the label is just decoration.
-                  if [ -n "${{ steps.target.outputs.flow_label }}" ]; then
-                      gh pr edit "$pr_url" --add-label "${{ steps.target.outputs.flow_label }}" || true
+                  if [ -n "$FLOW_LABEL" ]; then
+                      gh pr edit "$pr_url" --add-label "$FLOW_LABEL" || true
                   fi
                   # Apply `type: feature` when the range implements a feature.
-                  if [ "${{ steps.feat.outputs.has_feature }}" = "true" ]; then
+                  if [ "$HAS_FEATURE" = "true" ]; then
                       gh pr edit "$pr_url" --add-label "type: feature" || true
                   fi
                   {
@@ -257,6 +272,8 @@ jobs:
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   PR_NUMBER: ${{ steps.existing.outputs.number }}
+                  FLOW_LABEL: ${{ steps.target.outputs.flow_label }}
+                  HAS_FEATURE: ${{ steps.feat.outputs.has_feature }}
               run: |
                   gh pr edit "$PR_NUMBER" \
                       --repo "$GITHUB_REPOSITORY" \
@@ -264,13 +281,13 @@ jobs:
                   # Re-apply the flow label so a manual removal doesn't
                   # strand the PR without its lane indicator. `|| true`
                   # so a missing label in the repo doesn't fail.
-                  if [ -n "${{ steps.target.outputs.flow_label }}" ]; then
+                  if [ -n "$FLOW_LABEL" ]; then
                       gh pr edit "$PR_NUMBER" \
                           --repo "$GITHUB_REPOSITORY" \
-                          --add-label "${{ steps.target.outputs.flow_label }}" || true
+                          --add-label "$FLOW_LABEL" || true
                   fi
                   # Apply `type: feature` when the range implements a feature.
-                  if [ "${{ steps.feat.outputs.has_feature }}" = "true" ]; then
+                  if [ "$HAS_FEATURE" = "true" ]; then
                       gh pr edit "$PR_NUMBER" \
                           --repo "$GITHUB_REPOSITORY" \
                           --add-label "type: feature" || true
