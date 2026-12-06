@@ -177,6 +177,9 @@ jobs:
                   # The /activity read, the GraphQL auto-merge enable and the
                   # merge itself all need contents write.
                   permission_contents: "true"
+                  # github-actions updates change .github/workflows; merging
+                  # them needs workflows write.
+                  permission_workflows: "true"
                   # Reading the base's branch rules and protection (Administration: read)
                   permission_administration_read: "true"
               env:

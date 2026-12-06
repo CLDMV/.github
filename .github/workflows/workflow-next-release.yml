@@ -139,9 +139,10 @@ jobs:
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
                   repositories: ${{ github.repository }}
                   # The Plan job checks out and reads, and runs gh pr list /
-                  # gh pr reopen against the release lane.
+                  # gh pr reopen against the release lane. Reopening a closed
+                  # release PR needs pull-requests write.
                   permission_contents_read: "true"
-                  permission_pull_requests_read: "true"
+                  permission_pull_requests: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}

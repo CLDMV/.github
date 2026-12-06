@@ -63,6 +63,9 @@ jobs:
                   permission_contents: "true"
                   # Reading the base's branch rules and protection (Administration: read)
                   permission_administration_read: "true"
+                  # A member PR that changes .github/workflows needs workflows
+                  # write to merge.
+                  permission_workflows: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
