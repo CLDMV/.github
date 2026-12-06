@@ -1,10 +1,26 @@
 name: "📦 Fetch Embedded Private Repos"
-description: "Detect anonymous gitlinks in the parent's HEAD and clone each into its expected directory using a pre-minted bot App token. See docs/conventions/embedded-tests-ci.md for the design."
+description: "Detect anonymous gitlinks in the parent's HEAD and resolve or clone their private repos. See docs/conventions/embedded-tests-ci.md for the design."
 
 inputs:
-  token:
-    description: "Pre-minted GitHub App installation token with contents:read on each embedded private repo. Typically passed from `actions/github/steps/create-app-token`. If empty, the action skips silently (typical for fork-PR runs without secrets)."
+  mode:
+    description: "detect: read the gitlinks and emit the exact owner/repo list the fetch token must be scoped to (probes repository access with a short-lived App JWT; no installation token is created here). fetch (default): clone each embedded repo with a pre-minted token."
     required: false
+    default: "fetch"
+  token:
+    description: "fetch mode: pre-minted GitHub App installation token scoped to the repositories from the detect invocation's `repositories` output. Typically passed from `actions/github/steps/create-app-token`. If empty, the action skips silently (typical for fork-PR runs without secrets)."
+    required: false
+  client-id:
+    description: "detect mode: bot App client id (empty = env.BOT_APP_CLIENT_ID). Only read in detect mode."
+    required: false
+    default: ""
+  private-key:
+    description: "detect mode: bot App private key (empty = env.BOT_APP_PRIVATE_KEY). Read only in detect mode, used only for the short-lived App JWT that probes which convention applies, and never written to outputs, logs or files."
+    required: false
+    default: ""
+  convention:
+    description: "fetch mode: the convention the detect invocation resolved ('per-path' or 'consolidated'); empty = probe with the token (standalone use)."
+    required: false
+    default: ""
   debug:
     description: "Enable verbose logging for the detection and fetch steps"
     required: false
@@ -18,8 +34,10 @@ inputs:
 # (per-path and consolidated `<repo>-embedded`).
 
 outputs:
+  repositories:
+    description: "detect mode: newline-separated owner/repo list the fetch token must be scoped to (empty when skipped). Empty in fetch mode."
   fetched_paths:
-    description: "Newline-separated list of gitlink paths that were successfully fetched"
+    description: "fetch mode: newline-separated list of gitlink paths that were successfully fetched"
   skipped_reason:
     description: "If the action skipped without fetching, the reason ('no-secrets', 'no-gitlinks', or empty)"
   convention:
