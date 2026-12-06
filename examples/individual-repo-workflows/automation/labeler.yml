@@ -6,6 +6,13 @@
 # @Email: <Shinrai@users.noreply.github.com>
 # @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
+# `pull_request_target` note: GitHub's default Actions event policy blocks the
+# `pull_request_target` event in public repositories. An org Actions event
+# policy must allow this workflow's events (`pull_request_target`,
+# `issue_comment`, `issues`, `pull_request`) for this file — see
+# docs/migration/actions-event-policies.md. The bootstrap warns when no
+# active policy covers this repository.
+#
 
 # Individual repo: .github/workflows/labeler.yml
 #
