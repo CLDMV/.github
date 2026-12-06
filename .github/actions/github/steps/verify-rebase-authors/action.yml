@@ -15,8 +15,8 @@ inputs:
 outputs:
   refuse:
     description: "'true' when the rebase must be refused, else empty."
-  detail:
-    description: "The offending commits as `shortsha name`, one per line."
+  count:
+    description: "The number of commits not authored by the commenter, as a decimal number; 0 when the commits could not be read."
 
 runs:
   using: node24

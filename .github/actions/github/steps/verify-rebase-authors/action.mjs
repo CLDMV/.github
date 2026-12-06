@@ -13,6 +13,10 @@ import { authorsRefuse } from "./_impl.mjs";
 /**
  * Read the pull request's commits, decide, and publish the outputs.
  *
+ * The outputs never carry text read from the API response: `refuse` is a
+ * constant and `count` a plain integer, so the offending commits are named
+ * for the reply by the workflow step that reads them back, not here.
+ *
  * @param {object} args
  * @param {string} args.prNumber
  * @param {string} args.commenter
@@ -20,7 +24,7 @@ import { authorsRefuse } from "./_impl.mjs";
  * @param {string} [args.repository] - owner/name; defaults to GITHUB_REPOSITORY.
  * @param {string} [args.apiUrl] - REST root; defaults to GITHUB_API_URL or github.com.
  * @param {(path: string) => Promise<{ ok: boolean, status: number, json: () => Promise<unknown> }>} [args.fetchImpl]
- * @returns {Promise<{ refuse: boolean, commits: string[] }>}
+ * @returns {Promise<{ refuse: boolean, offenders: string[], count: number }>}
  */
 export async function run({ prNumber, commenter, token, repository, apiUrl, fetchImpl } = {}) {
 	const repo = repository || process.env.GITHUB_REPOSITORY || "";
@@ -35,23 +39,23 @@ export async function run({ prNumber, commenter, token, repository, apiUrl, fetc
 		if (!res.ok) {
 			// A read failure must not rebase someone else's work: refuse.
 			console.log(`::warning::Could not read the pull request's commits (${res.status}) — refusing the rebase.`);
-			return finish({ refuse: true, commits: [`the pull request's commits could not be read (${res.status})`] });
+			return finish({ refuse: true, offenders: [], count: 0 });
 		}
 		commits = (await res.json()) || [];
 	} catch (err) {
 		console.log(`::warning::Could not read the pull request's commits (${err.message}) — refusing the rebase.`);
-		return finish({ refuse: true, commits: [`the pull request's commits could not be read (${err.message})`] });
+		return finish({ refuse: true, offenders: [], count: 0 });
 	}
 	return finish(authorsRefuse(commits, commenter));
 }
 
 function finish(verdict) {
 	setOutput("refuse", verdict.refuse ? "true" : "");
-	setOutput("detail", verdict.commits.join("\n"));
+	setOutput("count", String(verdict.count));
 	if (verdict.refuse) {
-		console.log(`Rebase refused: ${verdict.commits.length} commit(s) not authored by the commenter.`);
+		console.log(`Rebase refused: ${verdict.count} commit(s) not authored by the commenter.`);
 	}
-	debugLog(`verify-rebase-authors: refuse=${verdict.refuse}`);
+	debugLog(`verify-rebase-authors: refuse=${verdict.refuse} count=${verdict.count}`);
 	return verdict;
 }
 

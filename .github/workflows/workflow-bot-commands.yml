@@ -300,12 +300,35 @@ jobs:
               if: steps.rebase-args.outputs.ok == 'true' && steps.authors.outputs.refuse == 'true'
               shell: bash
               env:
-                  DETAIL: ${{ steps.authors.outputs.detail }}
+                  COUNT: ${{ steps.authors.outputs.count }}
+                  COMMENTER: ${{ env.COMMENTER }}
+                  PR_NUMBER: ${{ env.PR_NUMBER }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   BASE_REF: ${{ steps.pr.outputs.base_ref }}
                   HEAD_REF: ${{ steps.pr.outputs.head_ref }}
               run: |
+                  # The guard step publishes only the decision and a count, so
+                  # the offending commits are named here, from the listing.
+                  named=""
+                  commits="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/commits?per_page=100" 2>/dev/null || true)"
+                  if [ -n "$commits" ]; then
+                      named="$(printf '%s' "$commits" | jq -r --arg commenter "$COMMENTER" '
+                          .[] | select(((.parents | length) <= 1) and ((.author.login // "") != $commenter))
+                          | "\(.sha[0:7]) \(.commit.author.name // "unknown author")"' || true)"
+                  fi
                   {
-                      echo "Rebase refused: this branch carries commits that aren't yours, and the rebase re-signs every commit it rewrites. Rebasing here would sign \`${DETAIL}\` with the bot's key."
+                      echo "Rebase refused: this branch carries commits that aren't yours, and the rebase re-signs every commit it rewrites."
+                      if [ -n "$named" ]; then
+                          echo
+                          echo "Commits that would be signed with the bot's key:"
+                          echo
+                          echo '```'
+                          printf '%s\n' "$named"
+                          echo '```'
+                      else
+                          echo
+                          echo "The check counted ${COUNT} commit(s) not authored by you; compare the branch's commits with your account before rebasing."
+                      fi
                       echo
                       echo "Rebase locally instead: \`git rebase --onto origin/${BASE_REF} ${HEAD_REF}\`."
                   } > "$RUNNER_TEMP/bot-reply.md"
