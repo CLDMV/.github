@@ -61,6 +61,7 @@ on:
             exempt_org:
                 required: false
                 type: string
+                description: "Organization whose members are exempted (defaults to the repository owner). Only checked for commits tied to their author account by a verified signature."
                 default: ${{ github.repository_owner }}
             required_text_template:
                 required: false

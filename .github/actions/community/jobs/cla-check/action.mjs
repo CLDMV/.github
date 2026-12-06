@@ -29,6 +29,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { commitIdentity, memberExempt, tiedToAccount } from "./identity.mjs";
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../../github/api/_api/core.mjs";
 
@@ -243,19 +244,42 @@ try {
 	// --- Enumerate unique commit-authors (login + numeric ID) ---
 	const commits = await getPRCommits({ token, owner, repo, prNumber });
 	const authors = new Map();
+	const unresolvedAuthors = [];
 	for (const c of commits) {
-		const login = c.author?.login;
-		const id = c.author?.id;
-		if (login && id != null) {
-			authors.set(login, { login, id: String(id), type: c.author?.type || "" });
+		const identity = commitIdentity(c);
+		if (identity.login && identity.id != null) {
+			// The exemption tie is per commit; an author is exempt through it
+			// only when EVERY commit attributed to the login is tied — fold
+			// with AND so one untied commit (e.g. only the account's email on
+			// an unsigned commit) can't ride on a tied one.
+			const existing = authors.get(identity.login);
+			if (existing) {
+				existing.allTied = existing.allTied && tiedToAccount(identity);
+			} else {
+				identity.allTied = tiedToAccount(identity);
+				authors.set(identity.login, identity);
+			}
 		} else {
-			console.log(`::warning::Commit ${c.sha.slice(0, 7)} has no GitHub-resolved author; CLA bot can't check email-only authors.`);
+			// A commit whose author cannot be resolved to an account counts
+			// as unsigned: it fails the check and is named in the comment.
+			unresolvedAuthors.push(identity);
 		}
 	}
 
 	// --- Check signature for each author at scope-appropriate path ---
 	const status = [];
 	let allCovered = true;
+	for (const a of unresolvedAuthors) {
+		status.push({
+			login: a.login,
+			authorName: a.authorName,
+			authorEmail: a.authorEmail,
+			sha: a.sha.slice(0, 7),
+			state: "unresolved-author",
+			emoji: "❌"
+		});
+		allCovered = false;
+	}
 	for (const a of authors.values()) {
 		// Bots can't be legal signatories. Match on the account type as well as
 		// the login list: the Copilot coding agent commits as `Copilot`, not
@@ -264,11 +288,21 @@ try {
 			status.push({ login: a.login, state: "exempt-bot", emoji: "✅" });
 			continue;
 		}
-		if (exemptOrgMembers && exemptOrg) {
-			if (await isOrgMember({ token, org: exemptOrg, login: a.login })) {
-				status.push({ login: a.login, state: "org-member", emoji: "✅" });
-				continue;
-			}
+		// Member exemption only by a verified identity signal: the pull
+		// request opener's own association for the opener's commits, or a
+		// commit tied to its author account by a verified signature (the
+		// committer account equals the author account) whose org membership
+		// the org-members check confirms.
+		if (
+			exemptOrgMembers &&
+			(await memberExempt(a, {
+				openerLogin: pr.user?.login,
+				openerAssociation: pr.author_association,
+				isMember: (login) => isOrgMember({ token, org: exemptOrg, login })
+			}))
+		) {
+			status.push({ login: a.login, state: "member-verified", emoji: "✅" });
+			continue;
 		}
 		const sigPath = signaturePathFor({
 			platform: ledgerPlatform,
@@ -308,12 +342,14 @@ try {
 			const label =
 				s.state === "exempt-bot"
 					? "exempt (bot)"
-					: s.state === "org-member"
-						? "covered by org membership"
-						: s.state === "signed"
-							? `signed for ${claVersion} (ledger record on file)`
-							: "CLA signature required";
-			return `- @${s.login} — ${s.emoji} ${label}`;
+					: s.state === "member-verified"
+						? "covered by verified membership"
+						: s.state === "unresolved-author"
+							? `author not resolvable to a GitHub account — ${[s.authorName, s.authorEmail && `<${s.authorEmail}>`].filter(Boolean).join(" ")} (commit ${s.sha}) — signature required`
+							: s.state === "signed"
+								? `signed for ${claVersion} (ledger record on file)`
+								: "CLA signature required";
+			return `- ${s.login ? `@${s.login}` : [s.authorName, s.authorEmail && `<${s.authorEmail}>`].filter(Boolean).join(" ")} — ${s.emoji} ${label}`;
 		})
 		.join("\n");
 
