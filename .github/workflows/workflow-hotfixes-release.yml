@@ -213,7 +213,7 @@ jobs:
             # hotfixes → master and pushes the chore-bump commit to hotfixes.
             - name: Prepare the release bump
               id: prepare
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
               with:
                   mode: prepare
                   package-name: ${{ inputs.package_name }}
@@ -256,7 +256,7 @@ jobs:
 
             - name: Publish the release bump
               id: publish
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
               with:
                   mode: publish
                   package-name: ${{ inputs.package_name }}
@@ -282,7 +282,7 @@ jobs:
         steps:
             - name: Prepare the release bump
               id: prepare
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
               with:
                   mode: prepare
                   head-ref: hotfixes
@@ -327,7 +327,7 @@ jobs:
 
             - name: Refresh release PR
               id: refresh
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@0f2cb7536568685f9fda65efd58af1a936fbef26 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
               with:
                   mode: publish
                   head-ref: hotfixes
