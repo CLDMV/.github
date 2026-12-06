@@ -237,7 +237,7 @@ jobs:
             # pushes the chore-bump commit to next.
             - name: Prepare the release bump
               id: prepare
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
               with:
                   mode: prepare
                   package-name: ${{ inputs.package_name }}
@@ -266,7 +266,7 @@ jobs:
             # fetch), pull_requests write (open the PR), issues write (labels).
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -280,7 +280,7 @@ jobs:
 
             - name: Publish the release bump
               id: publish
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
               with:
                   mode: publish
                   package-name: ${{ inputs.package_name }}
@@ -306,7 +306,7 @@ jobs:
         steps:
             - name: Prepare the release bump
               id: prepare
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@v4
               with:
                   mode: prepare
                   head-ref: next
@@ -337,7 +337,7 @@ jobs:
             # write (read the PR, update title/body), issues write (labels).
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -351,7 +351,7 @@ jobs:
 
             - name: Refresh release PR
               id: refresh
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@2c962a23109b8d76339f4c77b45ee127f0ae5e46 # pinned until the next release; then back to @v4
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@v4
               with:
                   mode: publish
                   head-ref: next
