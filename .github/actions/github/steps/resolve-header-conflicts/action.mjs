@@ -38,6 +38,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { api, paginate, parseRepo } from "../../api/_api/core.mjs";
 import { getInput, getBooleanInput, setOutputs, appendSummary } from "../../../common/common/core.mjs";
+import { gitAuthEnv } from "../../../common/common/core.mjs";
 import { parseMergeTreeOutput, publishMergeCommit } from "../merge-master-into-branch/action.mjs";
 
 /** Hidden marker prefix for this action's PR comments. */
@@ -485,12 +486,14 @@ async function commentOnce({ pr, body, baseSha, ctx, dryRun }) {
  * @param {object} args
  * @returns {Promise<{ number: number, outcome: string, detail?: string }>}
  */
-async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approverCtx, dryRun }) {
+async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approverCtx, dryRun, publish, authEnv }) {
 	const skip = skipReason(pr, fullName);
 	if (skip) return { number: pr.number, outcome: "skipped", detail: skip };
 
 	const headSha = pr.head.sha;
-	const fetched = git(cwd, ["fetch", "--quiet", "--no-tags", "origin", `+refs/pull/${pr.number}/head:refs/remotes/cldmv-pr/${pr.number}`]);
+	const fetched = git(cwd, ["fetch", "--quiet", "--no-tags", "origin", `+refs/pull/${pr.number}/head:refs/remotes/cldmv-pr/${pr.number}`], {
+		env: authEnv
+	});
 	if (fetched.status !== 0) return { number: pr.number, outcome: "skipped", detail: `fetch failed: ${fetched.stderr.trim()}` };
 	if (gitOk(cwd, ["rev-parse", `refs/remotes/cldmv-pr/${pr.number}`]) !== headSha) {
 		return { number: pr.number, outcome: "skipped", detail: "head moved while fetching; next run retries" };
@@ -507,6 +510,11 @@ async function processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approv
 	if (plan.status === "conflict") {
 		const body = buildComment({ baseBranch, headSha, baseSha, reasons: plan.reasons });
 		return { number: pr.number, outcome: "conflict", detail: await commentOnce({ pr, body, baseSha, ctx, dryRun }) };
+	}
+	// The read-only path (pull_request): the comment above is the whole
+	// outcome — no merge commit, no branch update, no approval restore.
+	if (!publish && !dryRun) {
+		return { number: pr.number, outcome: "up to date", detail: "no conflict with the base" };
 	}
 
 	const files = plan.resolutions.map((r) => r.path).join(", ");
@@ -584,10 +592,15 @@ async function main() {
 	const baseBranch = getInput("base-branch", { required: true });
 	const only = getInput("pr");
 	const dryRun = getBooleanInput("dry-run", false);
+	const publish = getBooleanInput("publish", true);
 	const cwd = process.cwd();
 	const fullName = process.env.GITHUB_REPOSITORY;
 	const { owner, repo } = parseRepo(fullName);
 	const ctx = { token, owner, repo };
+	// The base-branch and PR-head fetches are network git operations; they
+	// authenticate through the command environment so the checkout never
+	// needs a persisted credential.
+	const authEnv = gitAuthEnv(process.env, process.env.GITHUB_SERVER_URL || "https://github.com", token);
 	const approverToken = getInput("approver-token");
 	// A dry run creates no approver token; a configured approver still counts.
 	const approverCtx = approverToken
@@ -598,7 +611,7 @@ async function main() {
 	if (!approverCtx) console.log(`ℹ️  ${APPROVER_NOT_CONFIGURED} on any PR this run updates`);
 	else if (approverCtx.missing) console.error("::error::approver App secrets are set but its token couldn't be created");
 
-	gitOk(cwd, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
+	gitOk(cwd, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`], { env: authEnv });
 	const baseSha = gitOk(cwd, ["rev-parse", `refs/remotes/origin/${baseBranch}`]);
 	console.log(`▶️  ${baseBranch} is at ${baseSha}${dryRun ? " (dry run)" : ""}`);
 
@@ -609,7 +622,7 @@ async function main() {
 	let failed = 0;
 	for (const pr of pulls) {
 		try {
-			const r = await processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approverCtx, dryRun });
+			const r = await processPull({ pr, cwd, baseBranch, baseSha, fullName, ctx, approverCtx, dryRun, publish, authEnv });
 			results.push(r);
 			console.log(`#${r.number}: ${r.outcome}${r.detail ? ` — ${r.detail}` : ""}${r.approval ? `; approval ${r.approval}` : ""}`);
 			if (r.approval?.startsWith("failed")) {

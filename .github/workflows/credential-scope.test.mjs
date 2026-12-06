@@ -611,10 +611,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 		reason: "checks out with a persisted credential to prepare the PR; the PR opens through the API with its own App token"
 	},
 	{
-		match: /^workflow-header-conflicts\.yml:resolve$/,
-		reason: "checks out with a persisted credential to resolve header conflicts; merges and pushes authenticate with their own App tokens"
-	},
-	{
 		match: /^workflow-sync-org-labels\.yml:sync-labels$/,
 		reason: "checks out with a persisted credential to sync the org labels; label writes go through the API with their own App token"
 	},
