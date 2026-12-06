@@ -462,7 +462,7 @@ export async function protectDependabotPR({ token, owner, repo, prNumber, prNode
 			: Boolean(review?.performed_via_github_app) || review?.user?.type === "Bot";
 		if (!isOwnBot || review?.state !== "APPROVED") continue;
 		try {
-			await api("PATCH", `/pulls/${prNumber}/reviews/${review.id}`, { event: "DISMISS", body: dismissBody }, { token, owner, repo });
+			await api("PUT", `/pulls/${prNumber}/reviews/${review.id}/dismissals`, { message: dismissBody }, { token, owner, repo });
 			console.log(`🔒 dismissed the bot's approval (review ${review.id})`);
 		} catch (error) {
 			console.log(`ℹ️ Could not dismiss review ${review.id}: ${error.message}`);
