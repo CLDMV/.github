@@ -438,6 +438,8 @@ jobs:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
                   permission_contents: "true"
+                  # The autofix force-push can carry .github/workflows changes.
+                  permission_workflows: "true"
                   permission_pull_requests: "true"
                   repositories: ${{ github.repository }}
               env:

@@ -104,6 +104,9 @@ jobs:
                   repositories: ${{ github.repository }}
                   # The dependabot-security path pushes a cherry-picked branch.
                   permission_contents: "true"
+                  # A cherry-picked dependabot-security commit can carry
+                  # .github/workflows changes.
+                  permission_workflows: "true"
                   # The action reads the PR (GET /pulls), retargets/reopens it
                   # (PATCH/POST /pulls) and comments — pull-requests: write. Without
                   # this the fine-grained token has no PR access and the first

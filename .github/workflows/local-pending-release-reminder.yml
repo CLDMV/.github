@@ -54,12 +54,14 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              # Full-permission mode (no permission_* flags) so the token gets
-              # both issues:write and pull-requests:write from the App.
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # Files the dedup tracking issue and reads the open PRs.
+                  permission_issues: "true"
+                  permission_pull_requests_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
