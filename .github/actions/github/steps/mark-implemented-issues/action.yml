@@ -8,7 +8,7 @@
 #
 
 name: "Mark Implemented Issues"
-description: "When work lands on an integration branch (next/hotfixes), walk every commit on the branch not yet on the release base — commit messages plus each merged source PR's description, comments, and commits — for Fixes/Closes/Resolves #N keywords and `<!-- gh-broker:resolves:N -->` markers, and move every referenced open issue to the `status: implemented` label (replacing any other `status:` label), with a comment naming the resolving PR. Commits already on the release base are excluded, so a master→next sync never re-marks shipped work. The issue itself stays open — close-resolved-issues closes it when the release reaches the default branch. Roll-our-own implementation."
+description: "When work lands on an integration branch (next/hotfixes) or a dev working branch, walk every commit on the branch not yet on the base branch(es) — commit messages plus each merged source PR's description, comments, and commits — for Fixes/Closes/Resolves #N keywords and `<!-- gh-broker:resolves:N -->` markers, and move every referenced open issue to the target status label (replacing any other `status:` label), with a comment naming the resolving PR. Commits already reachable from any base branch are excluded, so a master→next sync never re-marks shipped work and a promoted dev commit is never re-marked on dev. The issue itself stays open — close-resolved-issues closes it when the release reaches the default branch. Roll-our-own implementation."
 
 inputs:
   github-token:
@@ -23,7 +23,7 @@ inputs:
     required: false
     default: ""
   base-branch:
-    description: "Release base branch (e.g. master). Commits already reachable from it are excluded."
+    description: "Base branch(es), comma-separated (e.g. `master`, or `master,next` for a dev-branch push). Commits already reachable from ANY of them are excluded. A base that cannot be compared (branch missing, no common ancestor) is skipped; when none can be compared, the push's own range is walked instead. A single base that fails errors, as before."
     required: true
   branch:
     description: "Integration branch the work landed on, cited in the issue comment (e.g. next). Defaults to $GITHUB_REF_NAME."

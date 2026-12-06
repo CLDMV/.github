@@ -81,11 +81,12 @@ Map Phase 1 answers to the template set you'll copy. **Always include** the v4 r
 
 ### Always (release companions)
 
-| Template                  | From                                         | Note                                         |
-| ------------------------- | -------------------------------------------- | -------------------------------------------- |
-| `master-commit-audit.yml` | `release-companions/master-commit-audit.yml` | No customization needed for default patterns |
-| `tag-health.yml`          | `release-companions/tag-health.yml`          | No customization needed                      |
-| `sync-release-notes.yml`  | `release-companions/sync-release-notes.yml`  | No customization needed (standard v4 set)    |
+| Template                   | From                                          | Note                                                |
+| -------------------------- | --------------------------------------------- | --------------------------------------------------- |
+| `master-commit-audit.yml`  | `release-companions/master-commit-audit.yml`  | No customization needed for default patterns        |
+| `tag-health.yml`           | `release-companions/tag-health.yml`           | No customization needed                             |
+| `sync-release-notes.yml`   | `release-companions/sync-release-notes.yml`   | No customization needed (standard v4 set)           |
+| `mark-implemented-dev.yml` | `release-companions/mark-implemented-dev.yml` | Dev-trunk repos only (`branch-model` = `dev-trunk`) |
 
 ### Conditional (based on Phase 1)
 

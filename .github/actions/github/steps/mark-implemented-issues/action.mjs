@@ -1,6 +1,8 @@
 /**
  * @fileoverview Move issues resolved by work that just landed on an
- * integration branch (`next`/`hotfixes`) to the `status: implemented` label.
+ * integration branch (`next`/`hotfixes`) or a dev working branch to the
+ * branch's status label (`status: implemented`, or `status: implemented - dev`
+ * on a dev-branch push).
  *
  * Why this exists: in the v4 staging-branch flow an issue's fix merges into
  * `next`/`hotfixes` long before it ships. close-resolved-issues closes the
@@ -8,14 +10,18 @@
  * issue says the work is done, so it reads as still open and unstarted. This
  * action fills that gap at merge time: the issue stays OPEN (the release closes
  * it) but its status label moves to `status: implemented` — "built, not yet
- * shipped/verified", per data/github-labels.json.
+ * shipped/verified", per data/github-labels.json. On a dev-trunk repo's `dev`
+ * branch it moves to `status: implemented - dev` instead — "built, not yet on
+ * the integration branch" — via reusable-mark-implemented-dev.yml.
  *
  * What it does:
- *   1. List every commit on `after` not yet on the release base
- *      (`base...after`): the whole unreleased queue, so PRs whose own run was
- *      cancelled by a newer push are still covered (#519). The exclusion keeps
- *      a hotfix-release master→next sync, or a reset, from re-marking shipped
- *      work.
+ *   1. List every commit on `after` not yet on the base branch(es)
+ *      (`base...after`, comma-separated bases intersected; every base is
+ *      advisory and a no-common-ancestor base excludes nothing; when no base
+ *      compares, the push's own `before..after` range is walked): the whole
+ *      unreleased queue, so PRs whose own run was cancelled by a newer push
+ *      are still covered (#519). The exclusion keeps a hotfix-release
+ *      master→next sync, or a reset, from re-marking shipped work.
  *   2. Source PRs = the trailing `(#N)` on each commit subject in that range
  *      (the merge/squash commit GitHub writes per PR), falling back to the
  *      commit→PR association of the head commit when no subject carries one.
@@ -24,8 +30,9 @@
  *      markers (attributed to that PR), then every commit message in the range
  *      itself (covers direct pushes with no PR).
  *   4. For each referenced open issue: skip when it already carries the target
- *      label or is `status: verified`; otherwise drop its other `status:`
- *      labels, add the target label, and comment with the resolving PR.
+ *      label or is at a later lifecycle stage (`status: implemented`,
+ *      `status: verified`); otherwise drop its other `status:` labels, add the
+ *      target label, and comment with the resolving PR.
  *
  * Best-effort per issue: one issue's failure is logged and skipped.
  *
@@ -45,7 +52,25 @@ import {
 
 const ZERO_SHA_RE = /^0+$/;
 const STATUS_PREFIX = "status:";
-const VERIFIED_LABEL = "status: verified";
+const DEV_LABEL = "status: implemented - dev";
+
+/**
+ * The `status:` lifecycle ladder, per data/github-labels.json. `planLabelChange`
+ * never moves an issue DOWN this ladder: it skips when the issue's current
+ * status ranks at or above the target, so a next/hotfixes push still promotes
+ * `status: implemented - dev` to `status: implemented`, while a later
+ * dev-branch push cannot pull an issue back from `status: implemented` (or
+ * `status: verified`) to `status: implemented - dev`. Exact matches only —
+ * `"status: implemented - dev"` starts with `"status: implemented"` but is a
+ * DIFFERENT, lower rung.
+ */
+const STATUS_RANK = new Map([
+	["status: not started", 0],
+	["status: in progress", 1],
+	["status: implemented - dev", 2],
+	["status: implemented", 3],
+	["status: verified", 4]
+]);
 
 /**
  * Every `(#N)` PR ref on the subjects of `commits`, in first-seen order. Pure.
@@ -74,26 +99,97 @@ export function pickMergedInto(prs, branch) {
  * Decide what to do with one issue's labels. Returns `{ skip, reason }` when
  * nothing should change, else `{ skip: false, remove }` — the other `status:`
  * labels to drop before adding `target`. Status is single-valued in the org
- * taxonomy, so every other `status:` label goes; `status: verified` is a LATER
- * lifecycle stage and is never downgraded. Pure.
+ * taxonomy, so every other `status:` label goes; the change never moves an
+ * issue DOWN the lifecycle ladder (see STATUS_RANK): a status ranking at or
+ * above the target is kept, so `status: implemented - dev` still promotes to
+ * `status: implemented` but a later dev-branch push cannot pull an issue back
+ * from `status: implemented` or `status: verified`. A target outside the
+ * ladder is unaffected (behaves as before the rank guard existed). Pure.
  * @public
  */
 export function planLabelChange(labels, target) {
 	const names = (labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter(Boolean);
 	const lower = (s) => s.toLowerCase();
 	if (names.some((n) => lower(n) === lower(target))) return { skip: true, reason: `already labeled "${target}"` };
-	if (names.some((n) => lower(n) === VERIFIED_LABEL)) return { skip: true, reason: `already "${VERIFIED_LABEL}"` };
+	// A target outside the ladder keeps the old protection: `status: verified`
+	// was never downgraded before the rank guard existed and still is not.
+	const targetRank = STATUS_RANK.get(lower(target)) ?? STATUS_RANK.get("status: verified");
+	const later = names.find((n) => (STATUS_RANK.get(lower(n)) ?? -1) >= targetRank);
+	if (later) return { skip: true, reason: `already "${lower(later)}"` };
 	const remove = names.filter((n) => lower(n).startsWith(STATUS_PREFIX));
 	return { skip: false, remove };
 }
 
 /**
- * The comment posted on a marked issue. Pure.
+ * The comment posted on a marked issue. Pure. The `status: implemented - dev`
+ * variant says the work landed on the dev branch and still has to go through
+ * `next`; the integration-branch variant says the issue closes when the work
+ * ships to the default branch.
  * @public
  */
 export function implementedComment({ label, source, branch }) {
 	const by = typeof source === "number" ? `#${source}` : source ? `\`${String(source).slice(0, 7)}\`` : "a commit";
+	if (label === DEV_LABEL) {
+		return `Marked \`${label}\` — resolved by ${by}, merged into \`${branch}\`. The work has landed on \`${branch}\` and still has to go through \`next\` — this issue closes automatically when that release ships to the default branch.`;
+	}
 	return `Marked \`${label}\` — resolved by ${by}, merged into \`${branch}\`. This issue closes automatically when that work ships to the default branch.`;
+}
+
+/**
+ * From one commit list per base branch, keep the commits present in EVERY
+ * list (same sha in all of them): the commits on the head that no base
+ * already contains. The first list fixes the order. With a single list this
+ * is the identity — the pre-multi-base behavior. Pure.
+ * @public
+ */
+export function exclusiveCommits(lists) {
+	const kept = (lists || []).filter((l) => Array.isArray(l));
+	if (kept.length === 0) return [];
+	const [first, ...rest] = kept;
+	if (rest.length === 0) return first;
+	const otherSets = rest.map((list) => new Set(list.map((c) => c?.sha).filter(Boolean)));
+	return first.filter((c) => c?.sha && otherSets.every((set) => set.has(c.sha)));
+}
+
+/**
+ * Compare the head against every base branch, in order. Every base is
+ * advisory except when it is the ONLY one: a failed compare is recorded as
+ * `{ ok: false }` and skipped (a base with no common ancestor excludes
+ * nothing — nothing on the head can already be on an unrelated branch), but a
+ * lone base that fails throws, unchanged from the single-base contract the
+ * `next`/`hotfixes` callers rely on. Pure apart from `fetchOne`.
+ * @public
+ */
+export async function compareBases(bases, fetchOne) {
+	const results = [];
+	for (let i = 0; i < bases.length; i++) {
+		try {
+			results.push({ base: bases[i], ok: true, commits: await fetchOne(bases[i]) });
+		} catch (err) {
+			if (bases.length === 1) throw err;
+			results.push({ base: bases[i], ok: false, commits: [] });
+		}
+	}
+	return results;
+}
+
+/**
+ * The commits a run should walk, given the per-base compare results and the
+ * push's `before` sha. Every successfully compared base's ahead-list is
+ * intersected (see {@link exclusiveCommits}); when NO base compares — an
+ * unrelated `master`, no `next`, exactly the young dev-trunk case — the
+ * push's own range (`before..after`) is used instead, so the feature still
+ * works on its target audience; when `before` is missing or all zeros (new
+ * branch, workflow_dispatch) there is no range and nothing is marked, which
+ * the caller reports. Returns null for "nothing to mark". Pure apart from
+ * `fetchOne`.
+ * @public
+ */
+export async function selectCommits({ results, before, fetchOne }) {
+	const okLists = (results || []).filter((r) => r?.ok).map((r) => r.commits);
+	if (okLists.length > 0) return exclusiveCommits(okLists);
+	if (before && !ZERO_SHA_RE.test(before)) return fetchOne(before);
+	return null;
 }
 
 /** Add every number `extract(text)` finds to `map`, keeping the first source seen per issue. */
@@ -128,17 +224,47 @@ async function main() {
 
 	if (!after) throw new Error("No head SHA — pass `after` or run where GITHUB_SHA is set.");
 
-	// Everything on `after` not yet on the base branch: the whole unreleased
+	// Everything on `after` not yet on the base branch(es): the whole unreleased
 	// queue, not just this push. Several PRs merged within seconds each start a
 	// run, concurrency cancels all but the newest, and a run that only looked at
 	// its own `before..after` lost the cancelled pushes' PRs (CLDMV/.github#519).
 	// Issues already at the target label are skipped below, so re-walking the
 	// queue on every push changes nothing for work already marked. Commits that
 	// arrived via a master→next sync (a hotfix release) or already shipped are
-	// on the base branch and never count.
-	const commits = await listRangeCommits(owner, repo, baseBranch, after, token);
+	// on the base branch and never count. With several base branches
+	// (comma-separated, e.g. a dev-branch push excluding everything already on
+	// `next` and on the default branch) a commit counts only when it is on
+	// neither: each base's ahead-list is intersected, every base is advisory —
+	// a base that cannot be compared (branch missing, no common ancestor)
+	// excludes nothing — and when no base compares at all, the push's own
+	// range is walked instead (a lone base that fails still throws, the
+	// single-base contract).
+	const bases = baseBranch
+		.split(",")
+		.map((b) => b.trim())
+		.filter(Boolean);
+	if (bases.length === 0) throw new Error("No base branch — pass `base-branch`.");
+	const results = await compareBases(bases, (base) => listRangeCommits(owner, repo, base, after, token));
+	const commits = await selectCommits({
+		results,
+		before,
+		fetchOne: (base) => listRangeCommits(owner, repo, base, after, token)
+	});
+	if (commits === null) {
+		console.log(
+			`⚠️ None of the base branch(es) (${bases.join(", ")}) could be compared and there is no push range to fall back to — nothing to mark.`
+		);
+		setOutput("marked", "");
+		return;
+	}
+	if (!results.some((r) => r.ok)) {
+		console.log(`⚠️ None of the base branch(es) (${bases.join(", ")}) could be compared — walking this push's own range instead.`);
+	}
 	const pushed = before && !ZERO_SHA_RE.test(before) ? `${before.slice(0, 7)}..${after.slice(0, 7)}` : `<new>..${after.slice(0, 7)}`;
-	console.log(`📋 ${commits.length} unreleased commit(s) on ${branch} not yet on ${baseBranch} (this push: ${pushed}).`);
+	const compared = results.filter((r) => r.ok).map((r) => r.base);
+	console.log(
+		`📋 ${commits.length} unreleased commit(s) on ${branch} not yet on ${compared.length ? compared.join(", ") : "this push's range"} (this push: ${pushed}).`
+	);
 	if (commits.length === 0) {
 		setOutput("marked", "");
 		return;
