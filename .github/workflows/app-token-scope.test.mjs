@@ -128,12 +128,6 @@ const ALLOWLIST = [
 			"the CLA check reads org membership, which has no repository-permission equivalent; it is scoped by its two-repository list alone"
 	},
 	{
-		file: ".github/actions/npm/jobs/build-and-test/action.yml",
-		index: 1,
-		reason:
-			"the embedded-repo names are only knowable by cloning, and private candidates look absent to any token that cannot already read them, so no safe repository list exists before the fetch"
-	},
-	{
 		file: "examples/individual-repo-workflows/release-flow-v4/v4-bootstrap.yml",
 		index: 1,
 		reason:
@@ -208,6 +202,29 @@ for (const mint of mints) {
 	if (inAllowlist) continue;
 	const violations = checkMint(mint.entries);
 	ok(`${mint.rel}:${mint.line} is scoped`, violations.length === 0, violations.join("; "));
+}
+
+// The embedded-tests mint takes its repository list from the detection step
+// that reads the gitlinks, so the token never covers more than the repos the
+// fetch clones.
+const bat = fs.readFileSync(path.join(repoRoot, ".github", "actions", "npm", "jobs", "build-and-test", "action.yml"), "utf8");
+const batMintLine = bat.split("\n").findIndex((l) => /^\s*uses:\s*.*create-app-token@/.test(l));
+ok("the embedded-tests mint exists in build-and-test", batMintLine !== -1);
+if (batMintLine !== -1) {
+	const batEntries = withBlockOf(bat, bat.split("\n").slice(0, batMintLine).join("\n").length);
+	ok(
+		"the embedded-tests mint is scoped to the detected repository list",
+		batEntries.repositories === "${{ steps.embedded-detect.outputs.repositories }}",
+		`got: ${batEntries.repositories}`
+	);
+	ok(
+		"the embedded-tests mint requests contents read only",
+		batEntries.permission_contents_read === '"true"' &&
+			!Object.keys(batEntries).some((k) => k.startsWith("permission_") && k !== "permission_contents_read"),
+		`got: ${Object.keys(batEntries)
+			.filter((k) => k.startsWith("permission_"))
+			.join(", ")}`
+	);
 }
 
 if (failures > 0) {
