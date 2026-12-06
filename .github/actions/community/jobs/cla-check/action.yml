@@ -29,7 +29,7 @@ inputs:
   exempt_org:
     required: false
     default: ${{ github.repository_owner }}
-    description: "Organization whose members are exempted (defaults to the repository owner)"
+    description: "Organization whose members are exempted — checked only for commits tied to their author account by a verified signature (defaults to the repository owner)"
   required_text_template:
     required: false
     default: "I have read and I agree to the CLA ${cla_version}"

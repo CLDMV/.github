@@ -24,6 +24,16 @@
 #     `next` → `hotfixes` *before* this workflow runs, so security updates
 #     auto-merge into the hotfix lane instead of waiting for the next batch.
 #
+# Re-running this workflow by hand is skipped on purpose: the reusable only
+# acts when the run was triggered by Dependabot itself. To re-check a PR,
+# comment `@dependabot rebase` (or `@dependabot recreate`) on it — Dependabot's
+# own push re-runs this workflow. If GitHub's push feed lags past the
+# workflow's retries, auto-merge stays off — `@dependabot rebase` re-runs it.
+#
+# PRs authored by another configured bot (also_for_actors) get the same
+# protection inside the reusable, but this caller only triggers on
+# Dependabot-authored PRs — extend the filter below if you adopt one.
+#
 # Required setup (one-time per repo):
 #   1. Settings → Pull Requests → "Allow auto-merge" → ON
 #      (enabled automatically by `release-flow-v4/v4-bootstrap.yml`)
@@ -34,7 +44,7 @@ name: 🤖 Dependabot Auto-Merge
 
 on:
     pull_request:
-        types: [opened, reopened, synchronize, ready_for_review]
+        types: [opened, reopened, synchronize, ready_for_review, edited]
 
 permissions:
     contents: read
@@ -44,7 +54,11 @@ jobs:
         permissions:
             contents: write
             pull-requests: write
-        # Pre-filter at workflow level so this doesn't spin up for every PR.
+        # Pre-filter at workflow level so this doesn't spin up for every PR:
+        # only PRs authored by Dependabot run it. The ACTOR decision (who
+        # triggered the run) happens inside the reusable — so a push to the
+        # branch by someone else still runs this workflow, which then turns
+        # the bot's approval and auto-merge off instead of approving.
         if: github.event.pull_request.user.login == 'dependabot[bot]'
         uses: CLDMV/.github/.github/workflows/reusable-dependabot-auto-merge.yml@v4
         with:

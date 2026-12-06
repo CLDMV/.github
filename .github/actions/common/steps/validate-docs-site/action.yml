@@ -1,0 +1,23 @@
+name: "Validate Docs Site"
+description: >-
+  Validates a downloaded docs-site artifact before it is published: regular
+  files and directories only, no symlinks, no hardlinks, no `.git` anywhere,
+  nothing escaping the site root, and the file count / total size within caps.
+  Fails the job on any violation, before anything is committed or pushed.
+
+inputs:
+  path:
+    description: "Directory holding the site to validate."
+    required: true
+  max_files:
+    description: "Maximum number of files (recursively) allowed in the site."
+    required: false
+    default: "20000"
+  max_total_mb:
+    description: "Maximum total site size in megabytes."
+    required: false
+    default: "512"
+
+runs:
+  using: node24
+  main: validate.mjs

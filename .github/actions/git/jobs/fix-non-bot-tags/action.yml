@@ -48,11 +48,6 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Checkout code (full history for tags)
-      uses: actions/checkout@v6
-      with:
-        fetch-depth: 0
-
     - name: Detect non-bot-signed version tags
       id: gather
       run: node $GITHUB_ACTION_PATH/action.mjs
@@ -66,7 +61,7 @@ runs:
       if: ${{ steps.gather.outputs.non-bot-tags-found == 'true' }}
       uses: CLDMV/.github/.github/actions/github/api/tag/upsert-batch@v4
       env:
-        GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
       with:
         debug: ${{ inputs.debug }}
         payload: ${{ steps.gather.outputs.non-bot-tags-json }}

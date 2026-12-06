@@ -8,6 +8,8 @@ inputs:
   github-token:
     description: "GitHub token for API access"
     required: true
+  paths:
+    description: "JSON array of the exact file paths to commit (the validator's approved set). The tree is built from these paths only."
 
 outputs:
   commit-sha:

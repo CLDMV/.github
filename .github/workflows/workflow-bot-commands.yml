@@ -79,23 +79,6 @@ jobs:
             PROTECTED_BRANCHES: ${{ inputs.protected_branches }}
             RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         steps:
-            - name: Create App token
-              id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
-              with:
-                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-                  # Force-push the rebased branch (and workflow files it carries).
-                  permission_contents: "true"
-                  permission_workflows: "true"
-                  # Read the PR, reply on it, and react to the trigger comment
-                  # (comments + reactions go through the issues API).
-                  permission_pull_requests: "true"
-                  permission_issues: "true"
-              env:
-                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
-
             # Command table: add a row here (name + one-line help) and a matching
             # `case` arm in the "Run command" steps to add a command. The comment
             # body is only ever read from the environment; the first line must be
@@ -129,23 +112,16 @@ jobs:
                     echo "args=$args"
                   } >> "$GITHUB_OUTPUT"
 
-            - name: Acknowledge (eyes)
-              id: ack
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
-              run: |
-                  set -euo pipefail
-                  id=$(gh api -X POST "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes --jq .id) || id=""
-                  echo "reaction_id=$id" >> "$GITHUB_OUTPUT"
-
             # Only users with write+ permission on this repo act. Everyone else gets
-            # a one-line refusal and no further step runs.
+            # a one-line refusal and no further step runs. The check runs BEFORE
+            # the token mint, with the workflow token, and fails closed: an
+            # API error counts as no permission, so a refused commenter never
+            # mints an App token at all.
             - name: Check commenter permission
               id: authz
               shell: bash
               env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
                   perm=$(gh api "repos/${REPO}/collaborators/${COMMENTER}/permission" --jq .permission 2>/dev/null) || perm="none"
@@ -157,6 +133,37 @@ jobs:
                       printf '%s\n' "Only collaborators with write access can run bot commands on this repository." > "$RUNNER_TEMP/bot-reply.md"
                       ;;
                   esac
+
+            - name: Create App token
+              id: app-token
+              # Always minted, scoped by the permission check: a refused
+              # commenter gets an issues-only token (the reply and the result
+              # reaction go out as the bot through the issues API); an allowed
+              # commenter's token can also read the PR and force-push the
+              # rebased branch (and workflow files it carries).
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  permission_issues: "true"
+                  permission_contents: ${{ steps.authz.outputs.allowed == 'true' }}
+                  permission_workflows: ${{ steps.authz.outputs.allowed == 'true' }}
+                  permission_pull_requests: ${{ steps.authz.outputs.allowed == 'true' }}
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            - name: Acknowledge (eyes)
+              id: ack
+              if: steps.authz.outputs.allowed == 'true'
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+              run: |
+                  set -euo pipefail
+                  id=$(gh api -X POST "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" -f content=eyes --jq .id) || id=""
+                  echo "reaction_id=$id" >> "$GITHUB_OUTPUT"
 
             - name: Help or unknown command
               id: help
@@ -248,8 +255,9 @@ jobs:
               with:
                   ref: ${{ steps.pr.outputs.head_sha }}
                   fetch-depth: 0
-                  # The push below authenticates with the App token via URL; a
-                  # persisted GITHUB_TOKEN header would override it (#269).
+                  # The rebase push authenticates with the App token through the
+                  # command environment; a persisted GITHUB_TOKEN header would add
+                  # a second Authorization header with the same key (#269).
                   persist-credentials: false
 
             - name: Setup bot git identity
@@ -277,9 +285,58 @@ jobs:
                   git_user_signingkey: true
                   git_commit_gpgsign: true
 
+            # The rebase re-signs every rebased commit with the bot's key, so
+            # it must only ever rebase the commenter's own commits.
+            - name: Verify the branch carries only the commenter's commits
+              id: authors
+              if: steps.rebase-args.outputs.ok == 'true'
+              uses: CLDMV/.github/.github/actions/github/steps/verify-rebase-authors@v4
+              with:
+                  pr-number: ${{ env.PR_NUMBER }}
+                  commenter: ${{ env.COMMENTER }}
+                  github-token: ${{ steps.app-token.outputs.token }}
+
+            - name: Refuse commits by other authors
+              if: steps.rebase-args.outputs.ok == 'true' && steps.authors.outputs.refuse == 'true'
+              shell: bash
+              env:
+                  COUNT: ${{ steps.authors.outputs.count }}
+                  COMMENTER: ${{ env.COMMENTER }}
+                  PR_NUMBER: ${{ env.PR_NUMBER }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  BASE_REF: ${{ steps.pr.outputs.base_ref }}
+                  HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+              run: |
+                  # The guard step publishes only the decision and a count, so
+                  # the offending commits are named here, from the listing.
+                  named=""
+                  commits="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/commits?per_page=100" 2>/dev/null || true)"
+                  if [ -n "$commits" ]; then
+                      named="$(printf '%s' "$commits" | jq -r --arg commenter "$COMMENTER" '
+                          .[] | select(((.parents | length) <= 1) and ((.author.login // "") != $commenter))
+                          | "\(.sha[0:7]) \(.commit.author.name // "unknown author")"' || true)"
+                  fi
+                  {
+                      echo "Rebase refused: this branch carries commits that aren't yours, and the rebase re-signs every commit it rewrites."
+                      if [ -n "$named" ]; then
+                          echo
+                          echo "Commits that would be signed with the bot's key:"
+                          echo
+                          echo '```'
+                          printf '%s\n' "$named"
+                          echo '```'
+                      else
+                          echo
+                          echo "The check counted ${COUNT} commit(s) not authored by you; compare the branch's commits with your account before rebasing."
+                      fi
+                      echo
+                      echo "Rebase locally instead: \`git rebase --onto origin/${BASE_REF} ${HEAD_REF}\`."
+                  } > "$RUNNER_TEMP/bot-reply.md"
+                  echo "outcome=fail" > "$RUNNER_TEMP/bot-outcome"
+
             - name: Rebase and push
               id: rebase
-              if: steps.rebase-args.outputs.ok == 'true'
+              if: steps.rebase-args.outputs.ok == 'true' && steps.authors.outputs.refuse != 'true'
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -303,7 +360,17 @@ jobs:
                   # Never run anything from the checked-out branch.
                   git config --global core.hooksPath /dev/null
 
-                  remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+                  # The remote URL carries no credential: the fetch and push
+                  # authenticate through git's config-from-environment mechanism
+                  # (GIT_CONFIG_*), so the token stays out of the process argv
+                  # and out of .git/config.
+                  remote="https://github.com/${REPO}.git"
+                  basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+                  export GIT_CONFIG_COUNT=2
+                  export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+                  export GIT_CONFIG_VALUE_0=""
+                  export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+                  export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $basic"
                   git fetch --quiet "$remote" "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || fail "Could not fetch \`${BASE_REF}\`. Nothing was changed."
                   base_sha=$(git rev-parse "refs/remotes/origin/${BASE_REF}")
                   [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || fail "The checkout does not match the PR head. Nothing was changed."
@@ -369,10 +436,14 @@ jobs:
             # Always: post the reply (or a generic failure note), then replace the
             # eyes reaction with the result.
             - name: Reply and react
-              if: always() && steps.app-token.outcome == 'success'
+              # Runs on every outcome: a refused commenter's reply and result
+              # reaction go out with github.token (the mint was skipped, so
+              # the token output is empty and the expression falls back); an
+              # executed command replies as the bot.
+              if: always()
               shell: bash
               env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
                   EYES_ID: ${{ steps.ack.outputs.reaction_id }}
                   JOB_STATUS: ${{ job.status }}
               run: |

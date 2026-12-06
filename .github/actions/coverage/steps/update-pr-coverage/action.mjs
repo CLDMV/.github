@@ -8,7 +8,8 @@
 
 import fs from "node:fs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
-import { getInput, getEventPayload, floorToFixed } from "../../../common/common/core.mjs";
+import { getInput, getEventPayload } from "../../../common/common/core.mjs";
+import { validateSummary, coverageBlock } from "./_impl.mjs";
 
 const START = "<!-- coverage-start -->";
 const END = "<!-- coverage-end -->";
@@ -37,37 +38,19 @@ try {
 		process.exit(0);
 	}
 
-	// Compute per-metric percentages and the average.
-	const total = JSON.parse(fs.readFileSync(summaryPath, "utf8")).total;
-	const fmt = (metric) => (metric.total === 0 ? "100.0" : floorToFixed(metric.pct));
-	const st = fmt(total.statements);
-	const br = fmt(total.branches);
-	const fn = fmt(total.functions);
-	const ln = fmt(total.lines);
-	const avg = floorToFixed((Number.parseFloat(st) + Number.parseFloat(br) + Number.parseFloat(fn) + Number.parseFloat(ln)) / 4);
-
-	const color = avg >= 90 ? "brightgreen" : avg >= 75 ? "green" : avg >= 60 ? "yellow" : "red";
-	const badgeUrl =
-		`https://img.shields.io/badge/coverage-${encodeURIComponent(`${avg}%`)}-${color}` +
-		"?style=for-the-badge&logo=vitest&logoColor=white";
-
-	const sha = (process.env.GITHUB_SHA || "").slice(0, 7);
-	const block = [
-		START,
-		"",
-		`![coverage](${badgeUrl})`,
-		"",
-		"| Metric | Coverage |",
-		"|--------|----------|",
-		`| Statements | ${st}% |`,
-		`| Branches   | ${br}% |`,
-		`| Functions  | ${fn}% |`,
-		`| Lines      | ${ln}% |`,
-		"",
-		`*Avg: **${avg}%** · \`${sha}\` · Node ${nodeVersion}*`,
-		"",
-		END
-	].join("\n");
+	// The summary is data: validate it (size cap, JSON, expected shape) before
+	// the block is built from its numbers.
+	const verdict = validateSummary(fs.readFileSync(summaryPath, "utf8"));
+	if (!verdict.ok) {
+		console.error(`::error::${verdict.reason}`);
+		process.exit(1);
+	}
+	const built = coverageBlock({ total: verdict.total, sha: process.env.GITHUB_SHA || "", nodeVersion, start: START, end: END });
+	if (!built.ok) {
+		console.error(`::error::${built.reason}`);
+		process.exit(1);
+	}
+	const block = built.block;
 
 	const pr = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
 	let currentBody = pr.body || "";

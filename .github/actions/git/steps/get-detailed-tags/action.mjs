@@ -6,7 +6,12 @@
  */
 
 import { writeFileSync } from "fs";
+import { execSync } from "node:child_process";
 import { gitCommand, hasTagSignature } from "../../utilities/git-utils.mjs";
+import { gitAuthEnv } from "../../../common/common/core.mjs";
+
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 
 const DEBUG = process.env.INPUT_DEBUG === "true";
 const MAX_TAGS = parseInt(process.env.INPUT_MAX_TAGS || "100");
@@ -195,9 +200,14 @@ function applyVersionLimits(tags) {
 
 console.log("🏷️ Generating detailed tags list with comprehensive metadata...");
 
-// Fetch all tags to ensure we have complete data
+// Fetch all tags to ensure we have complete data. The fetch authenticates
+// through the command environment (gitAuthEnv), not a tokenized remote URL
+// or a persisted checkout credential.
 console.log("📡 Fetching tags from remote...");
-gitCommand("git fetch --tags --force", true);
+execSync("git fetch --tags --force", {
+	stdio: ["ignore", "pipe", "inherit"],
+	env: { ...process.env, ...gitAuthEnv(process.env, serverUrl, GITHUB_TOKEN) }
+});
 
 // Get all tags
 const allTagsOutput = gitCommand("git tag -l", true);

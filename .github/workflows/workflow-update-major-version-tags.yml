@@ -18,7 +18,7 @@ on:
                 description: "Whether to create/update VERSION_TAGS.md documentation"
                 required: false
                 type: boolean
-                default: true
+                default: false
             # Bot signing parameters
             use_gpg:
                 description: "Enable GPG signing (if GPG secrets provided)"
@@ -116,7 +116,7 @@ jobs:
 #     runs-on: ubuntu-latest
 #     steps:
 #       - name: Checkout repository for Node.js script
-#         uses: actions/checkout@v6
+#         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 #         with:
 #           fetch-depth: 0
 

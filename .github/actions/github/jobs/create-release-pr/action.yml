@@ -12,9 +12,12 @@
 #
 
 name: "Create Release PR"
-description: "Composite action for creating release pull requests"
+description: "Composite action for creating release pull requests, in two halves: mode 'prepare' installs, builds and stages the version bump into a patch artifact; mode 'publish' validates that patch and opens the release PR from a separate job."
 
 inputs:
+  mode:
+    description: "'prepare' = install, build, bump the version and upload the bump patch (no token needed). 'publish' = validate the patch, create the signed commit and open the release PR (token needed)."
+    required: true
   package-name:
     description: "NPM package name"
     required: true
@@ -46,13 +49,10 @@ inputs:
     description: "Type of version bump (major, minor, patch). Leave empty for auto-detection from commit message."
     required: false
     default: ""
-  dry-run:
-    description: "Dry run mode - validate everything but don't create PR or make changes"
-    required: false
-    default: "false"
   github-token:
-    description: "GitHub token for API operations"
-    required: true
+    description: "GitHub token for API operations (publish half only)"
+    required: false
+    default: ""
   changelog-dir:
     description: "Base directory searched for a committed per-version changelog file. When one matching the resolved version exists on the head branch, its contents become the release-PR body. Empty (default) searches both `docs/changelog` and `docs/changelogs`."
     required: false
@@ -76,32 +76,40 @@ inputs:
 
 outputs:
   pr-created:
-    description: "Whether a release PR was created"
-    value: ${{ (inputs.dry-run == 'true' && steps.create-pr-dry.outputs.pr-created) || steps.create-pr.outputs.pr-created }}
+    description: "Whether a release PR was created (publish half)"
+    value: ${{ steps.create-pr.outputs.pr-created }}
   pr-number:
-    description: "The release PR number if created"
-    value: ${{ (inputs.dry-run == 'true' && steps.create-pr-dry.outputs.pr-number) || steps.create-pr.outputs.pr-number }}
+    description: "The release PR number if created (publish half)"
+    value: ${{ steps.create-pr.outputs.pr-number }}
   new-version:
-    description: "The new version that was set"
+    description: "The new version that was computed (prepare half)"
     value: ${{ steps.version.outputs.new-version }}
+  has-changes:
+    description: "'true' when the staged bump patch is non-empty (prepare half)"
+    value: ${{ steps.patch.outputs.has-changes }}
   deps-only:
-    description: "'true' when the range is deps-only (devDependencies/lockfiles/CI configuration only) and the PR carries the `release: deps-only` hold label."
+    description: "'true' when the range is deps-only (devDependencies/lockfiles/CI configuration only) and the PR carries the `release: deps-only` hold label (publish half)."
     value: ${{ steps.commit-check.outputs.deps-only }}
 
 runs:
   using: composite
   steps:
+    # ───────────────────────────── prepare half ─────────────────────────────
     - name: Checkout code
+      if: inputs.mode == 'prepare'
       uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
       with:
         fetch-depth: 0
+        persist-credentials: "false"
 
     - name: Setup Node.js
+      if: inputs.mode == 'prepare'
       uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
       with:
         node-version: ${{ inputs.node-version }}
 
     - name: Install dependencies
+      if: inputs.mode == 'prepare'
       uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
       env:
         CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
@@ -109,7 +117,8 @@ runs:
         package-manager: ${{ inputs.package-manager }}
 
     - name: Get branch divergence point
-      id: divergence
+      if: inputs.mode == 'prepare'
+      id: divergence-prep
       shell: bash
       run: |
         # When a resolved base is passed, make sure its ref is present locally
@@ -119,30 +128,31 @@ runs:
         fi
         node "${{ github.action_path }}/divergence.mjs"
       env:
-        DRY_RUN: ${{ inputs.dry-run }}
         PACKAGE_NAME: ${{ inputs.package-name }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
 
     - name: Check release commit for auto-detection
-      id: commit-check
+      if: inputs.mode == 'prepare'
+      id: commit-check-prep
       uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
       with:
-        base-ref: ${{ steps.divergence.outputs.merge-base }}
-        base-version: ${{ steps.divergence.outputs.base-version }}
+        base-ref: ${{ steps.divergence-prep.outputs.merge-base }}
+        base-version: ${{ steps.divergence-prep.outputs.base-version }}
 
     - name: Calculate new version
-      id: version
+      if: inputs.mode == 'prepare'
+      id: version-prep
       uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
       with:
-        version-bump: ${{ inputs.version-bump != '' && inputs.version-bump || steps.commit-check.outputs.version-bump }}
-        explicit-version: ${{ steps.commit-check.outputs.explicit-version }}
-        base-version: ${{ steps.divergence.outputs.base-version }}
+        version-bump: ${{ inputs.version-bump != '' && inputs.version-bump || steps.commit-check-prep.outputs.version-bump }}
+        explicit-version: ${{ steps.commit-check-prep.outputs.explicit-version }}
+        base-version: ${{ steps.divergence-prep.outputs.base-version }}
 
     # Opt-in build cache (docs/conventions/build-cache.md): restore before the
     # build, save right after it. A no-op when build-cache-paths is empty.
     - name: Restore build cache
+      if: inputs.mode == 'prepare' && inputs.build-cache-paths != '' && inputs.build-command != ''
       id: build-cache
-      if: inputs.build-cache-paths != '' && inputs.build-command != ''
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: restore
@@ -151,14 +161,14 @@ runs:
         build-command: ${{ inputs.build-command }}
 
     - name: Build package
-      if: inputs.build-command != ''
+      if: inputs.mode == 'prepare' && inputs.build-command != ''
       uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
       with:
         build-command: ${{ inputs.build-command }}
         environment: production
 
     - name: Save build cache
-      if: inputs.build-command != '' && steps.build-cache.outputs.save == 'true'
+      if: inputs.mode == 'prepare' && inputs.build-command != '' && steps.build-cache.outputs.save == 'true'
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: save
@@ -166,15 +176,187 @@ runs:
         key: ${{ steps.build-cache.outputs.key }}
 
     - name: Update package version
-      if: inputs.dry-run != 'true'
+      if: inputs.mode == 'prepare'
       uses: CLDMV/.github/.github/actions/npm/steps/update-package-version@v4
       with:
-        new-version: ${{ steps.version.outputs.new-version }}
+        new-version: ${{ steps.version-prep.outputs.new-version }}
         package-manager: ${{ inputs.package-manager }}
 
+    - name: Restore src/ deleted by build
+      if: inputs.mode == 'prepare'
+      uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@v4
+
+    # Stage everything — tracked changes AND untracked files, so a stray file
+    # a repo forgot to gitignore shows up here and gets refused loudly by the
+    # publish half's validator instead of silently slipping into the release
+    # commit or silently staying out of it. The patch is a plain diff against
+    # HEAD; the artifact name is agreed with the publish half.
+    - name: Stage and export the bump patch
+      if: inputs.mode == 'prepare'
+      id: patch
+      shell: bash
+      env:
+        PATCH_PATH: ${{ runner.temp }}/bump.patch
+      run: |
+        set -euo pipefail
+        git add -A
+        git diff --binary --cached HEAD > "$PATCH_PATH"
+        if [ -s "$PATCH_PATH" ]; then
+            echo "has-changes=true" >> "$GITHUB_OUTPUT"
+            echo "📦 Bump patch staged ($(git diff --cached --numstat | wc -l) file(s))"
+        else
+            echo "has-changes=false" >> "$GITHUB_OUTPUT"
+            echo "📦 No changes staged — the bump patch is empty"
+        fi
+
+    - name: Upload the bump patch
+      if: inputs.mode == 'prepare'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: release-bump-${{ github.run_id }}
+        path: ${{ runner.temp }}/bump.patch
+        if-no-files-found: error
+        retention-days: 1
+
+    # ───────────────────────────── publish half ─────────────────────────────
+    # Check out the run's commit with no persisted credential and no hooks:
+    # nothing from the repository runs in this job. Every git call after the
+    # checkout (isolate, base check, validation, commit, divergence, types,
+    # changelog) carries the per-step GIT_CONFIG_* nulling of the runner's
+    # global and system config.
+    - name: Checkout the run's commit
+      if: inputs.mode == 'publish'
+      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      with:
+        fetch-depth: 0
+        persist-credentials: "false"
+
+    # No hooks; and from here on no git call reads the runner's global or
+    # system config (the two GIT_CONFIG_* vars below).
+    - name: Isolate git configuration
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+      run: git config core.hooksPath /dev/null
+
+    # The base never travels through a job output: both halves of the base
+    # are verified here, and every later step is gated on `ok`.
+    - name: Verify the branch still points at this commit
+      if: inputs.mode == 'publish'
+      id: base-check
+      shell: bash
+      env:
+        BRANCH: ${{ github.ref_name }}
+        GH_TOKEN: ${{ github.token }}
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+      run: |
+        set -euo pipefail
+        ok=false
+        if [[ "${GITHUB_REF}" != refs/heads/* ]]; then
+            echo "::notice::This run is not on a branch ref — skipping the release commit."
+        elif [ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]; then
+            echo "::notice::The checkout is not at the run's commit — skipping the release commit."
+        else
+            # The integration branch must still point at the commit the patch
+            # was built against; otherwise the commit would be a fast-forward
+            # of work this run never saw. The remote read authenticates through
+            # git's environment-based config (GIT_CONFIG_*), so private repos
+            # work and the token lands in neither a URL, an argv nor a config
+            # file.
+            GIT_CONFIG_COUNT=1
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+            export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+            remote_sha=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${BRANCH}" | cut -f1)
+            if [ "$remote_sha" = "${GITHUB_SHA}" ]; then
+                ok=true
+            else
+                echo "::notice::${BRANCH} moved since this run started — skipping the release commit; the next run redoes the work."
+            fi
+        fi
+        echo "ok=$ok" >> "$GITHUB_OUTPUT"
+
+    - name: Download the bump patch
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      with:
+        name: release-bump-${{ github.run_id }}
+        path: ${{ runner.temp }}/bump
+
+    # Judge the patch over what git reports about it, apply it, and check the
+    # version fields in the applied tree — the same validator the lint-format
+    # flow uses for its patch, pointed at the bump allowlist.
+    # The version is computed HERE, from this clean checkout: divergence →
+    # check-release-commit → calculate-version, all git/history reads. The
+    # patch must bump to exactly this version — a build cannot choose it.
+    - name: Get branch divergence point
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: divergence
+      shell: bash
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+      run: |
+        if [ -n "${DEFAULT_BRANCH:-}" ]; then
+          git fetch origin "$DEFAULT_BRANCH" --quiet || true
+        fi
+        node "${{ github.action_path }}/divergence.mjs"
+      env:
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+
+    - name: Check release commit for auto-detection
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: commit-check
+      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
+      with:
+        base-ref: ${{ steps.divergence.outputs.merge-base }}
+        base-version: ${{ steps.divergence.outputs.base-version }}
+
+    - name: Calculate new version
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: version
+      uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
+      with:
+        version-bump: ${{ inputs.version-bump != '' && inputs.version-bump || steps.commit-check.outputs.version-bump }}
+        explicit-version: ${{ steps.commit-check.outputs.explicit-version }}
+        base-version: ${{ steps.divergence.outputs.base-version }}
+
+    - name: Validate and apply the bump patch
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: validate
+      uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+      with:
+        patch-path: ${{ runner.temp }}/bump/bump.patch
+        expected-version: ${{ steps.version.outputs.new-version }}
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+
+    # A superseded run (the branch moved on while this one was building, #467)
+    # doesn't open the PR: the newer run queued behind it does.
+    - name: Create signed commit
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
+      id: commit
+      uses: CLDMV/.github/.github/actions/github/api/commit@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+      with:
+        commit-message: "chore: bump version to ${{ steps.version.outputs.new-version }}"
+        paths: ${{ steps.validate.outputs.paths }}
+        github-token: ${{ inputs.github-token }}
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
+
     - name: Generate comprehensive changelog
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: changelog
       uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@v4
+      env:
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
       with:
         # Use file path to avoid "Argument list too long" when passing large commit JSON as env var
         commits-file: ${{ steps.commit-check.outputs.commits-file }}
@@ -214,32 +396,22 @@ runs:
         bot-email: ${{ inputs.bot-email }}
 
     - name: Detect default branch
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: default-branch
       uses: CLDMV/.github/.github/actions/git/utilities/detect-default-branch@v4
-
-    - name: Restore src/ deleted by build
-      if: inputs.dry-run != 'true'
-      uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@v4
-
-    # A superseded run (the branch moved on while this one was building, #467)
-    # doesn't open the PR: the newer run queued behind it does.
-    - name: Create signed commit
-      if: inputs.dry-run != 'true'
-      id: commit
-      uses: CLDMV/.github/.github/actions/github/api/commit@v4
-      with:
-        commit-message: "chore: bump version to ${{ steps.version.outputs.new-version }}"
-        github-token: ${{ inputs.github-token }}
 
     # Extract the set of conventional-commit types present in the range so a
     # mixed PR (e.g. feat: + fix:) gets BOTH type: feature + type: bug
     # — not just the label corresponding to the bump-type (the highest).
     # Filters bot/merge/release commits + the auto chore-bump (loop noise).
     - name: Compute commit types in range
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: pr-types
       shell: bash
       env:
         RANGE: ${{ steps.divergence.outputs.merge-base }}..HEAD
+        GIT_CONFIG_NOSYSTEM: "1"
+        GIT_CONFIG_GLOBAL: /dev/null
       run: |
         types=$(git log --no-merges --format='%s' "$RANGE" \
             | { grep -vE '^(release|chore: bump version)' || true; } \
@@ -251,6 +423,7 @@ runs:
         echo "📊 commit types in range: ${types:-<none>}"
 
     - name: Compute raw label aliases
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: raw-labels
       uses: CLDMV/.github/.github/actions/github/steps/compute-label-aliases@v4
       with:
@@ -258,6 +431,7 @@ runs:
         types-present: ${{ steps.pr-types.outputs.types }}
 
     - name: Resolve PR label aliases
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: pr-labels
       uses: CLDMV/.github/.github/actions/github/steps/resolve-labels@v4
       with:
@@ -268,6 +442,7 @@ runs:
     # The label name's leading `!` sorts it first in GitHub's alphabetical
     # label display, making the PR's lane visible at a glance from any list.
     - name: Append flow label
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: final-labels
       shell: bash
       env:
@@ -315,7 +490,7 @@ runs:
     # The two `! …` flow labels are in the allowlist so a hotfix → release
     # head-ref change (rare but possible) doesn't strand the wrong label.
     - name: Create pull request
-      if: inputs.dry-run != 'true' && steps.commit.outputs.superseded != 'true'
+      if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.commit.outputs.superseded != 'true'
       id: create-pr
       uses: CLDMV/.github/.github/actions/github/api/pull-requests@v4
       with:
@@ -339,23 +514,13 @@ runs:
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
 
-    - name: Dry run PR outputs
-      if: inputs.dry-run == 'true'
-      id: create-pr-dry
-      shell: bash
-      run: node "${{ github.action_path }}/dry-outputs.mjs"
-
     - name: Release PR summary
+      if: inputs.mode == 'publish'
       shell: bash
       run: node "${{ github.action_path }}/summary.mjs"
       env:
-        DRY_RUN: ${{ inputs.dry-run }}
         NEW_VERSION: ${{ steps.version.outputs.new-version }}
         DEFAULT_BRANCH: ${{ inputs.default-branch != '' && inputs.default-branch || steps.default-branch.outputs.default-branch }}
         HEAD_BRANCH: ${{ github.ref_name }}
         PR_LABELS: ${{ steps.pr-labels.outputs.labels }}
         PR_CREATED: ${{ steps.create-pr.outputs.pr-created }}
-        PR_NUMBER: ${{ steps.create-pr.outputs.pr-number }}
-        REPOSITORY: ${{ github.repository }}
-        SERVER_URL: ${{ github.server_url }}
-        CHANGELOG_CONTENT: ${{ steps.changelog.outputs.changelog-content }}

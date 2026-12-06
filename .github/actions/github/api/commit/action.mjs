@@ -13,7 +13,7 @@
  * @module @cldmv/.github.github.api.commit
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { api, parseRepo } from "../_api/core.mjs";
 import { getInput, setOutput } from "../../../common/common/core.mjs";
 
@@ -62,8 +62,8 @@ export async function checkSuperseded({ branch, baseSha, get }) {
 const BIG_BUFFER = 1024 * 1024 * 256;
 
 /** Run a git command and return trimmed stdout. */
-const gitStr = (cmd) =>
-	execSync(cmd, { stdio: ["ignore", "pipe", "inherit"], maxBuffer: BIG_BUFFER })
+const gitStr = (...args) =>
+	execFileSync("git", args, { stdio: ["ignore", "pipe", "inherit"], maxBuffer: BIG_BUFFER })
 		.toString()
 		.trim();
 
@@ -71,12 +71,32 @@ async function main() {
 	const commitMessage = getInput("commit-message", { required: true });
 	const token = getInput("github-token", { required: true });
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
+	// When a validated file list is passed, the commit publishes exactly
+	// those paths from the applied tree — never whatever else the working
+	// tree happens to contain. Without it (callers predating the list),
+	// stage the whole tree as before.
+	const pathsInput = getInput("paths");
+	let validatedPaths = null;
+	if (pathsInput) {
+		validatedPaths = JSON.parse(pathsInput);
+		if (!Array.isArray(validatedPaths) || validatedPaths.some((p) => typeof p !== "string")) {
+			throw new Error("paths must be a JSON array of file paths");
+		}
+	}
 
-	// Stage everything; bail out cleanly if nothing changed.
-	execSync("git add .", { stdio: "inherit" });
+	// Stage the tree. With a validated list, the commit publishes exactly
+	// that list — an empty list means nothing to commit, with no fallback to
+	// the whole tree. Without a list (callers predating it), stage everything.
+	if (validatedPaths) {
+		if (validatedPaths.length > 0) {
+			execFileSync("git", ["add", "--", ...validatedPaths], { stdio: "inherit" });
+		}
+	} else {
+		execFileSync("git", ["add", "."], { stdio: "inherit" });
+	}
 	let hasChanges = false;
 	try {
-		execSync("git diff --staged --quiet", { stdio: "ignore" });
+		execFileSync("git", ["diff", "--staged", "--quiet"], { stdio: "ignore" });
 	} catch {
 		hasChanges = true;
 	}
@@ -86,10 +106,10 @@ async function main() {
 	}
 
 	const currentBranch = process.env.GITHUB_REF_NAME;
-	const baseSha = gitStr("git rev-parse HEAD");
+	const baseSha = gitStr("rev-parse", "HEAD");
 
 	try {
-		execSync("git update-index --refresh", { stdio: "ignore" });
+		execFileSync("git", ["update-index", "--refresh"], { stdio: "ignore" });
 	} catch {
 		// Refresh failures are non-fatal.
 	}
@@ -103,18 +123,18 @@ async function main() {
 	 * @returns {Promise<string>} The created blob SHA.
 	 */
 	async function createBlob(pathspec) {
-		const content = execSync(`git show ":${pathspec}"`, { maxBuffer: BIG_BUFFER }).toString("base64");
+		const content = execFileSync("git", ["show", `:${pathspec}`], { maxBuffer: BIG_BUFFER }).toString("base64");
 		const res = await api("POST", "/git/blobs", { content, encoding: "base64" }, { token, owner, repo });
 		if (!res || !res.sha) throw new Error(`Failed creating blob for path: ${pathspec}`);
 		return res.sha;
 	}
 
 	/** Resolve the git file mode for a staged path. */
-	const modeOf = (pathspec) => gitStr(`git ls-files --stage -- "${pathspec}"`).split(/\s+/)[0] || "100644";
+	const modeOf = (pathspec) => gitStr("ls-files", "--stage", "--", pathspec).split(/\s+/)[0] || "100644";
 
 	// Build tree items from the staged name-status list.
 	const treeItems = [];
-	for (const line of gitStr("git diff --cached --name-status").split("\n")) {
+	for (const line of gitStr("diff", "--cached", "--name-status").split("\n")) {
 		if (!line.trim()) continue;
 		const [status, path, extra] = line.split("\t");
 		if (!status) continue;
@@ -138,7 +158,7 @@ async function main() {
 	console.log(`✅ Prepared ${treeItems.length} tree items`);
 
 	console.log("🌳 Creating tree via GitHub API...");
-	const baseTree = gitStr("git rev-parse HEAD^{tree}");
+	const baseTree = gitStr("rev-parse", "HEAD^{tree}");
 	const treeRes = await api("POST", "/git/trees", { base_tree: baseTree, tree: treeItems }, { token, owner, repo });
 	if (!treeRes || !treeRes.sha) {
 		throw new Error("Failed to create tree via API");

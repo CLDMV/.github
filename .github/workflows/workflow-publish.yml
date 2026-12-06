@@ -108,7 +108,7 @@ on:
                 default: ""
                 description: "Multiline list of paths to cache around the build step (actions/cache
                     `path` syntax), e.g. a downloaded toolchain or an expensive compiled output. Empty
-                    (default) = no cache. Forwarded to the build-and-test and publish builds. See
+                    (default) = no cache. Forwarded to the build-and-test build. See
                     docs/conventions/build-cache.md."
             build_cache_key_files:
                 required: false
@@ -143,7 +143,7 @@ on:
             create_documentation:
                 required: false
                 type: boolean
-                default: true
+                default: false
                 description: "Whether to create/update VERSION_TAGS.md"
             # Test control options
             skip_performance_tests:
@@ -178,7 +178,7 @@ on:
                 required: false
                 type: boolean
                 default: true
-                description: "Sigstore-attest the SBOM. Only relevant when generate_sbom is true."
+                description: "Kept for caller compatibility. SBOM attestation is not performed in the release job (it needs its own OIDC identity); generate_sbom still attaches the SBOM as a release asset."
             sbom_format:
                 required: false
                 type: string
@@ -319,6 +319,7 @@ jobs:
         with:
             runs_on: ${{ inputs.runs_on }}
             package_name: ${{ inputs.package_name }}
+            create_documentation: ${{ inputs.create_documentation }}
             debug: ${{ inputs.debug }}
             dry_run: ${{ inputs.dry_run }}
             # Job control flags - enable the jobs we want to run
@@ -336,9 +337,6 @@ jobs:
             # Release parameters
             is_prerelease: ${{ inputs.is_prerelease }}
             release_source_only: ${{ inputs.release_source_only }}
-            build_command: ${{ inputs.build_command }}
-            build_cache_paths: ${{ inputs.build_cache_paths }}
-            build_cache_key_files: ${{ inputs.build_cache_key_files }}
             use_gpg: ${{ inputs.use_gpg }}
             # SBOM forwarding (Batch 4.2)
             generate_sbom: ${{ inputs.generate_sbom }}

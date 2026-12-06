@@ -30,6 +30,10 @@ jobs:
               with:
                   client_id: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  permission_contents_read: "true"
+                  # Files the duplicate-audit tracking issue.
+                  permission_issues: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}

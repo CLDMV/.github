@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   persist-credentials:
-    description: "Whether actions/checkout leaves the GITHUB_TOKEN persisted as an http.extraheader credential after checkout. Default 'true' (back-compat). Set 'false' when a later step pushes with a DIFFERENT token (e.g. a GitHub App token) via an x-access-token remote URL: a persisted default-token extraheader overrides the URL credential, so the push authenticates as the default GITHUB_TOKEN, which does not trigger on:push workflows (issue #269)."
+    description: "Whether actions/checkout leaves the GITHUB_TOKEN persisted as an http.extraheader credential after checkout. Default 'true' (back-compat). Set 'false' when later steps authenticate their own git commands through the command environment (gitAuthEnv) with a different token: a persisted default-token extraheader overrides URL credentials and adds a second Authorization header alongside an env-injected one, so the push authenticates as the default GITHUB_TOKEN, which does not trigger on:push workflows (issue #269)."
     required: false
     default: "true"
 
@@ -23,7 +23,7 @@ runs:
   using: "composite"
   steps:
     - name: Checkout code
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       with:
         fetch-depth: ${{ inputs.fetch-depth }}
         ref: ${{ inputs.ref }}

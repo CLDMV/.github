@@ -1,0 +1,14 @@
+name: "Apply Lint/Format Patch"
+description: "Validate an autofix patch as data and apply it to the current checkout"
+
+inputs:
+  patch-path:
+    description: "Path to the patch file (git diff --binary output) to validate and apply"
+    required: true
+outputs:
+  applied:
+    description: "Whether the patch was validated and applied (true/false)"
+
+runs:
+  using: "node24"
+  main: "action.mjs"

@@ -15,13 +15,13 @@ inputs:
       GitHub token for tag operations. To move rolling tags onto commits that
       touch .github/workflows/ this must carry the `workflows` scope (a GitHub
       App installation token whose App is granted Workflows: write). Falls back
-      to the GITHUB_TOKEN env var, then github.token.
+      to the GITHUB_TOKEN env var.
     required: false
     default: ""
   create-documentation:
     description: "Whether to create/update VERSION_TAGS.md documentation"
     required: false
-    default: "true"
+    default: "false"
   repo:
     description: "owner/repo (defaults to the caller repository). Passed through to orphan fixer."
     required: false
@@ -74,24 +74,11 @@ runs:
       uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
       with:
         fetch-depth: 0
-        # Persist the App token, not GITHUB_TOKEN, so tag pushes carry the
-        # `workflows` scope (CLDMV/.github#362).
+        # No stored credential: tag pushes authenticate through the command
+        # environment with the App token (which carries the `workflows` scope,
+        # CLDMV/.github#362), never a persisted extraheader.
         token: ${{ inputs.github_token }}
-
-    # - name: Sanity - create/move a temp tag in this repo
-    #   env:
-    #     GH_TOKEN: ${{ github.token }}
-    #   shell: bash
-    #   run: |
-    #     set -euo pipefail
-    #     REPO="${{ github.repository }}"
-    #     sha="$(git ls-remote https://github.com/$REPO HEAD | awk '{print $1}')"
-    #     curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-    #       "https://api.github.com/repos/$REPO/git/refs" \
-    #       -d "{\"ref\":\"refs/tags/_actions_temp\",\"sha\":\"$sha\"}" || true
-    #     curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-    #       "https://api.github.com/repos/$REPO/git/refs/tags/_actions_temp" \
-    #       -d "{\"sha\":\"$sha\",\"force\":true}"
+        persist-credentials: false
 
     - name: Check for version tags
       id: check-tags
@@ -103,7 +90,7 @@ runs:
       with:
         debug: ${{ inputs.debug }}
         repo: ${{ inputs.repo || github.repository }}
-        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN || github.token }}
+        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN }}
         gpg_enabled: ${{ inputs.gpg_enabled }}
         tagger_name: ${{ inputs.tagger_name }}
         tagger_email: ${{ inputs.tagger_email }}
@@ -115,7 +102,7 @@ runs:
       uses: CLDMV/.github/.github/actions/git/jobs/fix-non-bot-tags@v4
       with:
         debug: ${{ inputs.debug }}
-        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN || github.token }}
+        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN }}
         gpg_enabled: ${{ inputs.gpg_enabled }}
         tagger_name: ${{ inputs.tagger_name }}
         tagger_email: ${{ inputs.tagger_email }}
@@ -148,7 +135,7 @@ runs:
       shell: bash
       run: node "${{ github.action_path }}/create-semver-tag.mjs"
       env:
-        GITHUB_TOKEN: ${{ inputs.github_token || env.GITHUB_TOKEN || github.token }}
+        GITHUB_TOKEN: ${{ inputs.github_token || env.GITHUB_TOKEN }}
         TAG_NAME: ${{ steps.get-tag.outputs.tag-name }}
         TAG_SHA: ${{ steps.get-tag.outputs.tag-sha }}
         REPOSITORY: ${{ github.repository }}
@@ -159,7 +146,7 @@ runs:
       uses: CLDMV/.github/.github/actions/git/steps/update-major-version-tags@v4
       with:
         debug: ${{ inputs.debug }}
-        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN || github.token }}
+        github_token: ${{ inputs.github_token || env.GITHUB_TOKEN }}
         gpg_enabled: ${{ inputs.gpg_enabled }}
         tag-name: ${{ steps.get-tag.outputs.tag-name }}
 
@@ -168,6 +155,15 @@ runs:
       uses: CLDMV/.github/.github/actions/git/steps/generate-version-documentation@v4
       with:
         create-documentation: ${{ inputs.create-documentation }}
+        # The job's App token (contents + workflows): the documentation commit
+        # is bot-signed and pushed to the integration branch with it — never
+        # with the workflow token, and never unsigned. No fallback: a caller
+        # without an App token skips the documentation with a warning.
+        github_token: ${{ inputs.github_token }}
+        tagger-name: ${{ inputs.tagger_name }}
+        tagger-email: ${{ inputs.tagger_email }}
+        gpg_private_key: ${{ inputs.gpg_private_key }}
+        gpg_passphrase: ${{ inputs.gpg_passphrase }}
 
     - name: Create summary
       shell: bash

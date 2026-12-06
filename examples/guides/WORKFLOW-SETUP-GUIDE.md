@@ -9,7 +9,6 @@ Per-template setup reference for every example workflow under [`../individual-re
 | Category           | Workflow                                                          | File                                         | Trigger                                       | Purpose                                                                                                            |
 | ------------------ | ----------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | Core CI/CD         | [CI Tests & Build](#-ci-tests--build)                             | `core-cicd/ci.yml`                           | push / fork-PR                                | Test matrix + build; PR gate. Supports [embedded private tests](#-ci-tests--build) via anonymous gitlinks (opt-in) |
-| Core CI/CD         | [Create Release PR](#-create-release-pr)                          | `core-cicd/release.yml`                      | push to non-default                           | Opens versioned release PRs                                                                                        |
 | Core CI/CD         | [Release and Publish](#-release-and-publish)                      | `core-cicd/publish.yml`                      | push to master/main                           | Publishes to NPM / GitHub Packages                                                                                 |
 | Core CI/CD         | [Update Major Version Tags](#%EF%B8%8F-update-major-version-tags) | `core-cicd/update-major-version-tags.yml`    | release published                             | Maintains `vX` / `vX.Y` floating tags                                                                              |
 | Core CI/CD         | [Bundle Size](#-bundle-size)                                      | `core-cicd/bundle-size.yml`                  | PR to master/main                             | Comments size delta of the published files (standard in every v4 repo)                                             |
@@ -70,20 +69,6 @@ Runs your test suite and build across a Node.js version matrix. On a push that l
 **Optional: build and test on other OSes.** When the build depends on the host platform (per-platform toolchains, the host `make` and `cc`), list the runner labels in `extra_build_os`, for example `'["macos-latest", "macos-15-intel"]'`. Each gets one `🍎 Build & Test (<os>)` job on the latest LTS Node that installs, runs `build_command` and then `test_command`, with no coverage, lint or Node matrix. It skips on the same runs as the matrix, and a failure blocks `✅ Required PR Check`. macOS runners are scarce (five concurrent jobs org-wide on the Free plan), so list only the OSes the build needs. The default `[]` turns it off.
 
 **Optional: embedded private tests.** `ci.yml` supports running a private test suite from a separate repo, linked via an anonymous gitlink in the parent's tree at `tests/` (or any path). Set `enable_embedded_tests: true` on the workflow call and the CI fetches the matching private repo (per the URL-mapping convention) and runs its suite alongside the parent's. Fork PRs silently skip the fetch since they have no secret access. See [`docs/conventions/embedded-tests-ci.md`](../../docs/conventions/embedded-tests-ci.md) for the URL-mapping rules, the threat model, and how it interacts with `@cldmv/git-embedded` on the developer side.
-
----
-
-### 🚀 Create Release PR
-
-**File:** `core-cicd/release.yml` &nbsp;·&nbsp; **Calls:** `workflow-release.yml@v4`
-
-Watches for conventional commits on non-master branches and automatically opens a versioned release PR. Two modes: **automatic** detects `feat:`/`fix:`/`perf:`/`revert:`/`!` breaking commits and calculates the semver bump; **manual** uses `release:` prefix for patch/minor/major or `release!:` to force a major bump. Bot commits are ignored to prevent loops. Maintenance commits (`chore:`, `docs:`, `ci:`, …) don't trigger releases but are included in changelogs.
-
-**Required `package.json` scripts** — `test`, `build:ci`.
-
-**Required secrets** — `NPM_TOKEN`, plus bot App credentials. GPG signing secrets required when `use_gpg: true`.
-
-**Prereqs** — `package.json` must have a valid `version` field (used as base for the bump calculation).
 
 ---
 
@@ -257,7 +242,7 @@ Weekly Sunday 04:04 UTC sweep that runs the unified tag-health pipeline: validat
 
 **Required secrets** — bot App credentials, plus GPG signing secrets (default `use_gpg: true`).
 
-**Key inputs** — `create_documentation` (update `VERSION_TAGS.md` if rolling tags moved), `use_gpg` (default `true`).
+**Key inputs** — `create_documentation` (opt-in, default `false`: commit a bot-signed `VERSION_TAGS.md` to `next` — or `hotfixes` for a hotfix release — when rolling tags moved; it reaches the default branch with the following release, and the step skips with a warning when the target branch doesn't exist), `use_gpg` (default `true`).
 
 ---
 
@@ -331,7 +316,7 @@ Same precedence + mute mechanics as the release notifier.
 
 ### 🏷️ Release-PR Notifier (inline, no separate workflow)
 
-The release-flow workflows (`next-release.yml`, `hotfixes-release.yml`, `workflow-release.yml`) fire a release-PR notification at the end of `update-release-pr` — but **only when the target version actually changed** (initial PR open, or a version-bump shift, never the changelog-only refreshes that run on every push).
+The release-flow workflows (`next-release.yml`, `hotfixes-release.yml`) fire a release-PR notification at the end of `update-release-pr` — but **only when the target version actually changed** (initial PR open, or a version-bump shift, never the changelog-only refreshes that run on every push).
 
 **Required secrets** — any of `<TYPE>_RELEASE_PR_<VIS>_WEBHOOK`:
 
@@ -687,6 +672,7 @@ Templates not in this table (`codeql.yml`, `dependency-review.yml`, `scorecard.y
 These come up across multiple workflows — set them once per repo:
 
 - **Rulesets** — import `master` / `next` / `hotfixes` from the [ruleset generator](https://cldmv.github.io/.github/tools/ruleset-generator/) (or copy from this repo's [`data/rulesets/`](https://github.com/CLDMV/.github/tree/master/data/rulesets)). All three already require `✅ Required PR Check` from `ci.yml`; no separate classic branch-protection rule is needed.
+- **Actions event policy for `pull_request_target`** — for **public repositories** running the shared callers (`cla.yml`, `dependabot-recreate.yml`, `hotfix-redirector.yml`, `labeler.yml`, `member-auto-merge.yml`, `pr-title-normalizer.yml`, `welcome.yml`). GitHub's default event policy blocks the `pull_request_target` event in public repositories (see [Securely using `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)). Configure an **org Actions event policy** that covers these workflow files and allows `pull_request_target`, `issue_comment`, `issues` and `pull_request`; `v4-bootstrap.yml` warns when no active policy covers the repo. Details and the REST shape: [docs/migration/actions-event-policies.md](../migration/actions-event-policies.md).
 - **Settings → Actions → "Require approval for outside collaborators"** to control fork-PR runs.
 - **Settings → Pull Requests → "Allow auto-merge"** if adopting `dependabot-auto-merge.yml` (auto-enabled by `v4-bootstrap.yml`).
 - **`.github/dependabot.yml`** at repo root — required by Dependabot itself. Copy from [`examples/individual-repo-workflows/automation/dependabot.yml`](../individual-repo-workflows/automation/dependabot.yml); customize ecosystems for your stack.

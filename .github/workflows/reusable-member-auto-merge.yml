@@ -70,6 +70,13 @@ permissions:
 
 jobs:
     enable:
+        # The author-association gate runs BEFORE the token mint: a PR from
+        # outside the allow-list enables nothing and mints nothing. The action
+        # keeps its own copy of the check (defense in depth).
+        # Delimited match: a substring test would let CONTRIBUTOR match
+        # inside FIRST_TIME_CONTRIBUTOR. An empty input falls back to the
+        # action's own default (MEMBER,OWNER,COLLABORATOR).
+        if: ${{ github.event.pull_request.author_association != '' && contains(format(',{0},', inputs.allowed_associations || 'MEMBER,OWNER,COLLABORATOR'), format(',{0},', github.event.pull_request.author_association)) }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Create App token
@@ -78,6 +85,12 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  permission_pull_requests: "true"
+                  # GraphQL enablePullRequestAutoMerge also needs contents write.
+                  permission_contents: "true"
+                  # Reading the base's branch rules and protection (Administration: read)
+                  permission_administration_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}

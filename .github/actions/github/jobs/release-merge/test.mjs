@@ -39,6 +39,31 @@ ok(!isReleasePr({ head: { ref: "feat/x" }, base: { ref: "next" } }, opts), "feat
 ok(!isReleasePr({ head: { ref: "next" }, base: { ref: "develop" } }, opts), "next → develop is NOT a release PR");
 ok(!isReleasePr({ head: {}, base: {} }, opts), "missing refs → not a release PR");
 
+console.log("\nlatestApprovalPresent — the approval's commit_id ties it to the head:");
+{
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	const older = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+	const approved = (sha) => ({ user: { login: "maintainer" }, state: "APPROVED", author_association: "MEMBER", commit_id: sha });
+	const assoc = new Set(["MEMBER"]);
+
+	eq(
+		latestApprovalPresent([approved(older), approved(head)], { allowedAssociations: assoc, headSha: head }),
+		true,
+		"an approval of the current head counts even after an older one"
+	);
+	eq(
+		latestApprovalPresent([approved(older)], { allowedAssociations: assoc, headSha: head }),
+		false,
+		"an approval of an earlier head does not stand for the current one"
+	);
+	eq(latestApprovalPresent([approved(head)], { allowedAssociations: assoc, headSha: head }), true, "a head-only approval still counts");
+	eq(
+		latestApprovalPresent([approved(older), approved(head)], { allowedAssociations: assoc }),
+		true,
+		"without headSha the pre-existing behavior is unchanged"
+	);
+}
+
 console.log("\nlatestApprovalPresent — review reduction:");
 const AA = { allowedAssociations: new Set(["MEMBER", "OWNER"]) };
 ok(latestApprovalPresent([{ user: { login: "a" }, state: "APPROVED", author_association: "OWNER" }], AA), "single owner approval → true");

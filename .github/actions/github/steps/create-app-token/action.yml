@@ -36,6 +36,34 @@ inputs:
     description: "Request pull-requests READ permission (e.g. reading a PR's head ref with `gh pr view`, without the write scope). Ignored when permission_pull_requests (write) is also set."
     required: false
     default: "false"
+  permission_checks_read:
+    description: "Request checks read permission (listing check runs on a commit)"
+    required: false
+    default: "false"
+  permission_statuses:
+    description: "Request commit-statuses write permission (posting statuses)"
+    required: false
+    default: "false"
+  permission_statuses_read:
+    description: "Request commit-statuses read permission (reading the combined status). Ignored when permission_statuses (write) is also set."
+    required: false
+    default: "false"
+  permission_administration:
+    description: "Request administration write permission (repo settings, rulesets, security toggles)"
+    required: false
+    default: "false"
+  permission_administration_read:
+    description: "Request administration read permission (reading branch rules and protection; ignored when permission_administration (write) is also set)"
+    required: false
+    default: "false"
+  permission_packages:
+    description: "Request packages write permission (GHCR image push)"
+    required: false
+    default: "false"
+  repositories:
+    description: "Restrict the installation token to these repositories (comma or newline separated, owner/repo or bare names; empty = every repo the App is installed on). Set it to the current repository for a token that can only touch this repo."
+    required: false
+    default: ""
 
 outputs:
   token:
@@ -57,10 +85,10 @@ runs:
     - name: Check if App token should be used
       id: check-app
       shell: bash
+      env:
+        CLIENT_ID: ${{ inputs.client_id || env.BOT_APP_CLIENT_ID }}
+        PRIVATE_KEY: ${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}
       run: |
-        CLIENT_ID="${{ inputs.client_id || env.BOT_APP_CLIENT_ID }}"
-        PRIVATE_KEY="${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}"
-
         if [ -n "$CLIENT_ID" ] && [ -n "$PRIVATE_KEY" ]; then
           echo "use_app_token=true" >> "$GITHUB_OUTPUT"
           echo "✅ App secrets available - will use App token"
@@ -80,7 +108,13 @@ runs:
            [[ "${{ inputs.permission_workflows }}" == "true" ]] || \
            [[ "${{ inputs.permission_issues }}" == "true" ]] || \
            [[ "${{ inputs.permission_pull_requests }}" == "true" ]] || \
-           [[ "${{ inputs.permission_pull_requests_read }}" == "true" ]]; then
+           [[ "${{ inputs.permission_pull_requests_read }}" == "true" ]] || \
+           [[ "${{ inputs.permission_administration }}" == "true" ]] || \
+           [[ "${{ inputs.permission_administration_read }}" == "true" ]] || \
+           [[ "${{ inputs.permission_checks_read }}" == "true" ]] || \
+           [[ "${{ inputs.permission_statuses }}" == "true" ]] || \
+           [[ "${{ inputs.permission_statuses_read }}" == "true" ]] || \
+           [[ "${{ inputs.permission_packages }}" == "true" ]]; then
           echo "fine_grained=true" >> "$GITHUB_OUTPUT"
           echo "🔒 Fine-grained permissions mode"
         else
@@ -91,26 +125,30 @@ runs:
     - name: Create installation access token (all app permissions)
       id: app-token-full
       if: ${{ steps.check-app.outputs.use_app_token == 'true' && steps.perms-mode.outputs.fine_grained == 'false' }}
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
       with:
         client-id: ${{ inputs.client_id || env.BOT_APP_CLIENT_ID }}
         private-key: ${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}
         owner: ${{ inputs.owner }}
-        skip-token-revoke: true
+        repositories: ${{ inputs.repositories }}
 
     - name: Create installation access token (fine-grained permissions)
       id: app-token-scoped
       if: ${{ steps.check-app.outputs.use_app_token == 'true' && steps.perms-mode.outputs.fine_grained == 'true' }}
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
       with:
         client-id: ${{ inputs.client_id || env.BOT_APP_CLIENT_ID }}
         private-key: ${{ inputs.private_key || env.BOT_APP_PRIVATE_KEY }}
         owner: ${{ inputs.owner }}
-        skip-token-revoke: true
+        repositories: ${{ inputs.repositories }}
         permission-contents: ${{ inputs.permission_contents == 'true' && 'write' || (inputs.permission_contents_read == 'true' && 'read' || '') }}
         permission-workflows: ${{ inputs.permission_workflows == 'true' && 'write' || '' }}
         permission-issues: ${{ inputs.permission_issues == 'true' && 'write' || '' }}
         permission-pull-requests: ${{ inputs.permission_pull_requests == 'true' && 'write' || (inputs.permission_pull_requests_read == 'true' && 'read' || '') }}
+        permission-administration: ${{ inputs.permission_administration == 'true' && 'write' || (inputs.permission_administration_read == 'true' && 'read' || '') }}
+        permission-checks: ${{ inputs.permission_checks_read == 'true' && 'read' || '' }}
+        permission-statuses: ${{ inputs.permission_statuses == 'true' && 'write' || (inputs.permission_statuses_read == 'true' && 'read' || '') }}
+        permission-packages: ${{ inputs.permission_packages == 'true' && 'write' || '' }}
 
     - name: Log token resolution
       shell: bash

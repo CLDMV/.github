@@ -88,7 +88,7 @@ jobs:
             github.head_ref == 'hotfixes')
         steps:
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   fetch-depth: 0
 
@@ -96,13 +96,13 @@ jobs:
             # workspace (checked-out tree). Use the checked-in config file under
             # `.github/codeql/`.
             - name: Initialize CodeQL
-              uses: github/codeql-action/init@v4
+              uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   languages: javascript-typescript
                   queries: security-extended,security-and-quality
                   config-file: .github/codeql/codeql-config.yml
 
             - name: Analyze
-              uses: github/codeql-action/analyze@v4
+              uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   category: "/language:javascript-typescript"

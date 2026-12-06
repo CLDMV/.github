@@ -4,18 +4,19 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.50.0 (December 2026)
+### Latest: v4.50.1 (December 2026)
 
-- **Header-only merge conflicts resolved for you** — the new `header-conflicts.yml` merges `next` into open PRs whose only conflicts are fix-headers `@Last modified` lines, keeping the later stamp, and puts back the human approval the merge dismissed (with the optional approver App). Any other conflict gets one comment.
-- **release-merge ignores Dependabot's update job** — a failed Dependabot run on `next` no longer holds an approved release PR, and a release PR that release-merge won't merge now fails the run instead of going green.
-- [View full v4.50.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.0.md)
+- **Credentials stay out of the jobs that run repo code** — install, build and test jobs no longer hold the bot App credentials or a persisted checkout credential. Release commits, tag pushes, coverage badges, lint fixes and release assets move to separate jobs that take the build output as data and mint a token scoped to the repository and the permissions they use.
+- **Lint fixes arrive as a PR, and `VERSION_TAGS.md` goes to `next`** — post-merge lint and format fixes open a rolling `style/autofix` PR instead of committing to `next`, and the opt-in `VERSION_TAGS.md` is committed signed to the integration branch.
+- **`pull_request_target` policy check** — GitHub now blocks `pull_request_target` in public repos by default; `v4-bootstrap` warns when no Actions event policy allows it for the shared callers (CLA, labeler, title normalizer and the rest).
+- [View full v4.50.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md)
 
 ### Recent Releases
 
+- **v4.50.0** (December 2026) — header-only merge conflicts are resolved for you, and release-merge ignores Dependabot's update job ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.0.md))
 - **v4.49.0** (November 2026) — opt-in umbrella workspace installs: `workspace_repo` assembles the umbrella pnpm workspace and installs from its lockfile, frozen ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.49.0.md))
 - **v4.48.0** (November 2026) — a last `release: vX.Y.Z` commit sets the version, the CJS shim keeps `.default` and the ESM names, and stale PR titles are replaced ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.48.0.md))
 - **v4.47.1** (November 2026) — `deps:` PRs are titled after their `deps:` commit instead of a smaller restamp or docs commit ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.1.md))
-- **v4.47.0** (November 2026) — the CLDMV dev tools move in one Dependabot PR, and the named groups no longer depend on group order ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.0.md))
 
 ## 📋 Quick Start
 
@@ -62,12 +63,10 @@ The `*-` prefix is convention, not enforced by GitHub Actions. What matters tech
 │   ├── workflow-docker-publish.yml              # Docker publish entry point
 │   ├── workflow-sync-org-labels.yml             # Org label sync entry point
 │   ├── workflow-update-major-version-tags.yml   # Floating-tag maintainer entry point
-│   ├── workflow-release.yml                     # Legacy v3 release-PR entry point (frozen)
 │   │
 │   ├── reusable-build-and-test.yml              # Lower-level building blocks
-│   ├── reusable-release-management.yml          #   (called by entry points;
-│   ├── reusable-publishing.yml                  #    gated by run_* boolean inputs)
-│   ├── reusable-tag-health.yml
+│   ├── reusable-publishing.yml                  #   (called by entry points;
+│   ├── reusable-tag-health.yml                  #    gated by run_* boolean inputs)
 │   ├── reusable-coverage-badge.yml
 │   ├── reusable-coverage-pr-comment.yml
 │   ├── reusable-codeql.yml                      # CodeQL SAST
@@ -167,12 +166,6 @@ These `workflow-*.yml` files are what consumer repos invoke via `uses: CLDMV/.gi
 - **Purpose**: Validates and repairs tag health — fixes bot signature drift, re-signs unsigned tags, recreates orphaned tags for GitHub Releases, relocates tags pointing at orphaned commits, maintains rolling major/minor references.
 - **Triggers** (in the consumer repo's `tag-health.yml`): weekly cron + manual dispatch.
 - **Usage**: `CLDMV/.github/.github/workflows/reusable-tag-health.yml@v4`
-
-### Release Workflow (`workflow-release.yml`) — legacy v3 only
-
-- **Purpose**: The v3 per-PR release model — emits release PRs when commits with `release:` / `release!:` prefixes are pushed. **In v4, this workflow isn't used.** v4 consumers use the staging-branch flow ([above](#-release-flow--v4-current)): `next-release.yml` / `hotfixes-release.yml` open the release PRs from accumulated commits, no `release:` commits required.
-- **Triggers** (consumer's `release.yml`): push of `release:` / `release!:` commits to a non-default branch.
-- **Usage**: not part of the v4 setup. The workflow is frozen at the final v3 release line for repos that haven't migrated; new repos using v4 should skip this workflow entirely.
 
 ## 🧩 Reusable building blocks (consumer-facing)
 

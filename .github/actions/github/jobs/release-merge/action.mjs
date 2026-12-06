@@ -64,12 +64,14 @@ export function hasHoldLabel(pr, holdLabel) {
  * Reduce a PR's reviews to whether an un-superseded approval is present. The
  * latest non-COMMENTED/PENDING review per reviewer is that reviewer's standing;
  * any CHANGES_REQUESTED still standing blocks. When `requireAssociation` is on,
- * only approvals from `allowedAssociations` count.
- * @param {Array<{user?: {login?: string}, state?: string, author_association?: string}>} reviews - Chronological (`GET /pulls/{n}/reviews` order).
- * @param {{allowedAssociations: Set<string>, requireAssociation?: boolean}} opts
+ * only approvals from `allowedAssociations` count. When `headSha` is set, an
+ * approval counts only when its `commit_id` equals that SHA — an approval of
+ * an earlier head is ignored (the caller logs it).
+ * @param {Array<{user?: {login?: string}, state?: string, author_association?: string, commit_id?: string}>} reviews - Chronological (`GET /pulls/{n}/reviews` order).
+ * @param {{allowedAssociations: Set<string>, requireAssociation?: boolean, headSha?: string, ignore?: string[]}} opts
  * @returns {boolean}
  */
-export function latestApprovalPresent(reviews, { allowedAssociations, requireAssociation = true }) {
+export function latestApprovalPresent(reviews, { allowedAssociations, requireAssociation = true, headSha = "", ignore } = {}) {
 	const standing = new Map();
 	for (const r of reviews || []) {
 		const login = r?.user?.login;
@@ -77,6 +79,11 @@ export function latestApprovalPresent(reviews, { allowedAssociations, requireAss
 		const state = r.state;
 		// COMMENTED / PENDING don't change a reviewer's approval standing.
 		if (state === "COMMENTED" || state === "PENDING") continue;
+		// An approval of an earlier head doesn't stand for the current one.
+		if (headSha && r.commit_id && r.commit_id !== headSha) {
+			if (ignore) ignore.push(`${login} approved ${(r.commit_id || "").slice(0, 9)} — not the current head`);
+			continue;
+		}
 		standing.set(login.toLowerCase(), { state, assoc: r.author_association });
 	}
 	let approved = false;
@@ -272,7 +279,11 @@ async function main() {
 	// Gate 1 — an un-superseded human approval must be present.
 	if (requireApproval) {
 		const reviews = await api("GET", `/pulls/${prNumber}/reviews?per_page=100`, null, { token, owner, repo });
-		if (!latestApprovalPresent(reviews, { allowedAssociations })) {
+		const ignoredApprovals = [];
+		if (!latestApprovalPresent(reviews, { allowedAssociations, headSha: pr.head?.sha || "", ignore: ignoredApprovals })) {
+			for (const line of ignoredApprovals) {
+				console.log(`ℹ️ PR #${prNumber}: approval ignored — ${line}`);
+			}
 			console.log(`⏳ PR #${prNumber} has no standing approval from ${[...allowedAssociations].join("/")}; waiting.`);
 			setOutputs({ merged: "false", "pr-number": String(prNumber) });
 			return;

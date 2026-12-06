@@ -23,7 +23,9 @@ inputs:
     required: true
     default: "auto"
   publish-command:
-    description: "Primary publish command to execute"
+    description: "Primary publish command to execute. Runs inside the job that holds
+      the registry token, against the downloaded package directory — pass it only
+      what a publish needs."
     required: true
   dry-run:
     description: "Dry run mode - validate everything but don't publish"
@@ -64,10 +66,10 @@ runs:
   using: "composite"
   steps:
     - name: Checkout code
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
     - name: Download build artifacts
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
       with:
         name: ${{ inputs.artifact-name }}
 
@@ -80,10 +82,13 @@ runs:
         EXPECTED_VERSION: ${{ inputs.version }}
 
     - name: Setup Node.js for ${{ inputs.registry-name }}
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: ${{ inputs.node-version }}
         registry-url: ${{ inputs.registry-url }}
+        # The publish job holds the registry token: no package-manager cache
+        # an unprivileged job could have written is restored here.
+        package-manager-cache: "false"
 
     - name: Publish to ${{ inputs.registry-name }}
       id: publish

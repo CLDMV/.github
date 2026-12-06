@@ -23,7 +23,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { getInput, getBooleanInput, setOutputs, appendSummary } from "../../../common/common/core.mjs";
+import { getInput, getBooleanInput, setOutputs, appendSummary, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
 import { run as createTag } from "../../api/tag/create/_impl.mjs";
 import {
@@ -80,9 +80,15 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
  * @param {string[]} args - git arguments.
  * @returns {string} Trimmed stdout ("" on failure).
  */
-function git(args) {
+function git(args, network = false) {
+	// Network commands (fetch) authenticate through the command environment
+	// (gitAuthEnv) — the checkout persists no credential, and an anonymous
+	// fetch fails on a private repository.
+	const env = network
+		? { ...process.env, ...gitAuthEnv(process.env, process.env.GITHUB_SERVER_URL || "https://github.com", token) }
+		: process.env;
 	try {
-		return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).trim();
+		return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env }).trim();
 	} catch {
 		return "";
 	}
@@ -124,7 +130,7 @@ function cmpVersion(a, b) {
 
 const repoInfo = await api("GET", "", null, ctx);
 const defaultBranch = repoInfo.default_branch || "master";
-git(["fetch", "--force", "--tags", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]);
+git(["fetch", "--force", "--tags", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`], true);
 const tip = `origin/${defaultBranch}`;
 
 // Version tags → commit.
@@ -241,7 +247,7 @@ for (const version of [...versions].sort(cmpVersion)) {
 				changed++;
 			}
 			// tag/create has no unsigned fallback; assert the pushed tag is signed anyway.
-			git(["fetch", "--force", "origin", `+refs/tags/${tagName}:refs/tags/${tagName}`]);
+			git(["fetch", "--force", "origin", `+refs/tags/${tagName}:refs/tags/${tagName}`], true);
 			if (!/BEGIN (PGP|SSH) SIGNATURE/.test(git(["cat-file", "-p", `refs/tags/${tagName}`]))) {
 				row.failures.push(`tag ${tagName} on the remote is not signed — investigate`);
 			}

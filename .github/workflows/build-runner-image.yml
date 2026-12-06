@@ -40,7 +40,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
             - name: Build & push
               env:
@@ -64,7 +64,7 @@ jobs:
             # not flag an otherwise-successful image publish as failed.
             - name: Prune old package versions (keep 10)
               continue-on-error: true
-              uses: actions/delete-package-versions@v5
+              uses: actions/delete-package-versions@e5bc658cc4c965c472efe991f8beea3981499c55 # v5
               with:
                   package-name: actions-runner
                   package-type: container

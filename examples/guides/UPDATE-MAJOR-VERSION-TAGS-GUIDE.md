@@ -156,7 +156,7 @@ A successful run looks like this in the Actions log:
 🎉 Updated 2 floating tags
 ```
 
-With `create_documentation: true`, a `VERSION_TAGS.md` is committed to your default branch with a table of all floating tags.
+With `create_documentation: true`, a `VERSION_TAGS.md` is committed bot-signed to `next` (or `hotfixes` for a hotfix release) with a table of all floating tags. It reaches your default branch with the following release. The documentation step is opt-in (default `false`), and it is skipped with a warning when the target integration branch doesn't exist.
 
 ---
 

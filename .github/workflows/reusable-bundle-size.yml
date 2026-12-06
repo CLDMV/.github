@@ -204,7 +204,7 @@ jobs:
                   dist_paths: ${{ inputs.dist_paths }}
                   output_file: sizes.json
             - name: Upload head sizes
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               with:
                   name: head-sizes
                   path: sizes.json
@@ -335,7 +335,7 @@ jobs:
               shell: bash
               run: echo '{"files":[],"total":{"raw":0,"gzip":0,"brotli":0}}' > sizes.json
             - name: Upload base sizes
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               with:
                   name: base-sizes
                   path: sizes.json
@@ -352,17 +352,21 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # The size comment is posted and updated through the issues
+                  # API (PR comments are issue comments).
+                  permission_issues: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Download head sizes
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   name: head-sizes
                   path: head-sizes
             - name: Download base sizes
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   name: base-sizes
                   path: base-sizes

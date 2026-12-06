@@ -105,3 +105,88 @@ export async function revokeAppToken(token) {
 		console.warn(`Token revocation failed: ${error.message}`);
 	}
 }
+
+/**
+ * Extract the `rel="next"` URL from a Link header.
+ * @private
+ * @param {string|null} link
+ * @returns {string|null}
+ */
+function linkHeaderNext(link) {
+	if (!link) return null;
+	for (const part of String(link).split(",")) {
+		const segments = part.split(";");
+		const ref = segments[0]?.trim().replace(/^</, "").replace(/>$/, "") || "";
+		if (segments.some((segment) => /\s*rel="next"/.test(segment))) return ref;
+	}
+	return null;
+}
+
+/**
+ * Paginate an endpoint that ignores `page` and uses Link-header cursors
+ * instead (e.g. the repository activity feed): follow `rel="next"` until it
+ * disappears, capped at `maxPages` pages. A hit cap is reported so the
+ * caller can treat the listing as partial.
+ * @public
+ * @param {string} path - API path, optionally with a query string.
+ * @param {object} ctx
+ * @param {string} ctx.token
+ * @param {string} [ctx.owner]
+ * @param {string} [ctx.repo]
+ * @param {number} [ctx.maxPages=10]
+ * @param {number} [ctx.rateLimitFloor=200]
+ * @returns {Promise<{items: any[], rateLimitedOut: boolean, pagesCapped: boolean}>}
+ */
+export async function paginateByLink(path, ctx) {
+	const { token, owner, repo, maxPages = 10, rateLimitFloor = 200 } = ctx;
+	const base = owner && repo ? `https://api.github.com/repos/${owner}/${repo}` : "https://api.github.com";
+	let url = `${base}${path}`;
+	const baseOrigin = new URL(url).origin;
+	const items = [];
+	let rateLimitedOut = false;
+	for (let page = 1; page <= maxPages; page++) {
+		// Never send the token to an origin the Link header pointed somewhere
+		// else: a next URL off the API base's origin is refused up front and
+		// the walk reports a partial listing.
+		if (page > 1) {
+			let nextOrigin;
+			try {
+				nextOrigin = new URL(url).origin;
+			} catch {
+				nextOrigin = "?";
+			}
+			if (nextOrigin !== baseOrigin) {
+				console.log(
+					`::warning::Refusing to follow the listing's next URL (origin ${nextOrigin} != ${baseOrigin}); the listing stays partial.`
+				);
+				return { items, rateLimitedOut, pagesCapped: true };
+			}
+		}
+		const res = await fetch(url, {
+			headers: {
+				Authorization: `Bearer ${token}`,
+				Accept: "application/vnd.github+json",
+				"X-GitHub-Api-Version": "2026-03-10"
+			}
+		});
+		if (!res.ok) {
+			const text = await res.text();
+			throw new Error(`paginateByLink GET ${path} (page ${page}) -> ${res.status}: ${text}`);
+		}
+		const remaining = Number(res.headers.get("x-ratelimit-remaining") || Infinity);
+		if (remaining < rateLimitFloor) {
+			console.log(
+				`::warning::Rate limit remaining=${remaining} below floor=${rateLimitFloor}; aborting the listing at page ${page} with ${items.length} items collected.`
+			);
+			rateLimitedOut = true;
+			return { items, rateLimitedOut, pagesCapped: false };
+		}
+		const batch = await res.json();
+		if (!Array.isArray(batch)) throw new Error(`paginateByLink: expected array response, got ${typeof batch}`);
+		items.push(...batch);
+		const next = linkHeaderNext(res.headers.get("link"));
+		if (!next) return { items, rateLimitedOut, pagesCapped: false };
+		url = next;
+	}
+	return { items, rateLimitedOut, pagesCapped: true };
+}

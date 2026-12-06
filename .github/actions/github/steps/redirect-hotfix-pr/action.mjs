@@ -40,9 +40,8 @@
 
 import { execFileSync } from "node:child_process";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { approveAndEnableAutoMerge } from "../../api/_api/auto-merge.mjs";
-import { buildRemoteUrl, redactToken } from "../../../git/steps/force-reset-branch/action.mjs";
-import { getInput, setOutputs, getBooleanInput } from "../../../common/common/core.mjs";
+import { approveAndEnableAutoMerge, enforceCommitGate } from "../../api/_api/auto-merge.mjs";
+import { getInput, setOutputs, getBooleanInput, gitAuthEnv } from "../../../common/common/core.mjs";
 
 export const COMMENT_SENTINEL = "_Auto-redirected PR base:_";
 
@@ -251,11 +250,6 @@ async function fetchPR(owner, repo, prNumber, token) {
 	return api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
 }
 
-async function fetchPrCommitShas(owner, repo, prNumber, token) {
-	const commits = await api("GET", `/pulls/${prNumber}/commits?per_page=100`, null, { token, owner, repo });
-	return (commits || []).map((c) => c.sha);
-}
-
 async function patchBase(owner, repo, prNumber, newBase, token) {
 	return api("PATCH", `/pulls/${prNumber}`, { base: newBase }, { token, owner, repo });
 }
@@ -282,8 +276,8 @@ async function addLabels(owner, repo, prNumber, labels, token) {
 	await api("POST", `/issues/${prNumber}/labels`, { labels }, { token, owner, repo });
 }
 
-function run(file, args) {
-	return execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function run(file, args, env = process.env) {
+	return execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env }).trim();
 }
 
 function runCapturing(file, args) {
@@ -331,18 +325,20 @@ function checkCherryPickPrereqs() {
  * naming/body helpers above (unit-tested) plus manual/integration
  * verification, not a unit test with a mocked `git`.
  */
-async function cherryPickOntoBranch({ remoteUrl, targetBase, branch, prNumber, commitShas }) {
-	run("git", ["remote", "set-url", "origin", remoteUrl]);
+async function cherryPickOntoBranch({ token, targetBase, branch, prNumber, commitShas }) {
+	// The fetch and push authenticate through the command environment
+	// (gitAuthEnv) — the token never lands in .git/config via a remote set-url.
+	const authEnv = { ...process.env, ...gitAuthEnv(process.env, process.env.GITHUB_SERVER_URL || "https://github.com", token) };
 	// Explicit destination + leading "+" (force update): a bare
 	// `git fetch origin <branch>` only opportunistically updates the matching
 	// remote-tracking ref depending on the repo's configured fetch refspec —
 	// don't rely on that. checkout -B below needs origin/<targetBase> to
 	// definitely be current.
-	run("git", ["fetch", "origin", `+refs/heads/${targetBase}:refs/remotes/origin/${targetBase}`, "--quiet"]);
+	run("git", ["fetch", "origin", `+refs/heads/${targetBase}:refs/remotes/origin/${targetBase}`, "--quiet"], authEnv);
 	run("git", ["checkout", "-B", branch, `origin/${targetBase}`]);
 	// PR head fetched into FETCH_HEAD/object store only (no ref needed) — the
 	// commit SHAs below just need to be resolvable objects for cherry-pick.
-	run("git", ["fetch", "origin", `pull/${prNumber}/head`, "--quiet"]);
+	run("git", ["fetch", "origin", `pull/${prNumber}/head`, "--quiet"], authEnv);
 
 	for (const sha of commitShas) {
 		// -S signs each cherry-picked commit with the configured user.signingkey.
@@ -373,11 +369,11 @@ async function cherryPickOntoBranch({ remoteUrl, targetBase, branch, prNumber, c
 			`Refusing to push: cherry-picked commit ${headSha.slice(0, 7)} is not verifiably signed (git '%G?' = '${sigStatus || "<empty>"}'; a pushable signature is 'G', 'U', or 'E') even though signing prerequisites were met. It would be blocked by the branch's required-signatures rule. Check the BOT_GPG_* secrets and the GPG-import step in workflow-hotfix-redirector.yml.`
 		);
 	}
-	run("git", ["push", "origin", `HEAD:refs/heads/${branch}`]);
+	run("git", ["push", "origin", `HEAD:refs/heads/${branch}`], authEnv);
 	return { ok: true, branch, headSha };
 }
 
-async function main() {
+export async function main() {
 	const token = process.env.GITHUB_TOKEN || getInput("github-token", { required: true });
 	const prNumber = getInput("pr-number", { required: true });
 	const targetBase = getInput("target-base") || "hotfixes";
@@ -467,16 +463,64 @@ async function main() {
 		);
 	}
 
-	const commitShas = await fetchPrCommitShas(owner, repo, prNumber, token);
+	// The commit gate runs BEFORE anything is cherry-picked: only a PR whose
+	// commits ALL come from an allowed bot account (and carry GitHub's
+	// verification) is redirected. Commits pushed onto the branch by anyone
+	// else — a rebased or hand-edited Dependabot branch — fail the check and
+	// need a human; that is intended. A failing check leaves the PR exactly
+	// where it is: no redirect, no cherry-pick, no approval, one comment.
+	const gate = await enforceCommitGate({
+		token,
+		owner,
+		repo,
+		prNumber,
+		prNodeId: pr.node_id,
+		allowedLogins: [userLogin],
+		commentIntro: `🤖 This PR was not redirected to \`${targetBase}\`: not every commit comes from an allowed bot account or carries GitHub's verification.`
+	});
+	if (!gate.ok) {
+		// The gate already posted (or refreshed) the ONE gate comment for a
+		// genuine check failure. An incomplete check — rate-limited listing,
+		// head moved between the listing and the read, too many commits —
+		// posts nothing and FAILS the run: the redirector only fires while the
+		// PR opens, so nobody re-checks it later; a red X is the signal for a
+		// human.
+		if (gate.rateLimited || gate.moved || gate.tooMany || gate.incomplete) {
+			setOutputs({
+				redirected: "false",
+				"new-base": baseRef,
+				skipped: "false",
+				"skip-reason": "commit-check-incomplete",
+				"replacement-pr": ""
+			});
+			throw new Error(
+				`PR #${prNumber}: the commit check could not complete (${gate.rateLimited ? "rate-limited commit listing" : gate.tooMany ? "too many commits" : gate.incomplete ? "the push-activity feed does not cover this head yet" : "the head moved while checking"}); refusing to redirect a partially checked PR.`
+			);
+		}
+		console.log(
+			`⏭️  PR #${prNumber}: not every commit comes from an allowed bot account (${gate.failures.length} failing) — no redirect, no cherry-pick.`
+		);
+		setOutputs({
+			redirected: "false",
+			"new-base": baseRef,
+			skipped: "false",
+			"skip-reason": "commit-gate-failed",
+			"replacement-pr": ""
+		});
+		return;
+	}
+
+	// Cherry-pick exactly the commits the gate checked — no second listing
+	// that could pick up a commit pushed after the gate ran.
+	const commitShas = gate.commits.map((c) => c.sha);
 	if (commitShas.length === 0) {
 		throw new Error(`PR #${prNumber} has no commits to cherry-pick — refusing to act.`);
 	}
 
 	const branch = buildReplacementBranchName(prNumber);
-	const remoteUrl = buildRemoteUrl(process.env.GITHUB_REPOSITORY, token);
-	console.log(`   git remote: ${redactToken(remoteUrl)}`);
+	console.log(`   git remote: origin (credential applied per command via the environment)`);
 
-	const pickResult = await cherryPickOntoBranch({ remoteUrl, targetBase, branch, prNumber, commitShas });
+	const pickResult = await cherryPickOntoBranch({ token, targetBase, branch, prNumber, commitShas });
 
 	if (!pickResult.ok) {
 		console.log(`⚠️  ${pickResult.reason}`);
@@ -530,6 +574,7 @@ async function main() {
 			prTitle: newPr.title,
 			prNodeId: newPr.node_id,
 			headSha: pickResult.headSha,
+			commitId: pickResult.headSha,
 			baseRef: targetBase,
 			bumpTypes,
 			mergeMethod,

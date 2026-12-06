@@ -1,6 +1,6 @@
 # Lint & format: post-merge CI autofix + precommit hook
 
-CLDMV CI applies lint and format fixes **post-merge, on the integration branch** — when a feature PR squash-merges into `next` (or `hotfixes`), CI runs the fixers and commits the result straight back onto that branch. It does **not** run on feature PRs and **not** on the release to `master`. A local **precommit hook** gives developers fast feedback by reporting and failing (never writing). Both are graceful: a repo with no lint/format scripts is unaffected.
+CLDMV CI applies lint and format fixes **post-merge, on the integration branch** — when a feature PR merges into `next` (or `hotfixes`), CI runs the fixers and opens (or updates) one rolling **pull request** per integration branch carrying the fixes. Nothing commits straight to `next` / `hotfixes`. It does **not** run on feature PRs and **not** on the release to `master`. A local **precommit hook** gives developers fast feedback by reporting and failing (never writing). Both are graceful: a repo with no lint/format scripts is unaffected.
 
 ## How the CI autofix works
 
@@ -13,11 +13,11 @@ The `lint-format` job (`workflow-ci.yml` → `reusable-lint-format.yml`) runs on
 | Format check | `npm run format:check --if-present` | `format_check_command` | no                     |
 | Lint check   | `npm run lint --if-present`         | `lint_command`         | no                     |
 
-Flow on a merge into `next`/`hotfixes`: run the two writers; if the tree is now dirty, **commit the fixes back bot-signed** and push onto the branch. That commit re-triggers CI; the next run finds a clean tree, doesn't commit, and converges (no loop). The check phase then fails the integration-branch build only on lint problems `--fix` couldn't resolve — a signal that unfixable code reached `next`.
+Flow on a merge into `next`/`hotfixes`: the `fix` job runs the two writers and reports its `state` — `dirty` (fixes were produced) or `clean`. The `publish` job then commits the fixes bot-signed onto a rolling autofix branch (`style/autofix` for `next`, `style/autofix-hotfixes` for `hotfixes`) and force-pushes it, opening the pull request into the integration branch if none exists yet — one rolling PR, regenerated from the current tip on every push. On a `clean` state the publish job closes that pull request (if open) and deletes the autofix branch. The check phase fails the integration-branch build only on lint problems `--fix` couldn't resolve — a signal that unfixable code reached `next`; the pull request is the review surface for everything that WAS fixed.
 
 Because `next` is cleaned at merge time, it's already formatted by the time the `next → master` release ships — so the release needs no lint/format step, and feature PRs aren't gated on style. Skipped on the master-sync push (next just mirrors master) and on `chore: bump version` commits.
 
-Fixer steps are best-effort and never fail the job themselves (`eslint --fix` exits nonzero on an unfixable remainder); the check phase is the authority. Requires the `CLDMV_BOT_*` secrets (already present for the coverage badge) for the signed commit-back, and the bot must be able to push to `next`/`hotfixes`.
+Fixer steps are best-effort and never fail the job themselves (`eslint --fix` exits nonzero on an unfixable remainder); the check phase is the authority. Requires the `CLDMV_BOT_*` secrets (already present for the coverage badge) for the signed commit on the autofix branch and the pull-request management; the bot needs contents + pull-requests write on the repository, and pushes only ever target the autofix branch — never `next` / `hotfixes`.
 
 Per repo you can: **opt in** by adding `format` / `lint:fix` / `lint` / `format:check` scripts (see the golden-reference `git-embedded`); **override** any command in the repo's `ci.yml` `with:` block (e.g. a monorepo-aware invocation); or **disable** a phase by setting its input to `""`.
 
@@ -59,4 +59,4 @@ If a commit is rejected by the precommit hook on a CLDMV repo, it is one of thes
 - **Format** (`format:check` failed) → run `npm run format` to auto-fix, then re-stage and commit.
 - **Lint** (`lint` failed) → run `npm run lint` to see the problems; fix or run `npm run lint:fix`.
 
-Nothing else runs in the hook, so there's no need to hunt further. (CI would auto-apply these same fixes when the change merges into `next` — the hook just keeps unformatted code out of the commit in the first place.)
+Nothing else runs in the hook, so there's no need to hunt further. (CI would open the same fixes as a pull request when the change merges into `next` — the hook just keeps unformatted code out of the commit in the first place.)

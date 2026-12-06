@@ -192,22 +192,39 @@ on:
                 description: "Passphrase for the GPG key"
                 required: true
 
-# Workflow-level: needs to push the computed badge JSON onto the `badges`
-# branch. The push uses the bot App token (minted in the job), but the
-# GITHUB_TOKEN still needs `contents: write` for actions/checkout's full
-# fetch + the post-job permission cap on git operations.
+# Workflow-level: the minimum. The build job reads the repo; the publish
+# job declares what it needs on the job. Every push goes through the bot
+# App token minted in the publish job.
 permissions:
-    contents: write
+    contents: read
 
 jobs:
-    coverage-badge:
-        name: "📊 Coverage & Badge Push"
+    coverage-build:
+        name: "📊 Coverage Build"
+        # Runs the install, build, type check and coverage — repo code — so
+        # this job holds no token mint and no GPG key: the workflow-level
+        # contents: read is all its GITHUB_TOKEN gets, and the checkout
+        # persists no credential. The one exception is the opt-in umbrella
+        # workspace install, which briefly holds the bot App key (and a
+        # short-lived org-wide read token it mints from it) for its cross-repo
+        # fetches; the key is an input to that step only and never reaches the
+        # pnpm child's environment, and the fetch token is revoked right after
+        # the fetches. The publish job receives only the validated summary as
+        # data.
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
-
+        permissions:
+            contents: read
+        outputs:
+            tests-failed: ${{ steps.tests.outcome == 'failure' }}
         steps:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
-              uses: actions/checkout@v6
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  # The badge fetches and pushes go through the push-badge
+                  # action's own token-bearing remote; nothing here reads a
+                  # checkout credential.
+                  persist-credentials: "false"
 
             # ── 2. Runtime ──────────────────────────────────────────────────────
             - name: Resolve package manager
@@ -217,7 +234,7 @@ jobs:
                   package-manager: ${{ inputs.package_manager }}
 
             - name: Setup Node.js
-              uses: actions/setup-node@v6
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
               with:
                   node-version: ${{ inputs.node_version }}
                   cache: ${{ steps.pm.outputs.cache }}
@@ -336,56 +353,127 @@ jobs:
                   echo "▶ $cmd"
                   eval "$cmd"
 
-            # ── 7. Compute badge JSON ───────────────────────────────────────────
+            # ── 7. Summary upload ────────────────────────────────────────────────
+            # The publish job receives only the summary (and the coverage index
+            # when the run produced one) and validates it as data — no repo code
+            # runs where a credential is held. The files are staged under FIXED
+            # names before the upload: upload-artifact roots the artifact at the
+            # least common ancestor of the found paths, so the artifact's
+            # internal layout is not something the consumer should have to
+            # guess.
+            - name: Stage the coverage summary
+              if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              shell: bash
+              env:
+                  SUMMARY_PATH: ${{ inputs.coverage_summary_path }}
+                  INDEX_PATH: ${{ inputs.coverage_index_path }}
+              run: |
+                  mkdir -p "${RUNNER_TEMP}/summary"
+                  if [ -f "$SUMMARY_PATH" ]; then
+                    cp "$SUMMARY_PATH" "${RUNNER_TEMP}/summary/coverage-summary.json"
+                  else
+                    echo "::notice::No coverage summary at $SUMMARY_PATH — the publish job will publish without data."
+                  fi
+                  if [ -f "$INDEX_PATH" ]; then
+                    cp "$INDEX_PATH" "${RUNNER_TEMP}/summary/coverage-index.json"
+                  fi
+
+            - name: Upload coverage summary
+              if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: coverage-summary
+                  path: ${{ runner.temp }}/summary
+                  if-no-files-found: warn
+                  retention-days: 1
+
+            - name: Upload coverage artifact
+              if: ${{ !cancelled() && inputs.upload_coverage_artifact && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: coverage
+                  path: coverage/
+
+    publish-badge:
+        name: "📊 Publish Coverage Badge"
+        # Publishes the badge from the validated summary artifact: no repo
+        # code, no install, no npm cache, no build cache. Holds only what the
+        # publish needs — the App token (contents write on this repo) and the
+        # bot GPG key for the signed badge commit.
+        needs: [ coverage-build ]
+        # The badge publishes even when the tests failed (#565): the red
+        # `tests failing` badge is itself the signal.
+        if: ${{ !cancelled() }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        steps:
+            # A red run may have produced no summary at all — the download is
+            # then a no-op and the failing badge publishes without data (#565).
+            # When the tests passed but no summary exists, compute-badge fails
+            # loudly on the missing file.
+            - name: Download coverage summary
+              id: download
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  name: coverage-summary
+                  path: summary
+
             - name: Compute coverage badge JSON
               id: badge
+              if: needs.coverage-build.outputs.tests-failed != 'true'
               uses: CLDMV/.github/.github/actions/coverage/steps/compute-badge@v4
               with:
-                  coverage-summary-path: ${{ inputs.coverage_summary_path }}
+                  # The summary is data: compute-badge validates it (size cap,
+                  # JSON, expected shape) before anything is computed. The
+                  # staged artifact lands these two names at its root.
+                  coverage-summary-path: summary/coverage-summary.json
 
-            # ── 8. Mint short-lived bot token ───────────────────────────────────
-            # Steps 8-11 also run when the tests ran and failed (#565): a red run
-            # still publishes the coverage index and uploads the report it
-            # computed. The badge then reads `tests failing` with no number
-            # until a passing run publishes one again (step 10).
+            # ── Mint short-lived bot token (contents write, this repo only) ────
             - name: Generate bot token
               id: bot-token
-              if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
-              uses: actions/create-github-app-token@v3
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
-                  client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
-                  private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Fine-grained mode: the badge push only needs contents write,
+                  # on this repository.
+                  permission_contents: "true"
+                  repositories: ${{ github.repository }}
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-            # ── 9. Import GPG key for signed commit ─────────────────────────────
+            # ── Import GPG key for signed commit ───────────────────────────────
+            # This job has NO checkout: the import must not write repo-local
+            # git config (git_user_signingkey/git_commit_gpgsign would run
+            # `git config` outside a repository and fail), so both are off and
+            # the key id is handed to push-badge explicitly.
             - name: Import bot GPG key
-              if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              id: gpg-key
               uses: crazy-max/ghaction-import-gpg@e89d40939c28e39f97cf32126055eeae86ba74ec # v6.3.0
               with:
                   gpg_private_key: ${{ secrets.BOT_GPG_PRIVATE_KEY }}
                   passphrase: ${{ secrets.BOT_GPG_PASSPHRASE }}
-                  git_user_signingkey: true
-                  git_commit_gpgsign: true
+                  git_user_signingkey: false
+                  git_commit_gpgsign: false
 
-            # ── 10. Push badge to badges branch ─────────────────────────────────
+            # ── Push badge to badges branch ─────────────────────────────────────
+            # Pushes through its own token remote, working in a fresh temp
+            # clone of the badges branch only — never inside a repo checkout.
             - name: Push coverage badge to badges branch
-              if: ${{ !cancelled() && (steps.tests.outcome == 'failure' || steps.badge.outcome == 'success') }}
+              if: ${{ needs.coverage-build.outputs.tests-failed == 'true' || steps.badge.outcome == 'success' }}
               uses: CLDMV/.github/.github/actions/coverage/steps/push-badge@v4
               env:
                   BOT_TOKEN: ${{ steps.bot-token.outputs.token }}
               with:
                   badges-branch: ${{ inputs.badges_branch }}
                   badge-filename: ${{ inputs.badge_filename }}
-                  index-path: ${{ inputs.coverage_index_path }}
+                  index-path: summary/coverage-index.json
                   index-filename: ${{ inputs.coverage_index_filename }}
-                  tests-failed: ${{ steps.tests.outcome == 'failure' }}
+                  tests-failed: ${{ needs.coverage-build.outputs.tests-failed }}
+                  signing-key: ${{ steps.gpg-key.outputs.keyid }}
                   bot-name: ${{ secrets.BOT_NAME }}
                   bot-email: ${{ secrets.BOT_EMAIL }}
                   repository: ${{ github.repository }}
-
-            # ── 11. Upload full coverage report ─────────────────────────────────
-            - name: Upload coverage artifact
-              if: ${{ !cancelled() && inputs.upload_coverage_artifact && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
-              uses: actions/upload-artifact@v6
-              with:
-                  name: coverage
-                  path: coverage/

@@ -122,3 +122,149 @@ export function isProtectedBase(baseRef, defaultBranch) {
 	if (defaultBranch && baseRef === defaultBranch) return true;
 	return baseRef === "master" || baseRef === "main";
 }
+
+/** Marker for the single comment the commit gate posts on a PR (refreshed, never duplicated). */
+export const COMMIT_GATE_SENTINEL = "<!-- dependabot-commit-gate -->";
+
+/**
+ * Whether every commit on a PR was authored and committed by an allowed bot
+ * account and carries GitHub's own verification. Dependabot's commits are
+ * authored by `dependabot[bot]` and committed by `web-flow` (GitHub commits
+ * Dependabot's changes as its web-flow identity), and GitHub signs them.
+ * `allowedLogins` widens the author/committer set for other configured bots.
+ *
+ * @public
+ * @param {Array<object>} commits - `GET /pulls/{n}/commits` entries.
+ * @param {string[]} allowedLogins - Logins allowed as author or committer
+ *   (e.g. `dependabot[bot]` plus the configured actors). `web-flow` is always
+ *   allowed as committer only.
+ * @returns {{ ok: boolean, failures: Array<{ sha: string, reason: string }> }}
+ *   `ok` is true only when there is at least one commit and every commit
+ *   passes; each failure names the short SHA and the reason.
+ */
+export function checkDependabotCommits(commits, allowedLogins) {
+	// GitHub logins are case-insensitive; compare normalized on both sides.
+	// `web-flow` is never allowed as an AUTHOR regardless of configuration —
+	// it is the identity GitHub commits Dependabot's changes AS, so it may
+	// only appear as committer.
+	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean).map((login) => String(login).toLowerCase()));
+	const list = Array.isArray(commits) ? commits : [];
+	const failures = [];
+	for (const commit of list) {
+		const sha = String(commit?.sha || "").slice(0, 7) || "unknown";
+		const author = String(commit?.author?.login || "").toLowerCase();
+		const committer = String(commit?.committer?.login || "").toLowerCase();
+		const verified = commit?.commit?.verification?.verified === true;
+		const reasons = [];
+		if (author === "web-flow" || !allowed.has(author)) reasons.push(`author ${author || "<none>"} is not an allowed bot account`);
+		if (committer !== "web-flow" && !allowed.has(committer))
+			reasons.push(`committer ${committer || "<none>"} is not an allowed bot account or web-flow`);
+		if (!verified) reasons.push("the commit carries no GitHub verification");
+		if (reasons.length > 0) failures.push({ sha, reason: reasons.join("; ") });
+	}
+	return { ok: list.length > 0 && failures.length === 0, failures };
+}
+
+/**
+ * The body of the commit-gate comment: names every failing short SHA and why
+ * it failed, in the same neutral terms the check uses. The sentinel first
+ * line lets a re-run refresh this comment instead of posting another.
+ * @public
+ * @param {Array<{ sha: string, reason: string }>} failures
+ * @param {string[]} allowedLogins
+ * @returns {string}
+ */
+export function buildCommitGateComment(
+	failures,
+	allowedLogins,
+	intro = "🤖 Auto-merge is off for this PR: not every commit comes from an allowed bot account or carries GitHub's verification."
+) {
+	const lines = (Array.isArray(failures) ? failures : []).map((f) => `- \`${f.sha}\` — ${f.reason}`);
+	return [
+		COMMIT_GATE_SENTINEL,
+		intro,
+		"",
+		...lines,
+		"",
+		`Allowed accounts: ${allowedLogins.join(", ")} — plus \`web-flow\` as committer (GitHub commits Dependabot's changes). Once every commit qualifies, the next run re-checks.`
+	].join("\n");
+}
+
+/**
+ * Whether every push on the PR's head branch came from an allowed bot
+ * account. The repository activity feed lists every push and force-push on a
+ * branch with the account that performed it — commit metadata alone can name
+ * a bot while the push itself came from someone else's credentials.
+ * @public
+ * @param {Array<object>} entries - `GET /repos/{o}/{r}/activity?ref=...`
+ *   entries (activity_type, actor, before, after).
+ * @param {string[]} allowedLogins - Logins allowed to push (case-insensitive).
+ * @returns {{ ok: boolean, failures: Array<{ sha: string, reason: string }> }}
+ */
+export function checkPushActors(entries, allowedLogins) {
+	const allowed = new Set((Array.isArray(allowedLogins) ? allowedLogins : []).filter(Boolean).map((login) => String(login).toLowerCase()));
+	const list = Array.isArray(entries) ? entries : [];
+	if (list.length === 0) return { ok: false, failures: [] }; // an empty feed covers nothing
+	const failures = [];
+	for (const entry of list) {
+		const login = String(entry?.actor?.login || "").toLowerCase();
+		if (!allowed.has(login)) {
+			failures.push({ sha: String(entry?.after || "").slice(0, 7) || "unknown", reason: `pushed by ${login || "<none>"}` });
+		}
+	}
+	return { ok: failures.length === 0, failures };
+}
+
+/**
+ * Whether the activity feed has caught up with the commit being checked: its
+ * newest push-type entry (push, force_push, branch_creation) must land on
+ * `headSha`. SHAs compare case-insensitively.
+ * @public
+ * @param {Array<object>} entries - Activity feed entries, newest first.
+ * @param {string} headSha - The head the commit check ran against.
+ * @returns {boolean}
+ */
+export function headPushConfirmed(entries, headSha) {
+	const list = Array.isArray(entries) ? entries : [];
+	const pushTypes = new Set(["push", "force_push", "branch_creation"]);
+	const newest = list.find((e) => pushTypes.has(String(e?.activity_type || "")));
+	return Boolean(newest) && String(newest?.after || "").toLowerCase() === String(headSha || "").toLowerCase();
+}
+
+/**
+ * Cut the activity feed down to the branch's CURRENT lifetime: the `?ref=`
+ * feed lists every push ever made to a branch with this name, and Dependabot
+ * reuses branch names — older same-named branches must not block today's PR.
+ * Walks the newest-first list up to and including the most recent
+ * `branch_creation` entry; a feed without one (older repos predate the
+ * endpoint) keeps everything.
+ * @public
+ * @param {Array<object>} entries - Activity feed entries, newest first.
+ * @returns {Array<object>}
+ */
+export function entriesUpToBranchCreation(entries) {
+	const list = Array.isArray(entries) ? entries : [];
+	const cut = list.findIndex((e) => String(e?.activity_type || "") === "branch_creation");
+	return cut === -1 ? list : list.slice(0, cut + 1);
+}
+
+/**
+ * Whether a base branch's RULESET rules dismiss stale reviews on push —
+ * the real guarantee behind the whole commit gate: an approval from an
+ * earlier head must not survive new commits. `GET /rules/branches/<b>`
+ * returns ruleset rules only; classic branch protection lives on its own
+ * endpoint and is checked separately (the classic branch below is kept for
+ * direct callers of this helper, but the rules endpoint never produces it).
+ * @public
+ * @param {unknown} rules - The parsed `GET /rules/branches/<b>` response.
+ * @returns {boolean}
+ */
+export function dismissStaleReviewsFromRules(rules) {
+	const effective = Array.isArray(rules) ? rules : [];
+	return effective.some((r) => {
+		if (!r) return false;
+		if (r.type === "pull_request") return r.parameters?.dismiss_stale_reviews_on_push === true;
+		if (r.type === "required_pull_request_reviews") return r.parameters?.dismiss_stale_reviews === true;
+		return false;
+	});
+}

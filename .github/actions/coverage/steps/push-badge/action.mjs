@@ -3,6 +3,13 @@
  * as an orphan branch on first run and skipping the commit when unchanged.
  * Node entrypoint for the push-badge action.
  *
+ * The work happens in a FRESH temp repository — never inside a repo
+ * checkout. The temp repo gets no hooks (core.hooksPath=/dev/null), no
+ * borrowed config, and authenticates through git's environment-based
+ * configuration (GIT_CONFIG_*), so no token lands in any remote URL or
+ * config file, and no code from the checked-out repository can run between
+ * the fetch and the push.
+ *
  * Optionally publishes the repo's coverage index next to it (`index-path` →
  * `index-filename`, CLDMV/.github#540), in the same commit. A repo that
  * doesn't produce the index is skipped silently.
@@ -17,23 +24,59 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { getInput } from "../../../common/common/core.mjs";
+import { getInput, gitAuthEnv } from "../../../common/common/core.mjs";
 
 /**
  * Run a git command with its arguments passed as an array — never a shell
  * string. execFileSync spawns git directly (no `sh -c`), so caller-/env-derived
  * values (branch names, the badge filename, the auth'd remote URL) can never be
- * reinterpreted as shell syntax. This is the CodeQL-recommended remediation for
- * js/indirect-command-line-injection.
+ * reinterpreted as shell syntax.
  * @param {string[]} args - git arguments.
- * @param {object} [opts] - execFileSync options (stdio, env, …).
+ * @param {object} [opts] - execFileSync options (cwd, stdio, env, …).
  * @returns {Buffer|string} execFileSync result.
  */
 const git = (args, opts = {}) => execFileSync("git", args, opts);
 
-/** Badge published when the tests failed: no percentage, since none is accurate. */
+/**
+ * Read the coverage index through ONE file descriptor: no
+ * exists/stat-then-read race, and the size cap is enforced on the opened
+ * file before any byte is read. Returns null for the two skip cases (no
+ * such file; not a regular file) and throws for anything else.
+ * @param {string} indexPath
+ * @returns {string | null}
+ */
+function readIndexText(indexPath) {
+	let fd;
+	let text;
+	try {
+		try {
+			fd = fs.openSync(indexPath, "r");
+		} catch (e) {
+			if (e && e.code === "ENOENT") {
+				console.log(`No coverage index at ${indexPath}; publishing the badge only.`);
+				return null;
+			}
+			throw e;
+		}
+		const st = fs.fstatSync(fd);
+		if (!st.isFile()) {
+			console.log(`No coverage index at ${indexPath} (not a regular file); publishing the badge only.`);
+			return null;
+		}
+		if (st.size > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${st.size}).`);
+		text = fs.readFileSync(fd, "utf8");
+	} finally {
+		if (fd !== undefined) fs.closeSync(fd);
+	}
+	if (Buffer.byteLength(text, "utf8") > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${Buffer.byteLength(text, "utf8")}).`);
+	return text;
+}
+
+
+/** Read the standard GitHub Actions environment input. */
 export const FAILING_BADGE = Object.freeze({ schemaVersion: 1, label: "coverage", message: "tests failing", color: "red" });
 
 // The push token is read inside the try below (so a missing token surfaces as a
@@ -70,11 +113,33 @@ try {
 	const indexPath = getInput("index-path");
 	const indexFile = getInput("index-filename", { default: "coverage-index.json" });
 	let publishIndex = false;
+	/** The index, validated and re-serialized (never copied byte for byte). */
+	let indexData;
 	if (indexPath) {
 		assertBareName(indexFile, "index-filename");
 		if (indexFile === badgeFile) throw new Error(`push-badge: index-filename must differ from badge-filename ("${badgeFile}").`);
-		publishIndex = fs.existsSync(indexPath) && fs.statSync(indexPath).isFile();
-		console.log(publishIndex ? `Coverage index found at ${indexPath}; publishing it as ${indexFile}.` : `No coverage index at ${indexPath}; publishing the badge only.`);
+		const text = readIndexText(indexPath);
+		if (text === null) {
+			// the skip reason is printed by readIndexText
+		} else {
+			if (Buffer.byteLength(text, "utf8") > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${Buffer.byteLength(text, "utf8")}).`);
+			let parsed;
+			try {
+				parsed = JSON.parse(text);
+			} catch {
+				throw new Error("push-badge: the coverage index is not valid JSON");
+			}
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("push-badge: the coverage index is not an object");
+			for (const [key, value] of Object.entries(parsed)) {
+				if (typeof key !== "string" || !Array.isArray(value) || value.some((v) => typeof v !== "string")) {
+					const label = typeof key === "string" && key.startsWith(".") ? "<dot path>" : "<a source path>";
+					throw new Error(`push-badge: a coverage index entry is not a list of test file names (its key is ${label}).`);
+				}
+			}
+			indexData = parsed;
+			publishIndex = true;
+			console.log(`Coverage index found at ${indexPath}; publishing it as ${indexFile}.`);
+		}
 	}
 	const testsFailed = getInput("tests-failed", { default: "false" }) === "true";
 	const publishBadge = getInput("publish-badge", { default: "true" }) !== "false";
@@ -88,46 +153,56 @@ try {
 
 	console.log("::notice::push coverage badge (Node)");
 
-	git(["config", "user.name", botName]);
-	git(["config", "user.email", botEmail]);
+	// A fresh temp repository: no hooks, no borrowed config, no persisted
+	// credential — the fetch and push authenticate through the environment.
+	const workDir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "badge-push-"));
+	fs.chmodSync(workDir, 0o700);
+	const remote = `https://github.com/${repository}.git`;
+	const authEnv = gitAuthEnv(process.env, "https://github.com", botToken);
 
-	// Stash the computed badge outside the work tree before switching branches.
-	const stashedBadge = path.join(process.env.RUNNER_TEMP || ".", badgeFile);
-	if (publishBadge && testsFailed) {
-		fs.writeFileSync(stashedBadge, JSON.stringify(FAILING_BADGE));
-	} else if (publishBadge) {
-		fs.copyFileSync("badge.json", stashedBadge);
-	}
-	const stashedIndex = path.join(process.env.RUNNER_TEMP || ".", indexFile);
-	if (publishIndex) fs.copyFileSync(indexPath, stashedIndex);
+	/** git inside the temp repo, with the auth env merged in. */
+	const gitIn = (args, opts = {}) =>
+		git(args, {
+			...opts,
+			cwd: workDir,
+			// Nothing from the runner's global or system git config is read:
+			// no hook, alias or setting from the runner can run here, and no
+			// runner setting can affect the push.
+			env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", ...(opts.env || {}), ...authEnv }
+		});
 
-	// The type-check / coverage runs leave the tree dirty; git won't switch
-	// branches with a dirty tree, so stash everything first.
-	console.log("Stashing working tree before branch switch…");
+	gitIn(["init", "-q", "--initial-branch", badgesBranch]);
+	// Nothing from any checkout may run here: no hooks at all, no sign config
+	// inherited from elsewhere, and the identity is the bot's.
+	gitIn(["config", "core.hooksPath", "/dev/null"]);
+	gitIn(["config", "commit.gpgsign", "false"]);
+	gitIn(["config", "tag.gpgsign", "false"]);
+	gitIn(["config", "user.name", botName]);
+	gitIn(["config", "user.email", botEmail]);
+
+	// The signing key comes from the imported bot keyring, not from any
+	// config file — or from an explicit input, for callers (and tests) that
+	// provision the key themselves.
+	const signingKey =
+		getInput("signing-key") ||
+		(execFileSync("gpg", ["--list-secret-keys", "--with-colons"], { encoding: "utf8" })
+			.split("\n")
+			.find((l) => l.startsWith("sec:"))
+			?.split(":")[4] || "");
+	if (!signingKey) throw new Error("push-badge: no signing key available — import the bot GPG key before this action or pass the signing-key input.");
+
+	// Stage the badge outside any work tree first: the temp repo starts empty,
+	// so the files are copied in per attempt (a retry re-copies over the
+	// re-synced tip).
+	const badgeSource = testsFailed ? null : path.join(process.cwd(), "badge.json");
+
+	// Seed the branch from the remote when it exists (a first-run repo has no
+	// badges branch — the commit then creates the orphan history).
 	try {
-		git(["stash", "push", "--include-untracked", "--message", "badge-branch-switch"], { stdio: "inherit" });
+		gitIn(["fetch", "--depth", "1", remote, badgesBranch], { stdio: "ignore" });
+		gitIn(["checkout", "-q", "-B", badgesBranch, "FETCH_HEAD"]);
 	} catch {
-		// Nothing to stash is fine.
-	}
-
-	let fetched = false;
-	try {
-		git(["fetch", "origin", badgesBranch], { stdio: "ignore" });
-		fetched = true;
-	} catch {
-		fetched = false;
-	}
-
-	if (fetched) {
-		git(["checkout", badgesBranch], { stdio: "inherit" });
-	} else {
-		// First run: create an orphan branch with no history.
-		git(["checkout", "--orphan", badgesBranch], { stdio: "inherit" });
-		try {
-			git(["rm", "-rf", ".", "--quiet"], { stdio: "ignore" });
-		} catch {
-			// Empty tree is fine.
-		}
+		console.log(`No ${badgesBranch} branch on the remote yet — creating it.`);
 	}
 
 	// Commit + push with retry. The coverage-badge trigger fires on the
@@ -138,24 +213,30 @@ try {
 	// advance the branch tip between our fetch and our push, rejecting ours
 	// as non-fast-forward. On that rejection, re-sync onto the latest tip and
 	// replay our badge on top so a concurrent loser never drops its badge.
-	const remote = `https://x-access-token:${botToken}@github.com/${repository}.git`;
 	const maxAttempts = 5;
 	/** Synchronous, dependency-free sleep so retries don't collide in lockstep. */
 	const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		if (publishBadge) {
-			fs.copyFileSync(stashedBadge, badgeFile);
-			git(["add", badgeFile]);
+			const target = path.join(workDir, badgeFile);
+			if (testsFailed) {
+				fs.writeFileSync(target, JSON.stringify(FAILING_BADGE));
+			} else {
+				fs.copyFileSync(badgeSource, target);
+			}
+			gitIn(["add", badgeFile]);
 		}
 		if (publishIndex) {
-			fs.copyFileSync(stashedIndex, indexFile);
-			git(["add", indexFile]);
+			// Re-serialized from the validated object: the committed file is
+			// the index git reported, not bytes from the artifact.
+			fs.writeFileSync(path.join(workDir, indexFile), JSON.stringify(indexData));
+			gitIn(["add", indexFile]);
 		}
 
 		let unchanged = false;
 		try {
-			git(["diff", "--cached", "--quiet"], { stdio: "ignore" });
+			gitIn(["diff", "--cached", "--quiet"], { stdio: "ignore" });
 			unchanged = true;
 		} catch {
 			unchanged = false;
@@ -174,12 +255,16 @@ try {
 				: publishIndex
 				? "ci: update coverage badge and index"
 				: "ci: update coverage badge";
-		git(["commit", "-S", "-m", message], { stdio: "inherit" });
+		// The commit is signed with the bot's GPG key: the key was imported
+		// into the runner's keyring by the publishing workflow before this
+		// action runs. The signing key is passed with -c, not read from any
+		// config file (global config is /dev/null here).
+		gitIn(["-c", `user.signingkey=${signingKey}`, "commit", "-S", "-m", message], { stdio: "inherit" });
 
 		try {
 			// Pipe stderr so a rejection can be classified below; git writes push
 			// progress to stderr, so nothing actionable is lost on success.
-			git(["push", remote, badgesBranch], { stdio: ["ignore", "inherit", "pipe"] });
+			gitIn(["push", remote, `${badgesBranch}:${badgesBranch}`], { stdio: ["ignore", "inherit", "pipe"] });
 			process.exit(0);
 		} catch (pushError) {
 			const stderr = pushError.stderr ? redact(pushError.stderr.toString()).trim() : "";
@@ -198,8 +283,8 @@ try {
 			// just-made commit) and let the loop replay our badge file on the new
 			// base — distinct per-branch filenames guarantee a clean replay.
 			sleepSync(200 + Math.floor(Math.random() * 400));
-			git(["fetch", "origin", badgesBranch], { stdio: "ignore" });
-			git(["reset", "--hard", "FETCH_HEAD"], { stdio: "inherit" });
+			gitIn(["fetch", "--depth", "1", remote, badgesBranch], { stdio: "ignore" });
+			gitIn(["reset", "--hard", "FETCH_HEAD"], { stdio: "inherit" });
 		}
 	}
 } catch (error) {

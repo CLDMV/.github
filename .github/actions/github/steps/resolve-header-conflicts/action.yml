@@ -22,6 +22,10 @@ inputs:
     default: "false"
   dry-run:
     description: "When 'true', report what would happen without pushing or commenting."
+  publish:
+    description: "When 'false', detect and comment but never publish a merge commit or restore an approval (the pull_request path). Defaults to true."
+    required: false
+    default: "true"
     required: false
     default: "false"
 

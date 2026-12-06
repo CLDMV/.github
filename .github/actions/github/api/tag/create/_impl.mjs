@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { ensureGitAuthRemote, configureGitIdentity, importGpgIfNeeded } from "../../_api/gpg.mjs";
 import { getRefTag, getTagObject } from "../../_api/tag.mjs";
-import { debugLog } from "../../../../common/common/core.mjs";
+import { debugLog, gitAuthEnv } from "../../../../common/common/core.mjs";
 import { annotatedTagArgs, tagMessageText } from "../../../../git/utilities/git-utils.mjs";
 
 /**
@@ -28,6 +28,8 @@ import { annotatedTagArgs, tagMessageText } from "../../../../git/utilities/git-
  * @param {boolean} [opts.push=true] - Push to `remote`.
  * @param {string} [opts.remote="origin"] - Remote name or URL to push to.
  * @param {string} [opts.cwd] - Repository directory.
+ * @param {string} [opts.token=""] - Credential for the push, applied through
+ *   the command environment (gitAuthEnv) — never a tokenized remote URL.
  * @returns {void}
  */
 export function createAndPushTag({
@@ -38,12 +40,16 @@ export function createAndPushTag({
 	sign = false,
 	push = true,
 	remote = "origin",
-	cwd = process.cwd()
+	cwd = process.cwd(),
+	token = ""
 }) {
 	if (!/^[\w.@+/-]+$/.test(tag) || tag.startsWith("-"))
 		throw new Error(`Refusing to create a tag with an unexpected name: ${JSON.stringify(tag)}`);
 	if (!/^[0-9a-f]{7,64}$/i.test(sha)) throw new Error(`Refusing to tag an unexpected object id for ${tag}: ${JSON.stringify(sha)}`);
-	const git = (args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+	const pushEnv = { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) };
+	const git = (args, extraEnv = {}) =>
+		execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...extraEnv } });
 
 	if (sign || annotate) {
 		const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "tag-msg-"));
@@ -60,7 +66,7 @@ export function createAndPushTag({
 
 	if (!push) return;
 	try {
-		git(["push", remote, `+refs/tags/${tag}:refs/tags/${tag}`]);
+		git(["push", remote, `+refs/tags/${tag}:refs/tags/${tag}`], pushEnv);
 	} catch (error) {
 		const detail = `${error.stdout || ""}${error.stderr || ""}`.trim() || error.message;
 		throw new Error(`Push of tag ${tag} was refused — no tag was created on the remote. git said: ${detail}`, { cause: error });
@@ -121,6 +127,6 @@ export async function run({
 	if (sign) keyid = importGpgIfNeeded({ gpg_private_key, gpg_passphrase });
 	configureGitIdentity({ tagger_name, tagger_email, keyid, enableSign: sign });
 
-	createAndPushTag({ tag, sha, message: message || tag, annotate: !!gpg_enabled, sign, push, remote, cwd });
+	createAndPushTag({ tag, sha, message: message || tag, annotate: !!gpg_enabled, sign, push, remote, cwd, token });
 	return { tag_obj_sha: "", ref_sha: sha };
 }

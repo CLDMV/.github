@@ -6,14 +6,19 @@ inputs:
     description: "Node.js version to use"
     required: false
     default: "lts/*"
+  package-manager-cache:
+    description: "Passed to actions/setup-node. Empty = the action's default (v5+ caches the package manager by default). A job that holds a credential passes \"false\" so no cache an unprivileged job could have written is restored."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
   steps:
     - name: Setup Node.js
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version: ${{ inputs.node-version }}
+        package-manager-cache: ${{ inputs.package-manager-cache }}
 
     # Enable the corepack shims (no third-party action) so a pnpm/yarn repo's
     # run-blocks resolve `pnpm`/`yarn` on this step's Node. Node 25+ doesn't

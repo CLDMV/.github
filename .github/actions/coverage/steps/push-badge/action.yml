@@ -18,6 +18,10 @@ inputs:
     description: "Filename for the coverage index on the badges branch (bare filename, must differ from badge-filename)"
     required: false
     default: "coverage-index.json"
+  signing-key:
+    description: "GPG signing key id to sign the badge commit with. Empty = look the key up in the bot keyring (gpg --list-secret-keys). Test callers set this explicitly."
+    required: false
+    default: ""
   tests-failed:
     description: "\"true\" publishes a `tests failing` badge (no percentage, red) in place of the computed one, plus the coverage index as usual. The coverage workflow passes true when the tests failed: a failing run's number isn't accurate and the last good number would be stale (CLDMV/.github#565). The next passing run publishes a number again."
     required: false

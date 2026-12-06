@@ -19,18 +19,21 @@ const publishCmd = process.env.PUBLISH_COMMAND || "";
 const dryRun = process.env.DRY_RUN === "true";
 const authToken = process.env.AUTH_TOKEN || "";
 
-// Token auth when a token is supplied; otherwise OIDC (trusted publishers),
-// which needs a clean .npmrc free of token references.
+// The downloaded artifact is data: any .npmrc shipped inside it (token
+// lines, registry rewrites) is removed before publishing, in token mode and
+// in OIDC mode alike.
+if (fs.existsSync(".npmrc")) {
+	console.log("🗑️ Removing .npmrc from the package directory before publishing");
+	fs.rmSync(".npmrc", { force: true });
+}
+
+// Token auth when a token is supplied; otherwise OIDC (trusted publishers).
 const env = { ...process.env };
 if (authToken) {
 	env.NODE_AUTH_TOKEN = authToken;
 	console.log("🔑 Using token-based authentication");
 } else {
 	console.log("🔓 Using OIDC authentication (trusted publishers)");
-	if (fs.existsSync(".npmrc")) {
-		console.log("🗑️ Removing .npmrc token configuration for OIDC authentication");
-		fs.rmSync(".npmrc", { force: true });
-	}
 }
 
 console.log(`🚀 Publishing ${packageName}@${packageVersion} to ${registryName}`);

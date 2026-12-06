@@ -274,3 +274,90 @@ export function setDebugEnabled(enabled) {
 export function isDebugEnabled() {
 	return isDebugEnabledInternal();
 }
+
+/**
+ * The clone/fetch URL for a repo on the given git server.
+ * @public
+ * @param {string} serverUrl - GITHUB_SERVER_URL (e.g. https://github.com).
+ * @param {{ owner: string, repo: string }} r
+ * @returns {string}
+ */
+export function repoUrl(serverUrl, { owner, repo }) {
+	return `${String(serverUrl || "https://github.com").replace(/\/+$/, "")}/${owner}/${repo}.git`;
+}
+
+/**
+ * Environment additions that authenticate ONE git command with `token`
+ * through git's `GIT_CONFIG_*` config mechanism: the credential applies to
+ * that command only — git never writes it into any `.git/config` the way a
+ * tokenized remote URL would, and it stays out of the process argv. The
+ * additions append after any `GIT_CONFIG_COUNT` the base environment already
+ * carries. Empty for a non-http(s) server or no token.
+ * @public
+ * @param {Record<string, string>} baseEnv - The command's base environment.
+ * @param {string} serverUrl - GITHUB_SERVER_URL (e.g. https://github.com).
+ * @param {string} token
+ * @returns {Record<string, string>}
+ */
+export function gitAuthEnv(baseEnv, serverUrl, token) {
+	if (!token || !/^https?:\/\//.test(String(serverUrl || ""))) return {};
+	const key = `http.${String(serverUrl).replace(/\/+$/, "")}/.extraheader`;
+	const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+	const authValue = `AUTHORIZATION: basic ${basic}`;
+	const total = Number((baseEnv && baseEnv.GIT_CONFIG_COUNT) || 0);
+	// git sends EVERY value of the header — a second one makes GitHub answer
+	// `400 Duplicate header: "Authorization"` — and an EMPTY value resets the
+	// header list, dropping any header a checkout persisted into .git/config.
+	// So the env always ends up as exactly [empty reset, auth header], reusing
+	// the slots a previous call in this process (or a repeated merge by a
+	// caller) already claimed instead of appending. Unrelated GIT_CONFIG_*
+	// entries are left untouched; further same-key slots are neutralized to an
+	// inert key so they carry no header at all.
+	const sameKey = [];
+	for (let i = 0; i < total; i++) {
+		if (baseEnv[`GIT_CONFIG_KEY_${i}`] === key) sameKey.push(i);
+	}
+	const env = { GIT_CONFIG_COUNT: String(total) };
+	if (sameKey.length === 0) {
+		env.GIT_CONFIG_COUNT = String(total + 2);
+		env[`GIT_CONFIG_KEY_${total}`] = key;
+		env[`GIT_CONFIG_VALUE_${total}`] = "";
+		env[`GIT_CONFIG_KEY_${total + 1}`] = key;
+		env[`GIT_CONFIG_VALUE_${total + 1}`] = authValue;
+	} else {
+		env[`GIT_CONFIG_VALUE_${sameKey[0]}`] = "";
+		if (sameKey.length === 1) {
+			env.GIT_CONFIG_COUNT = String(total + 1);
+			env[`GIT_CONFIG_KEY_${total}`] = key;
+			env[`GIT_CONFIG_VALUE_${total}`] = authValue;
+		} else {
+			env[`GIT_CONFIG_VALUE_${sameKey[1]}`] = authValue;
+			for (const slot of sameKey.slice(2)) {
+				env[`GIT_CONFIG_KEY_${slot}`] = `${key}.unused-${slot}`;
+				env[`GIT_CONFIG_VALUE_${slot}`] = "";
+			}
+		}
+	}
+	return env;
+}
+
+/**
+ * The artifact-name label for a Node version selection: "lts" for the lts/*
+ * (or lts) selection, else the version with matrix suffixes stripped
+ * ("24.x" -> "24", "24.15.x" -> "24.15", "24" -> "24"). Shared by the build
+ * job's artifact upload and the release flow's artifact lookup so both name
+ * the same artifact identically.
+ * @public
+ * @param {string} nodeVersion - The node_version selection (e.g. "lts/*", "24.x").
+ * @returns {string}
+ */
+export function nodeArtifactLabel(nodeVersion) {
+	const v = String(nodeVersion || "").trim();
+	if (v === "lts/*" || v === "lts") return "lts";
+	const label = v.replace(/\.x$/, "").replace(/\*$/, "");
+	if (/^[A-Za-z0-9._-]+$/.test(label)) return label;
+	// An unsafe label (an artifact name may only carry [A-Za-z0-9._-]) falls
+	// back to the resolved major version.
+	const major = label.match(/^v?(\d+)/);
+	return major ? major[1] : "lts";
+}
