@@ -93,27 +93,53 @@ runs:
         # therefore leaves no credential behind on any path.
         persist-credentials: "false"
 
-    # When enabled, mint an App token then detect anonymous gitlinks in HEAD
-    # and clone the matching private repos. Runs after checkout (gitlinks must
-    # be in the tree) and before any build/test steps (tests need the files
-    # present). Silently no-ops on fork PRs where the bot App secrets aren't
-    # available (the token step returns empty, fetch-embedded-repos skips).
-    - name: Create App token (for embedded-tests fetch)
+    # When enabled, resolve the private repos the embedded gitlinks fetch
+    # from, then mint a token scoped to exactly that list and clone them.
+    # Runs after checkout (gitlinks must be in the tree) and before any
+    # build/test steps (tests need the files present). Silently no-ops on
+    # fork PRs where the bot App secrets aren't available (the detect step
+    # reports no-secrets, and the mint/fetch steps are skipped).
+    - name: Detect the embedded repositories to fetch
       if: inputs.enable-embedded-tests == 'true'
+      id: embedded-detect
+      uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@v4
+      with:
+        mode: detect
+        client-id: ${{ inputs.app-client-id || inputs.workspace-app-client-id }}
+        private-key: ${{ inputs.app-private-key || inputs.workspace-app-private-key }}
+
+    # The mint must never run without a repository list: create-app-token
+    # treats an empty repositories input as every repository the App is
+    # installed on.
+    - name: Refuse to mint without a repository list
+      if: inputs.enable-embedded-tests == 'true' && steps.embedded-detect.outputs.skipped_reason == ''
+      shell: bash
+      env:
+        EMBEDDED_REPOSITORIES: ${{ steps.embedded-detect.outputs.repositories }}
+      run: |
+        if [ -z "$EMBEDDED_REPOSITORIES" ]; then
+          echo "::error::No embedded repository list was resolved — refusing to mint an unscoped token" >&2
+          exit 1
+        fi
+
+    - name: Create App token (for embedded-tests fetch)
+      if: inputs.enable-embedded-tests == 'true' && steps.embedded-detect.outputs.skipped_reason == ''
       id: embedded-tests-token
       uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
       with:
         client_id: ${{ inputs.app-client-id || inputs.workspace-app-client-id }}
         private_key: ${{ inputs.app-private-key || inputs.workspace-app-private-key }}
-        # The token only clones the embedded test repos: contents read, nothing
-        # else.
+        # The token only clones the embedded test repos the detect step
+        # resolved: contents read on that list, nothing else.
         permission_contents_read: "true"
+        repositories: ${{ steps.embedded-detect.outputs.repositories }}
 
     - name: Fetch embedded private tests
-      if: inputs.enable-embedded-tests == 'true'
+      if: inputs.enable-embedded-tests == 'true' && steps.embedded-detect.outputs.skipped_reason == ''
       uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@v4
       with:
         token: ${{ steps.embedded-tests-token.outputs.token }}
+        convention: ${{ steps.embedded-detect.outputs.convention }}
 
     # The token was only needed for the fetch above; revoke it before any
     # install or repo code runs — but only a real App token: the token output
