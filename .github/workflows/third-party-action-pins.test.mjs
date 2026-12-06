@@ -119,7 +119,7 @@ ok(
 	"the dependabot github-actions ecosystem is configured",
 	(() => {
 		const p = path.join(repoRoot, ".github", "dependabot.yml");
-		return fs.existsSync(p) && /package-ecosystem:\s*github-actions/.test(fs.readFileSync(p, "utf8"));
+		return fs.existsSync(p) && /package-ecosystem:\s*"?github-actions"?/.test(fs.readFileSync(p, "utf8"));
 	})()
 );
 
