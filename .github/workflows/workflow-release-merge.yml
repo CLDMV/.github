@@ -85,7 +85,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@aecfe4cb1773ea19f3fb1d55bf9e2ac06198790b
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -98,6 +98,9 @@ jobs:
                   permission_pull_requests: "true"
                   permission_checks_read: "true"
                   permission_statuses_read: "true"
+                  # Organization members read: without it a private org member's
+                  # approval reads as CONTRIBUTOR and never arms the merge.
+                  permission_members_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
