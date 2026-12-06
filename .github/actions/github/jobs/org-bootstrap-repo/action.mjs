@@ -49,6 +49,7 @@ import { getInput, setOutput, appendSummary } from "../../../common/common/core.
 import { api } from "../../api/_api/core.mjs";
 import { createOrphanBadgesBranch } from "./badges-branch.mjs";
 import { BRANCH_MODEL_PROPERTY, parseBranchModel, readBranchModel, branchModelSkipReason, branchModelPatchBody } from "./branch-model.mjs";
+import { evaluatePolicies } from "./prt-policy.mjs";
 import { buildAll, DEFAULT_OPTS } from "../../../../../docs/tools/ruleset-generator/builders.mjs";
 
 const warnings = [];
@@ -199,6 +200,50 @@ async function main() {
 	if (skipReason) return finish("skipped", skipReason);
 	if (force && (branchModelRead.value === "legacy" || branchModelRead.value === "custom")) {
 		warn(`branch-model is \`${branchModelRead.value}\` but force is set — applying the v4 baseline anyway`);
+	}
+
+	// ── PULL_REQUEST_TARGET EVENT POLICY ─────────────────────────────────
+	// GitHub's default Actions event policy blocks pull_request_target in
+	// public repositories; the shared caller templates (CLA, dependabot
+	// recreate, hotfix redirector, labeler, member auto-merge, PR title
+	// normalizer, welcome) need an org Actions event policy that allows the
+	// event for their workflow files. Warn-only: this never fails the
+	// bootstrap.
+	if (repoInfo.private === false) {
+		const dataPath = new URL("../../../../../data/pull-request-target-workflows.json", import.meta.url);
+		const { workflow_patterns: workflowPatterns, allowed_events: allowedEvents } = JSON.parse(readFileSync(dataPath, "utf8"));
+		let policies = null;
+		try {
+			policies = await api("GET", "/actions/policies?per_page=100", null, ctx);
+		} catch (err) {
+			// The read needs the App's Administration permission; a 403/404 is
+			// a warning, never a bootstrap failure.
+			warn(
+				`could not read the Actions event policies for \`${owner}/${repo}\` (${err.message.split("\n")[0]}) — the pull_request_target policy check was skipped; make sure the bot App can read repository Actions policies`
+			);
+		}
+		if (policies) {
+			const verdict = evaluatePolicies(policies, {
+				repoName: repo,
+				repoId: repoInfo.id,
+				patterns: workflowPatterns,
+				events: allowedEvents
+			});
+			if (verdict.covered) {
+				ok("an Actions event policy allows pull_request_target for the shared caller workflows", "actions-event-policy.covered");
+			} else if (verdict.wouldCover?.length) {
+				for (const name of verdict.wouldCover) {
+					warn(
+						`policy \`${name}\` would allow the shared callers, but it selects repositories by custom property, so the bootstrap can't confirm it applies to \`${owner}/${repo}\`; check the property value`
+					);
+				}
+			} else {
+				warn(
+					`no active Actions event policy allows the pull_request_target workflows for \`${owner}/${repo}\` (public repos block the event by default). Missing: ${verdict.missing.join("; ")}. ` +
+						`Add or update an org Actions event policy that allows ${allowedEvents.join(", ")} for the shared caller workflows — see docs/migration/actions-event-policies.md.`
+				);
+			}
+		}
 	}
 
 	// ── BRANCHES ──────────────────────────────────────────────────────────

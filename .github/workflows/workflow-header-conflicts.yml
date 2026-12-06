@@ -154,6 +154,7 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
                   # Write scopes only on the push path: the pull_request path
                   # reads, fetches and comments, so it carries contents read
                   # (the two git fetches) and never mints a write scope.
@@ -196,6 +197,7 @@ jobs:
               with:
                   client_id: ${{ secrets.APPROVER_APP_CLIENT_ID }}
                   private_key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
                   permission_pull_requests: "true"
 
             # Full history of the BASE branch for the local merge. The
