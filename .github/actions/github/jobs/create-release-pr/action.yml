@@ -327,7 +327,7 @@ runs:
     - name: Validate and apply the bump patch
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: validate
-      uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+      uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@v4
       with:
         patch-path: ${{ runner.temp }}/bump/bump.patch
         expected-version: ${{ steps.version.outputs.new-version }}
@@ -340,7 +340,7 @@ runs:
     - name: Create signed commit
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: commit
-      uses: CLDMV/.github/.github/actions/github/api/commit@f6357d6d7cbf80609609ddb4672d5b72387206cd # pinned until the next release; then back to @v4
+      uses: CLDMV/.github/.github/actions/github/api/commit@v4
       with:
         commit-message: "chore: bump version to ${{ steps.version.outputs.new-version }}"
         paths: ${{ steps.validate.outputs.paths }}

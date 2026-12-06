@@ -83,13 +83,6 @@ jobs:
             checks: read
             statuses: read
         uses: ./.github/workflows/workflow-release-merge.yml
-        with:
-            # The PR labeler runs on pull_request_target, so it loads master's
-            # copy, and on v4.50.1 that copy fails with 403 (#641). The fix only
-            # reaches master with the release this workflow merges, so the
-            # label check can't pass until then.
-            # TODO: remove with the release-composite pin flip in the next release.
-            allow_failing_checks: "label / label"
         secrets:
             BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
