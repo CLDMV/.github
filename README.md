@@ -8,6 +8,7 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 - **Credentials stay out of the jobs that run repo code** — install, build and test jobs no longer hold the bot App credentials or a persisted checkout credential. Release commits, tag pushes, coverage badges, lint fixes and release assets move to separate jobs that take the build output as data and mint a token scoped to the repository and the permissions they use.
 - **Lint fixes arrive as a PR, and `VERSION_TAGS.md` goes to `next`** — post-merge lint and format fixes open a rolling `style/autofix` PR instead of committing to `next`, and the opt-in `VERSION_TAGS.md` is committed signed to the integration branch.
+- **`pull_request_target` policy check** — GitHub now blocks `pull_request_target` in public repos by default; `v4-bootstrap` warns when no Actions event policy allows it for the shared callers (CLA, labeler, title normalizer and the rest).
 - [View full v4.50.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md)
 
 ### Recent Releases
