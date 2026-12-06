@@ -14,9 +14,21 @@
 #   - Publishing the GitHub Release with auto-generated notes
 #
 # This repo is NOT an npm package — `publish_to_npm` and
-# `publish_to_github_packages` are both `false`. The workflow-publish entry
-# point still creates the tag + GitHub release in that mode; only the
-# registry-push jobs are skipped.
+# `publish_to_github_packages` are both `false`. The publish flow still
+# creates the tag + GitHub release in that mode; only the registry-push jobs
+# are skipped.
+#
+# The jobs below call the shared reusable workflows DIRECTLY
+# (`./.github/workflows/reusable-*.yml`) instead of through
+# workflow-publish.yml. A reusable workflow cannot call another one with
+# `./`, so workflow-publish.yml's own calls resolve at @v4 — the PREVIOUS
+# release. Calling the reusables from this file makes a release run its own
+# copy of the publish flow, so a release that adds an input to a reusable
+# and forwards it can never fail at startup on a stale reusable.
+# workflow-publish.yml stays unchanged (consumer callers need its entry
+# point), and self-release-same-ref.test.mjs fails CI when these jobs drift
+# from it — mirror every job, `needs`, `if`, permission and `with:` /
+# `secrets:` key there.
 #
 # Tag-rolling (vX, vX.Y) is handled by local-update-major-version-tags.yml,
 # which fires on the `release: published` event this workflow emits.
@@ -47,34 +59,102 @@ on:
                 type: string
                 required: false
                 default: ""
+            node_project:
+                description: "Set false to skip the build-and-test job (no Node project to test); defaults to true, matching workflow-publish.yml"
+                type: boolean
+                required: false
+                default: true
 
 concurrency:
     group: local-publish-${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: false # never cancel an in-flight publish
 
+# Workflow-level: matches workflow-publish.yml. `reusable-publishing`
+# creates GitHub releases (`contents:write`), publishes to GitHub Packages
+# (`packages:write`), and uses OIDC for npm provenance attestations
+# (`id-token:write`). Read-only branches of the flow (build/test, dry-run)
+# still inherit but never exercise the write surface.
+permissions:
+    contents: write
+    packages: write
+    id-token: write
+
 jobs:
-    publish:
+    build-and-test:
+        name: "🏗️ Build and Test"
         # Skip on bot-authored push commits that aren't a release merge — the
         # only commit subject that should trigger a real publish is the
-        # `release: vX.Y.Z` merge commit from the release-flow.
-        if: |
-            github.event_name == 'workflow_dispatch' ||
-            startsWith(github.event.head_commit.message, 'release:')
-        permissions:
-            contents: write
-            packages: write
-            id-token: write
-        uses: ./.github/workflows/workflow-publish.yml
+        # `release: vX.Y.Z` merge commit from the release-flow — plus the
+        # same job condition workflow-publish.yml gives this job. Boolean
+        # input passed through `${{ }}` can arrive as a string: check both.
+        # The node_project clause is evaluated only on workflow_dispatch: on
+        # push events the `inputs` context is empty and an empty value casts
+        # equal to `false` under expression comparison, which would skip this
+        # job on every release push. Same condition, De Morgan form, so the
+        # workflow's expression stays verbatim inside this one (the drift
+        # test checks that).
+        if: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release:')) && (!(github.event_name == 'workflow_dispatch') || !(inputs.node_project == false || inputs.node_project == 'false')) }}
+        uses: ./.github/workflows/reusable-build-and-test.yml
         with:
+            # No runs_on input here: empty = auto (RUNS_ON_DEFAULT, then
+            # cldmv-runners for CLDMV private repos, then ubuntu-latest).
+            runs_on: ""
             package_name: "@cldmv/.github"
             debug: ${{ github.event.inputs.debug == 'true' }}
+            run_build_and_test: true
+            node_version: "lts/*"
+            min_node_version: ""
+            max_node_major: "26"
+            lts_only_matrix: true
+            package_manager: "auto"
+            test_command: "echo '✓ Tests already ran on the PR via local-ci.yml; skipping here.'"
+            build_command: "echo '✓ No build step for a workflows + actions package.'"
+            build_subpackages_command: ""
+            build_cache_paths: ""
+            build_cache_key_files: ""
+            skip_performance_tests: true
+            skip_matrix_tests: true
+            test_environment: "development"
+
+    publish:
+        name: "📦 Publish Package"
+        needs: build-and-test
+        # Same release gate as build-and-test, plus the same condition
+        # workflow-publish.yml gives this job (same as the implicit success()
+        # for Node repos: with node_project false, build-and-test is skipped
+        # on purpose and publish still runs so the tag and GitHub Release get
+        # created). The skipped branch keeps the workflow's expression
+        # verbatim: on push it is unreachable — build-and-test runs on every
+        # release push (its own node_project clause is event-gated), so its
+        # result is success or failure, never skipped — and on
+        # workflow_dispatch the input is a real boolean and the branch does
+        # exactly what the entry point does.
+        if: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release:')) && !cancelled() && (needs.build-and-test.result == 'success' || (needs.build-and-test.result == 'skipped' && (inputs.node_project == false || inputs.node_project == 'false'))) }}
+        permissions:
+            id-token: write # Required for NPM trusted publishers (OIDC)
+            contents: write
+            packages: write # Required to publish to GitHub Packages
+        uses: ./.github/workflows/reusable-publishing.yml
+        with:
+            runs_on: ""
+            package_name: "@cldmv/.github"
+            create_documentation: true
+            debug: ${{ github.event.inputs.debug == 'true' }}
             dry_run: ${{ github.event.inputs.dry_run == 'true' }}
+            # Job control flags - enable the jobs we want to run
+            run_detect_repo_config: true
+            run_publish_npm: false
+            run_publish_github_packages: false
+            run_create_release: true # Create GitHub release after publishing
+            # Build parameters
+            node_version: "lts/*"
+            package_manager: "auto"
             version: ${{ github.event.inputs.version || '' }}
-            # This repo is not on npm and has no GitHub Packages distribution —
-            # disable both. The entry point still creates the GitHub Release
-            # and tag in that mode.
-            publish_to_npm: false
-            publish_to_github_packages: false
+            publish_command_npm: ""
+            publish_command_github_packages: ""
+            extra_packages: ""
+            # Release parameters
+            is_prerelease: false
             # Source-only release: skip the download-artifacts job in the
             # publish flow. There's no build output to attach as a release
             # asset (echo build_command produces nothing, no .tgz, no dist/).
@@ -82,21 +162,37 @@ jobs:
             # and the workflow's overall status flips to failed even though
             # create-release succeeded.
             release_source_only: true
-            # Stub commands: no npm test / npm run build:ci scripts exist in
-            # this repo's package.json. local-ci.yml is the real validation
-            # gate (runs on the PR before merge).
-            test_command: "echo '✓ Tests already ran on the PR via local-ci.yml; skipping here.'"
-            build_command: "echo '✓ No build step for a workflows + actions package.'"
-            skip_matrix_tests: true
-            skip_performance_tests: true
-            min_node_version: ""
-            create_documentation: true
             use_gpg: true
+            # SBOM forwarding (Batch 4.2)
+            generate_sbom: false
+            attest_sbom: true
+            sbom_format: "cyclonedx-json"
         secrets:
-            # NPM_TOKEN intentionally omitted — this repo isn't on npm.
+            # This repo is not on npm: the token resolves empty and
+            # run_publish_npm is false above, so no registry push ever uses
+            # it. Named here so the secret set matches workflow-publish.yml's
+            # exactly (the drift test compares key sets).
+            NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
             BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
             TAGGER_NAME: ${{ secrets.CLDMV_BOT_NAME }}
             TAGGER_EMAIL: ${{ secrets.CLDMV_BOT_EMAIL }}
             GPG_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_GPG_PRIVATE_KEY }}
             GPG_PASSPHRASE: ${{ secrets.CLDMV_BOT_GPG_PASSPHRASE }}
+
+    summary:
+        name: "📋 Publish Summary"
+        needs: [ build-and-test, publish ]
+        # Report only, and only for the same events the publish jobs run for
+        # (the release gate above, wrapped in always() so a failed publish
+        # still reports its result).
+        if: ${{ always() && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release:')) }}
+        runs-on: ubuntu-latest
+        steps:
+            - name: Generate Publish Summary
+              uses: CLDMV/.github/.github/actions/workflows/publish-summary@v4
+              with:
+                  dry-run: ${{ github.event.inputs.dry_run == 'true' }}
+                  package-name: "@cldmv/.github"
+                  version: ${{ needs.publish.outputs.version }}
+                  publish-result: ${{ needs.publish.result }}
