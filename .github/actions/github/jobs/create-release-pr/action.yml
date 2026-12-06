@@ -299,14 +299,13 @@ runs:
       env:
         GIT_CONFIG_NOSYSTEM: "1"
         GIT_CONFIG_GLOBAL: /dev/null
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
       run: |
         if [ -n "${DEFAULT_BRANCH:-}" ]; then
           git fetch origin "$DEFAULT_BRANCH" --quiet || true
         fi
         node "${{ github.action_path }}/divergence.mjs"
-      env:
-        PACKAGE_NAME: ${{ inputs.package-name }}
-        DEFAULT_BRANCH: ${{ inputs.default-branch }}
 
     - name: Check release commit for auto-detection
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'

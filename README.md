@@ -4,19 +4,19 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.50.1 (December 2026)
+### Latest: v4.50.2 (December 2026)
 
-- **Credentials stay out of the jobs that run repo code** — install, build and test jobs no longer hold the bot App credentials or a persisted checkout credential. Release commits, tag pushes, coverage badges, lint fixes and release assets move to separate jobs that take the build output as data and mint a token scoped to the repository and the permissions they use.
-- **Lint fixes arrive as a PR, and `VERSION_TAGS.md` goes to `next`** — post-merge lint and format fixes open a rolling `style/autofix` PR instead of committing to `next`, and the opt-in `VERSION_TAGS.md` is committed signed to the integration branch.
-- **`pull_request_target` policy check** — GitHub now blocks `pull_request_target` in public repos by default; `v4-bootstrap` warns when no Actions event policy allows it for the shared callers (CLA, labeler, title normalizer and the rest).
-- [View full v4.50.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md)
+- **Pull-request labels and comments work again** — v4.50.1's scoped tokens lacked pull-requests write for the PR labeler and the welcome, bundle-size, dependency-review and pending-release comments, so GitHub refused them with 403. They now carry it, and a test keeps every PR-writing job that way.
+- **Release PRs open again, and header-conflicts loads** — two composites shipped with a repeated YAML key, which the Actions runner refuses, so no repo could open a new release PR. Both are fixed, and a test now fails CI on a repeated key in any YAML file.
+- **Approved release PRs merge again** — v4.50.1's scoped token couldn't see private org memberships, so release-merge read the approving maintainer as `CONTRIBUTOR` and kept waiting. It now requests organization members read, and a pass over every scoped token added five more missing permissions.
+- [View full v4.50.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.2.md)
 
 ### Recent Releases
 
+- **v4.50.1** (December 2026) — credentials stay out of the jobs that run repo code, lint fixes arrive as a PR, and the bootstrap checks the `pull_request_target` policy ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md))
 - **v4.50.0** (December 2026) — header-only merge conflicts are resolved for you, and release-merge ignores Dependabot's update job ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.0.md))
 - **v4.49.0** (November 2026) — opt-in umbrella workspace installs: `workspace_repo` assembles the umbrella pnpm workspace and installs from its lockfile, frozen ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.49.0.md))
 - **v4.48.0** (November 2026) — a last `release: vX.Y.Z` commit sets the version, the CJS shim keeps `.default` and the ESM names, and stale PR titles are replaced ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.48.0.md))
-- **v4.47.1** (November 2026) — `deps:` PRs are titled after their `deps:` commit instead of a smaller restamp or docs commit ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.47.1.md))
 
 ## 📋 Quick Start
 
