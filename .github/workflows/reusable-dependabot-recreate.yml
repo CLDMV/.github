@@ -70,6 +70,11 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # gh pr comment is a GraphQL addComment on the PR; it also
+                  # reads the PR and the head commit.
+                  permission_pull_requests: "true"
+                  permission_contents_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}

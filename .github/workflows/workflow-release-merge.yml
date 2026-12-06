@@ -89,6 +89,15 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # Merges the release PR, pushes the release tag, creates the
+                  # release, and reads the head's checks and statuses for the
+                  # merge gate.
+                  permission_contents: "true"
+                  permission_workflows: "true"
+                  permission_pull_requests: "true"
+                  permission_checks_read: "true"
+                  permission_statuses_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}

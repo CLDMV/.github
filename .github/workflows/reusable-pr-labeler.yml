@@ -60,6 +60,14 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # Reads the changed files and the label config, creates the
+                  # labels and applies them (issues write covers the label and
+                  # comment calls; the file reads need pull-requests and
+                  # contents read).
+                  permission_issues: "true"
+                  permission_pull_requests_read: "true"
+                  permission_contents_read: "true"
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
