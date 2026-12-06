@@ -144,7 +144,8 @@ jobs:
               # Needed for the GET /orgs/{org}/repos call in auto-discovery
               # mode. When `repos` or `repos_file` is set, we still mint the
               # token (cheap) so the workflow flow stays uniform — the API
-              # call just doesn't fire.
+              # call just doesn't fire. Org-wide by design: the target list is
+              # the org itself, so there is no repository list to scope to.
               uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
               with:
                   client_id: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
@@ -326,6 +327,13 @@ jobs:
                   client_id: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
                   owner: ${{ github.repository_owner }}
+                  repositories: ${{ github.repository_owner }}/.github
+                  # Full-permissions mode scoped by the repository list alone:
+                  # repo Actions variables need the repository Variables
+                  # permission, which create-github-app-token cannot request —
+                  # fine-grained mode would silently skip the variables phase on
+                  # private repos and code scanning would lose its skip flags.
+                  # The org custom-property step warns and continues on 403.
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
@@ -379,6 +387,14 @@ jobs:
                   client_id: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
                   owner: ${{ steps.target.outputs.owner }}
+                  repositories: ${{ steps.target.outputs.owner }}/${{ steps.target.outputs.name }}
+                  # Full-permissions mode scoped by the repository list alone:
+                  # repo Actions variables need the repository Variables
+                  # permission, which create-github-app-token cannot request —
+                  # fine-grained mode would silently skip the variables phase on
+                  # private repos and code scanning would lose its skip flags.
+                  # The org custom-property step warns and continues on 403.
+
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}

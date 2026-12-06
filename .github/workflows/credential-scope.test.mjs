@@ -2020,10 +2020,11 @@ console.log(`\nScanned ${files.length} YAML files: no secret outside a job-level
 		.map((e) => e.key)
 		.sort();
 	ok(
-		"publish's token is exactly contents + pull_requests on this repository",
-		JSON.stringify(permissionKeys) === JSON.stringify(["permission_contents", "permission_pull_requests"]) &&
+		"publish's token is exactly contents + pull_requests + workflows on this repository",
+		JSON.stringify(permissionKeys) === JSON.stringify(["permission_contents", "permission_pull_requests", "permission_workflows"]) &&
 			withOf("permission_contents") === "true" &&
 			withOf("permission_pull_requests") === "true" &&
+			withOf("permission_workflows") === "true" &&
 			withOf("repositories") === "${{ github.repository }}",
 		JSON.stringify(permissionKeys)
 	);

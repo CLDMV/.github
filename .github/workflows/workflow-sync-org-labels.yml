@@ -48,6 +48,14 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  # Org-wide by design: this job syncs labels across EVERY
+                  # repository in the org, so a repository list would defeat its
+                  # purpose. The labels API needs issues write per repo.
+                  permission_issues: "true"
+                  # Reads each repo's optional .labelignore (a 403 must be
+                  # distinguishable from an absent file or opted-out repos lose
+                  # their labels).
+                  permission_contents_read: "true"
                   owner: ${{ github.repository_owner }}
 
             - name: Sync org labels

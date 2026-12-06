@@ -151,6 +151,7 @@ jobs:
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
                   permission_contents: "true"
                   permission_workflows: "true"
                   permission_pull_requests: "true"
@@ -179,6 +180,7 @@ jobs:
               with:
                   client_id: ${{ secrets.APPROVER_APP_CLIENT_ID }}
                   private_key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
                   permission_pull_requests: "true"
 
             # Full history for the local merge. Nothing is pushed with git: the
