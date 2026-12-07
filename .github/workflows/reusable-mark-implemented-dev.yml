@@ -1,0 +1,103 @@
+#
+# @Project: workflows
+# @Filename: /reusable-mark-implemented-dev.yml
+# @Date: 2026-12-06 00:00:00 -07:00 (1796688000)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Mark Implemented Issues on a dev branch (org-level, reusable).
+#
+# Dev-trunk repos do their real work on a persistent `dev` branch; nothing on
+# an issue said the work had landed until it reached `next`. This reusable
+# moves every open issue a push to `dev` resolves (Fixes/Closes/Resolves #N or
+# a gh-broker:resolves: marker, in the merged PR or its commits) to
+# `status: implemented - dev` — "built, not yet on the integration branch",
+# per data/github-labels.json. The issue stays open; the next/hotfixes
+# mark-implemented job moves it to `status: implemented` when the work is
+# promoted, and close-resolved-issues closes it at release.
+#
+# The commit range excludes everything already reachable from the default
+# branch OR from `next`, so promoting dev → next never re-marks, and an issue
+# already at `status: implemented` (or verified) is never downgraded.
+#
+# Trigger wiring lives in the caller (GitHub requires the trigger and the
+# `concurrency` group there — see
+# examples/individual-repo-workflows/release-companions/mark-implemented-dev.yml).
+name: 🏷️ Mark Implemented on Dev (Org-Level)
+
+on:
+    workflow_call:
+        inputs:
+            runs_on:
+                required: false
+                type: string
+                default: ""
+                description: "Runner label for every job in this workflow chain. Empty = auto, in order: the caller's RUNS_ON_DEFAULT Actions variable (all trigger types incl. schedule); else CLDMV-owned private callers route to cldmv-runners; else ubuntu-latest."
+            branch:
+                description: "The dev working branch the pushes land on, cited in the issue comment."
+                required: false
+                type: string
+                default: "dev"
+            label:
+                description: "Status label to apply."
+                required: false
+                type: string
+                default: "status: implemented - dev"
+            label_color:
+                description: "Hex color (no #) used only when the label doesn't exist in the repo yet. Default matches `status: implemented - dev` in data/github-labels.json."
+                required: false
+                type: string
+                default: "c5def5"
+        secrets:
+            BOT_APP_CLIENT_ID:
+                required: true
+            BOT_APP_PRIVATE_KEY:
+                required: true
+
+permissions:
+    contents: read
+
+jobs:
+    mark-implemented-dev:
+        name: "🏷️ Mark implemented issues (dev)"
+        # Push (the range is github.event.before..after) or dispatch (a
+        # backfill: no `before`, so the whole branch's unreleased queue is
+        # walked). Best-effort like the next/hotfixes job — labeling can never
+        # turn a dev push red.
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        steps:
+            - name: Create App token
+              id: app-token
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # Reads the compare range and the source PRs, labels and
+                  # comments on the resolved issues.
+                  permission_issues: "true"
+                  permission_contents_read: "true"
+                  permission_pull_requests_read: "true"
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            # Best-effort: a labeling failure logs but never fails the push.
+            - name: Mark resolved issues as implemented on dev
+              continue-on-error: true
+              uses: CLDMV/.github/.github/actions/github/steps/mark-implemented-issues@v4
+              with:
+                  github-token: ${{ steps.app-token.outputs.token }}
+                  before: ${{ github.event.before }}
+                  after: ${{ github.event.after }}
+                  # Exclude everything already on the default branch (shipped)
+                  # or on `next` (promoted). `next` may not exist on a young
+                  # dev-trunk repo; the action skips a base it cannot compare.
+                  base-branch: "${{ github.event.repository.default_branch }},next"
+                  branch: ${{ inputs.branch }}
+                  label: ${{ inputs.label }}
+                  label-color: ${{ inputs.label_color }}
