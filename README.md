@@ -4,18 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.50.3 (December 2026)
+### Latest: v4.51.0 (December 2026)
 
-- **The embedded-tests token covers only the repositories it clones** — build-and-test now resolves the embedded repos from the parent's gitlinks before minting, and scopes the token to exactly that list.
-- **The release composites load from `@v4` again** — the commit pins v4.50.2 needed until its own release are back on `@v4`, and this repo's own publish runs the reusables from the commit it releases.
-- [View full v4.50.3 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.3.md)
+- **Issues resolved on `dev` get `status: implemented - dev`** — a new release companion for dev-trunk repos labels each open issue a push to `dev` resolves, the way a merge into `next` sets `status: implemented`. It skips work already on the default branch or `next`, and never moves an issue backwards.
+- [View full v4.51.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md)
 
 ### Recent Releases
 
+- **v4.50.3** (December 2026) — the embedded-tests token covers only the repositories it clones, and the release composites load from `@v4` again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.3.md))
 - **v4.50.2** (December 2026) — PR labels and comments, new release PRs and release-PR merges work again after v4.50.1's token scoping ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.2.md))
 - **v4.50.1** (December 2026) — credentials stay out of the jobs that run repo code, lint fixes arrive as a PR, and the bootstrap checks the `pull_request_target` policy ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md))
 - **v4.50.0** (December 2026) — header-only merge conflicts are resolved for you, and release-merge ignores Dependabot's update job ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.0.md))
-- **v4.49.0** (November 2026) — opt-in umbrella workspace installs: `workspace_repo` assembles the umbrella pnpm workspace and installs from its lockfile, frozen ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.49.0.md))
 
 ## 📋 Quick Start
 
