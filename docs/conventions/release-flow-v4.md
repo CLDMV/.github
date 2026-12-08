@@ -452,6 +452,43 @@ For `next` and `hotfixes`, the bot **must** be in `bypass_actors` — the v4 res
 
 CLDMV consumers using `cldmv-bot`: add the App via the ruleset's Bypass list (the UI lets you pick from installed Apps).
 
+### 9.4 Release tags in this repo (`v*` tag ruleset)
+
+Every consumer runs this repo's workflows through the rolling `v4` tag, so moving `v4` changes what runs across the whole org. CLDMV/.github has a tag ruleset on `refs/tags/v*` that blocks creating, moving and deleting those tags. Only the `cldmv-bot` App is exempt, so the release pipeline is the only thing that writes them:
+
+| Job                                                                                                                                  | What it writes       | Token                             |
+| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | --------------------------------- |
+| Release (`reusable-publishing.yml` → `create-release`)                                                                               | the new `vX.Y.Z` tag | bot App, `contents` + `workflows` |
+| Major-tag move (`reusable-publishing.yml` → `update-major-version-tags`, or the standalone `workflow-update-major-version-tags.yml`) | `vX`, `vX.Y`         | bot App, `contents` + `workflows` |
+| `sync-release-notes` (`create_missing_tags`)                                                                                         | a missing `vX.Y.Z`   | bot App, `contents` + `workflows` |
+| `tag-health` (re-sign, fix orphaned or misaligned tags)                                                                              | existing `v*` tags   | bot App, `contents` + `workflows` |
+
+None of them push with `GITHUB_TOKEN`; `tag-env-auth.test.mjs` pins that for the publish and tag-health chains. Org admins aren't exempt.
+
+Ruleset, as created at `https://github.com/CLDMV/.github/settings/rules` (or `POST /repos/CLDMV/.github/rulesets`):
+
+```json
+{
+	"name": "Release tags",
+	"target": "tag",
+	"enforcement": "active",
+	"conditions": { "ref_name": { "include": ["refs/tags/v*"], "exclude": [] } },
+	"rules": [{ "type": "creation" }, { "type": "update" }, { "type": "deletion" }],
+	"bypass_actors": [{ "actor_id": 1910694, "actor_type": "Integration", "bypass_mode": "always" }]
+}
+```
+
+`1910694` is the `cldmv-bot` App's ID.
+
+**Fixing a broken tag by hand.** First try the bot: dispatch `tag-health` (it re-signs and realigns `v4` / `v4.Y` with the latest release) or `sync-release-notes` with `create_missing_tags`. When the fix can't come from a release, for example pointing `v4` at a `next` commit to get out of a release that broke the release workflows:
+
+1. In the ruleset settings, set **Release tags** to **Disabled**. Don't delete it.
+2. Make the fix, e.g. `git tag -f -s v4 <sha> -m "<reason>"` then `git push --force origin refs/tags/v4`.
+3. Set the ruleset back to **Active** straight away.
+4. Note the move and its reason on the issue or PR it fixes. The next release moves `v4` again through the bot.
+
+The ruleset's history records both toggles.
+
 ### 9.3 Auto-merge
 
 Repo-level "Allow auto-merge" toggle is **ON** (enabled by the bootstrap workflow). Auto-merge is opt-in per PR — each PR's author clicks "Enable auto-merge" to activate it. Effective gating per branch:
