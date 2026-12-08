@@ -57,6 +57,7 @@ jobs:
         # skip-reason logging), so trimming this `if` is fine; widening it
         # is fine too — the action will skip anything that doesn't match.
         if: |
+            github.event.pull_request.head.repo.full_name == github.repository &&
             github.event.pull_request.draft == false &&
             (
                 github.event.pull_request.author_association == 'MEMBER' ||

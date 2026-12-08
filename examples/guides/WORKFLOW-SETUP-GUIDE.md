@@ -177,7 +177,7 @@ Retargets a PR onto the `hotfixes` integration branch on `opened`, under either 
 - **Head branch matches `hotfix/*` or `security/*`** — the original human-driven hotfix flow.
 - **Dependabot security update** — author is `dependabot[bot]` AND the PR body references a GHSA security advisory (either a `GHSA-XXXX-XXXX-XXXX` id or a `github.com/advisories/GHSA-…` URL). Dependabot's routine bumps don't reference GHSAs, so this cleanly separates security updates (→ `hotfixes`) from regular bumps (stay on `next`).
 
-API-only (`pull_request_target` without checkout — safe). Idempotent (skips PRs already on `hotfixes`). Posts a one-time explanatory comment with the relevant reason.
+API-only (`pull_request_target` without checkout — safe). Skips pull requests from forks. Idempotent (skips PRs already on `hotfixes`). Posts a one-time explanatory comment with the relevant reason.
 
 **Required `package.json` scripts** — none.
 
@@ -191,7 +191,7 @@ API-only (`pull_request_target` without checkout — safe). Idempotent (skips PR
 
 **File:** `release-flow-v4/pr-title-normalizer.yml` &nbsp;·&nbsp; **Calls:** `normalize-pr-title@v4`
 
-Normalizes contributor PR titles to Conventional Commits format (the release flow expects this shape). API-only via `pull_request_target` — no checkout. Useful even outside v4 (backportable to v3 repos).
+Normalizes contributor PR titles to Conventional Commits format (the release flow expects this shape). API-only via `pull_request_target` — no checkout. Skips pull requests from forks. Useful even outside v4 (backportable to v3 repos).
 
 **Required `package.json` scripts** — none.
 
@@ -480,6 +480,8 @@ The net effect: security updates ship via the hotfix lane without anyone clickin
 
 Auto-enables GitHub's "auto-merge" flag on PRs opened by org members (`author_association` ∈ MEMBER, OWNER, COLLABORATOR) against `next` or `hotfixes`, scoped to the standard branch-prefix conventions (`feat/`, `fix/`, `hotfix/`, `chore/`, `refactor/`, `docs/`, `ci/`, `perf/`, `test/`, `style/`). Removes the per-PR friction of clicking "Enable auto-merge" so the PR transitions to the merge queue as soon as the standard ruleset prerequisites (required approving review + `✅ Required PR Check`) are satisfied.
 
+Pull requests from forks are skipped.
+
 **Does NOT approve the PR.** The human-review gate stays intact — contrast with `dependabot-auto-merge` which bot-approves Dependabot bumps because they're mechanical. Member PRs still need a teammate's approval before the merge fires; this workflow only handles the "click the auto-merge button" step.
 
 **Default in v4: ON (opt-out).** Delete the workflow file if your team prefers each member to flip auto-merge on per-PR by hand.
@@ -511,7 +513,7 @@ Path-based PR labels. Uses the org-wide [`labeler.default.yml`](../../.github/la
 
 **Prereqs** — none. Optional `.github/labeler.yml` in the repo for per-repo path patterns.
 
-> ⚠️ The `pull_request_target` trigger runs in the context of the base branch. The reusable does NOT check out PR code — labeling is API-only.
+> ⚠️ The `pull_request_target` trigger runs in the context of the base branch. The reusable does NOT check out PR code — labeling is API-only. Pull requests from forks are skipped: the job runs only when the PR's head repository is this repository.
 
 ---
 
@@ -526,6 +528,8 @@ Posts a friendly welcome comment to first-time contributors on their first issue
 **Required secrets** — none required. **Optional**: pass `BOT_APP_CLIENT_ID` / `BOT_APP_PRIVATE_KEY` to post the welcome comment as your bot App instead of `github-actions[bot]`. Falls back to `GITHUB_TOKEN` if unset.
 
 **Prereqs** — none.
+
+The PR welcome is skipped for pull requests from forks (the job runs only when the PR's head repository is this repository); the issue welcome is unchanged.
 
 ---
 

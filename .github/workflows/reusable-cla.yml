@@ -109,7 +109,7 @@ jobs:
     check:
         # Runs on PR events (opened/synchronize/reopened/etc) — uses
         # pull_request_target so fork PRs get full permissions + secrets.
-        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository)
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Validate CLA bot credentials are paired
