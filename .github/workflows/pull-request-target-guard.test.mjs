@@ -95,11 +95,13 @@ const CHECKOUT_ALLOWLIST = [
 	},
 	{
 		match: ".github/actions/github/steps/redirect-hotfix-pr/action.mjs:script",
+		count: 1,
 		reason:
 			"cherryPickOntoBranch fetches pull/<n>/head only to read the commits it cherry-picks onto a fresh branch cut from the target base; it is reached only for a pull request opened by dependabot[bot] whose base isn't Dependabot's routine target branch. Nothing from the pull request is checked out or executed"
 	},
 	{
 		match: ".github/actions/github/steps/resolve-header-conflicts/action.mjs:script",
+		count: 1,
 		reason:
 			"workflow-header-conflicts runs on push to next/hotfixes, pull_request (synchronize) and manual dispatch, never pull_request_target. skipReason() skips pull requests whose head is not in this repository, and the fetched head is only merged with the base and checked for header-line conflicts, never executed"
 	},
@@ -238,7 +240,8 @@ function stripOuterParens(expr) {
  * `true`, an actor check) is not.
  */
 export function falseOnForkPrt(expr) {
-	const e = stripOuterParens(expr);
+	// Actions compares strings case-insensitively, so compare the pins lowercased.
+	const e = stripOuterParens(expr).toLowerCase();
 	const ors = splitTopLevel(e, "||");
 	if (ors.length > 1) return ors.every(falseOnForkPrt);
 	const ands = splitTopLevel(e, "&&");
@@ -265,7 +268,7 @@ function jobGated(jobEntry, jobs, seen = new Set()) {
 	if (cond && falseOnForkPrt(cond)) return true;
 	const needsEntry = entryOf(jobEntry.val, "needs");
 	if (!needsEntry || !needsEntry.val || seen.has(jobEntry.key)) return false;
-	if (/\b(always|cancelled|failure)\s*\(/.test(cond)) return false;
+	if (/\b(always|cancelled|failure|success)\s*\(/.test(cond)) return false;
 	const names =
 		needsEntry.val.t === "scalar"
 			? [needsEntry.val.value.trim()]
@@ -326,7 +329,6 @@ export function checkUngatedJobs(roots, files = new Map()) {
 const CHECKOUT_USES = /(?:^|\/)(?:actions\/checkout|common\/steps\/checkout-code)(?:@|$)/;
 const BASE_REF = /^\$\{\{\s*(?:github\.event\.pull_request\.base\.ref|github\.base_ref)\s*\}\}$/;
 const PULL_FETCH = /\bgit\s+fetch\b[^\n]*(?:refs\/)?pull\//;
-const PR_CHECKOUT = /\bgh\s+pr\s+checkout\b/;
 // In node actions: a pull ref (`pull/<n>/head`, `refs/pull/…`) or a `gh pr checkout` call.
 // A `/pull/<n>` URL has no `/head` and a `/` in front, so it doesn't match.
 const NODE_PULL_REF =
@@ -357,11 +359,8 @@ export function checkCheckouts(displayPath, scopeName, steps) {
 		}
 		// Join backslash-continued lines so a fetch split over lines is still one command.
 		const run = scalarOf(step, "run").replace(/\\\r?\n\s*/g, " ");
-		if (run && PULL_FETCH.test(run)) {
-			findings.push({ key: `${displayPath}:${scopeName}`, text: `${displayPath}: ${scopeName}: a git fetch of a pull/* ref` });
-		}
-		if (run && PR_CHECKOUT.test(run)) {
-			findings.push({ key: `${displayPath}:${scopeName}`, text: `${displayPath}: ${scopeName}: a gh pr checkout` });
+		if (run && (PULL_FETCH.test(run) || NODE_PULL_REF.test(run))) {
+			findings.push({ key: `${displayPath}:${scopeName}`, text: `${displayPath}: ${scopeName}: a pull/* ref in a script` });
 		}
 	}
 	return findings;
@@ -369,9 +368,11 @@ export function checkCheckouts(displayPath, scopeName, steps) {
 
 /** Findings for rule 2 in one node action source file. */
 export function checkNodePullRefs(displayPath, source) {
-	return NODE_PULL_REF.test(source)
-		? [{ key: `${displayPath}:script`, text: `${displayPath}: a pull/* ref fetch or gh pr checkout in a node action` }]
-		: [];
+	const global = new RegExp(NODE_PULL_REF.source, "g");
+	return [...source.matchAll(global)].map(() => ({
+		key: `${displayPath}:script`,
+		text: `${displayPath}: a pull/* ref fetch or gh pr checkout in a node action`
+	}));
 }
 
 // ── Rule 3: interpolation into scripts ──────────────────────────────────────
@@ -411,7 +412,10 @@ export function extractExpressions(text) {
 	return out;
 }
 
-const UNSAFE_EXPRESSION = /\bgithub\.event\.|\bgithub\.head_ref\b|\bsteps\.[\w-]+\.outputs\.|\bneeds\.[\w-]+\.outputs\./;
+// github.event / github.head_ref (dot or bracket form), and the outputs of steps and needs (also
+// whole-object use such as toJSON(steps.x.outputs), and bracket access).
+const UNSAFE_EXPRESSION =
+	/\bgithub\.event\b|\bgithub\s*\[\s*['"](?:event|head_ref)['"]\s*\]|\bgithub\.head_ref\b|\bsteps\.[\w-]+\.outputs\b|\bneeds\.[\w-]+\.outputs\b|\b(?:steps|needs)\s*\[/i;
 
 /** Findings for rule 3 in one list of steps. */
 export function checkInterpolation(displayPath, scopeName, steps) {
@@ -443,14 +447,23 @@ function applyAllowlist(findings, list, matches) {
 	const live = [];
 	for (const f of findings) {
 		const entry = list.find((a) => matches(a, f));
-		if (entry) entry.used = true;
-		else live.push(f);
+		if (entry) {
+			entry.used = true;
+			entry.seen = (entry.seen || 0) + 1;
+		} else live.push(f);
 	}
 	return live;
 }
 
 function staleEntries(list, label) {
 	return list.filter((a) => !a.used).map((a) => `stale ${label} allow-list entry: ${JSON.stringify(a.match ?? a)} (${a.reason})`);
+}
+
+/** Entries that pin an expected number of matches must still see exactly that many. */
+function countMismatches(list, label) {
+	return list
+		.filter((a) => a.count !== undefined && a.used && a.seen !== a.count)
+		.map((a) => `${label} allow-list entry ${JSON.stringify(a.match)} expects ${a.count} match(es) but found ${a.seen}`);
 }
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -697,6 +710,60 @@ console.log("fixtures:");
 		applyAllowlist([{ key: "gone.yml:job", text: "t" }], list, (a, f) => a.match === f.key);
 		ok("a matched entry is not stale", staleEntries(list, "fixture").length === 0);
 	}
+
+	// Round 2 fixtures.
+	{
+		const needsJob = (cond) =>
+			checkUngatedJobs(
+				roots(
+					`on:\n  pull_request_target:\njobs:\n  a:\n    if: github.event.pull_request.head.repo.full_name == github.repository\n    runs-on: x\n  b:\n    needs: a\n    if: ${cond}\n    runs-on: x\n`
+				)
+			).length;
+		ok(
+			"success() ORed with a skipped-need check overrides the gate and is flagged",
+			needsJob("success() || needs.a.result == 'skipped'") === 1
+		);
+		ok("a needs job with no status function stays gated", needsJob("needs.a.outputs.x == 'y'") === 0);
+	}
+	ok("event pins compare case-insensitively (other event)", falseOnForkPrt("github.event_name == 'Issue_Comment'") === true);
+	ok(
+		"event pins compare case-insensitively (pull_request_target is flagged)",
+		falseOnForkPrt("github.event_name == 'Pull_Request_Target'") === false
+	);
+	ok(
+		"the same-repo test compares case-insensitively",
+		falseOnForkPrt("GitHub.Event.Pull_Request.Head.Repo.Full_Name == GitHub.Repository") === true
+	);
+	ok("the not-prt clause compares case-insensitively", falseOnForkPrt("github.event_name != 'PULL_REQUEST_TARGET'") === true);
+	{
+		const entry = { match: "a.mjs:script", count: 1, reason: "r", used: true, seen: 2 };
+		ok("a pinned count that no longer matches is reported", countMismatches([entry], "fixture").length === 1);
+		ok("a pinned count that matches is not", countMismatches([{ ...entry, seen: 1 }], "fixture").length === 0);
+		ok(
+			"two pull refs in one node action are two findings",
+			checkNodePullRefs("a.mjs", "run(`pull/${a}/head`); run(`+refs/pull/${b}/head`);").length === 2
+		);
+	}
+	ok(
+		"a pull ref anywhere in a run script is flagged",
+		checkCheckouts("f", "j", steps(job('      - run: |\n          url=refs/pull/${N}/head\n          echo "$url"\n'))).length === 1
+	);
+	ok(
+		"a pull/<n>/head ref in a run script is flagged",
+		checkCheckouts("f", "j", steps(job("      - run: git ls-remote origin pull/12/head\n"))).length === 1
+	);
+	ok(
+		"a pull request URL in a run script is not",
+		checkCheckouts("f", "j", steps(job("      - run: echo https://github.com/o/r/pull/12\n"))).length === 0
+	);
+	const inter = (expr) => checkInterpolation("f", "j", steps(job(`      - run: echo \${{ ${expr} }}\n`))).length;
+	ok("whole steps outputs object is flagged", inter("toJSON(steps.x.outputs)") === 1);
+	ok("steps outputs bracket access is flagged", inter("steps.x.outputs['v']") === 1);
+	ok("github bracket event access is flagged", inter("github['event']['issue']['title']") === 1);
+	ok("github.event bracket access is flagged", inter("github.event['issue']['title']") === 1);
+	ok("whole github.event object is flagged", inter("toJSON(github.event)") === 1);
+	ok("needs outputs bracket access is flagged", inter("needs.a.outputs['v']") === 1);
+	ok("github.event_name is not flagged", inter("github.event_name") === 0);
 }
 
 // ── The real tree ───────────────────────────────────────────────────────────
@@ -811,6 +878,7 @@ ok("no script interpolates event, head_ref or step-output values", live3.length 
 const stale = [
 	...staleEntries(UNGATED_JOB_ALLOWLIST, "ungated-job"),
 	...staleEntries(CHECKOUT_ALLOWLIST, "checkout"),
+	...countMismatches(CHECKOUT_ALLOWLIST, "checkout"),
 	...staleEntries(PARSE_SKIP_ALLOWLIST, "parse-skip"),
 	...staleEntries(INTERPOLATION_ALLOWLIST, "interpolation")
 ];
