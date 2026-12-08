@@ -94,6 +94,16 @@ const CHECKOUT_ALLOWLIST = [
 		reason: "inputs.target_base is the hotfix integration branch (default hotfixes), a base branch name set by the caller"
 	},
 	{
+		match: ".github/actions/github/steps/redirect-hotfix-pr/action.mjs:script",
+		reason:
+			"cherryPickOntoBranch fetches pull/<n>/head only to read the commits it cherry-picks onto a fresh branch cut from the target base; it is reached only for a pull request opened by dependabot[bot] whose base isn't Dependabot's routine target branch. Nothing from the pull request is checked out or executed"
+	},
+	{
+		match: ".github/actions/github/steps/resolve-header-conflicts/action.mjs:script",
+		reason:
+			"workflow-header-conflicts runs on push to next/hotfixes, pull_request (synchronize) and manual dispatch, never pull_request_target. skipReason() skips pull requests whose head is not in this repository, and the fetched head is only merged with the base and checked for header-line conflicts, never executed"
+	},
+	{
 		match: ".github/actions/common/steps/checkout-code/action.yml:composite",
 		reason: "the checkout wrapper passes its caller's ref through; every caller's ref is checked at the caller's own step"
 	},
@@ -157,31 +167,102 @@ function calledWorkflow(uses) {
 
 // ── Rule 1: gated jobs ──────────────────────────────────────────────────────
 
-const SAME_REPO = /github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/;
-const FORK_ONLY = /github\.event\.pull_request\.head\.repo\.full_name\s*!=\s*github\.repository/;
+const SAME_REPO_TEST = /^github\.event\.pull_request\.head\.repo\.full_name == github\.repository$/;
+const NOT_PRT_TEST = /^github\.event_name != 'pull_request_target'$/;
+const EVENT_PIN = /^github\.event_name == '([\w]+)'$/;
 
 function ifOf(job) {
 	return scalarOf(job, "if");
 }
 
-/**
- * A job is pinned away from pull_request_target when its `if:` names the event
- * with `github.event_name == '<event>'` and never mentions pull_request_target.
- */
-function pinnedToOtherEvents(cond) {
-	return /github\.event_name\s*==\s*'[\w]+'/.test(cond) && !/pull_request_target/.test(cond);
+/** Split an expression on a top-level operator, ignoring parentheses and quoted strings. */
+export function splitTopLevel(expr, op) {
+	const parts = [];
+	let depth = 0;
+	let quote = "";
+	let last = 0;
+	for (let i = 0; i < expr.length; i++) {
+		const ch = expr[i];
+		if (quote) {
+			if (ch === quote) quote = "";
+			continue;
+		}
+		if (ch === "'" || ch === '"') quote = ch;
+		else if (ch === "(") depth++;
+		else if (ch === ")") depth--;
+		else if (depth === 0 && expr.startsWith(op, i)) {
+			parts.push(expr.slice(last, i));
+			i += op.length - 1;
+			last = i + 1;
+		}
+	}
+	parts.push(expr.slice(last));
+	return parts.map((p) => p.trim());
+}
+
+/** Drop parentheses that wrap the whole expression. */
+function stripOuterParens(expr) {
+	let e = expr.trim();
+	while (e.startsWith("(") && e.endsWith(")")) {
+		let depth = 0;
+		let wraps = true;
+		let quote = "";
+		for (let i = 0; i < e.length; i++) {
+			const ch = e[i];
+			if (quote) {
+				if (ch === quote) quote = "";
+				continue;
+			}
+			if (ch === "'" || ch === '"') quote = ch;
+			else if (ch === "(") depth++;
+			else if (ch === ")") {
+				depth--;
+				if (depth === 0 && i < e.length - 1) {
+					wraps = false;
+					break;
+				}
+			}
+		}
+		if (!wraps) break;
+		e = e.slice(1, -1).trim();
+	}
+	return e;
 }
 
 /**
- * Whether a job is kept off fork pull requests. It is when its `if:` holds the
- * same-repo test, when the `if:` pins the job to other events, or when every
- * job it `needs` is gated and its own `if:` can't override a skipped need.
+ * Whether an `if:` expression is false for every pull_request_target run whose
+ * head is outside this repository. An `||` is false only when every
+ * alternative is; an `&&` is false when any operand is. The atoms that are
+ * false there: the same-repo test, `github.event_name != 'pull_request_target'`
+ * and `github.event_name == '<other event>'`. Anything else (`always()`,
+ * `true`, an actor check) is not.
+ */
+export function falseOnForkPrt(expr) {
+	const e = stripOuterParens(expr);
+	const ors = splitTopLevel(e, "||");
+	if (ors.length > 1) return ors.every(falseOnForkPrt);
+	const ands = splitTopLevel(e, "&&");
+	if (ands.length > 1) return ands.some(falseOnForkPrt);
+	if (SAME_REPO_TEST.test(e) || NOT_PRT_TEST.test(e)) return true;
+	const pin = EVENT_PIN.exec(e);
+	return Boolean(pin) && pin[1] !== "pull_request_target";
+}
+
+/** An `if:` as one expression: whitespace joined, `${{ }}` wrapper removed. */
+function conditionOf(job) {
+	return ifOf(job)
+		.replace(/\s+/g, " ")
+		.trim()
+		.replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1");
+}
+
+/**
+ * Whether a job is kept off fork pull requests: its `if:` is false for them,
+ * or every job it `needs` is gated and its own `if:` can't override a skipped need.
  */
 function jobGated(jobEntry, jobs, seen = new Set()) {
-	const cond = ifOf(jobEntry.val);
-	if (SAME_REPO.test(cond)) return true;
-	if (pinnedToOtherEvents(cond)) return true;
-	if (FORK_ONLY.test(cond) && cond.includes("pull_request") && !cond.includes("pull_request_target")) return true;
+	const cond = conditionOf(jobEntry.val);
+	if (cond && falseOnForkPrt(cond)) return true;
 	const needsEntry = entryOf(jobEntry.val, "needs");
 	if (!needsEntry || !needsEntry.val || seen.has(jobEntry.key)) return false;
 	if (/\b(always|cancelled|failure)\s*\(/.test(cond)) return false;
@@ -245,6 +326,12 @@ export function checkUngatedJobs(roots, files = new Map()) {
 const CHECKOUT_USES = /(?:^|\/)(?:actions\/checkout|common\/steps\/checkout-code)(?:@|$)/;
 const BASE_REF = /^\$\{\{\s*(?:github\.event\.pull_request\.base\.ref|github\.base_ref)\s*\}\}$/;
 const PULL_FETCH = /\bgit\s+fetch\b[^\n]*(?:refs\/)?pull\//;
+const PR_CHECKOUT = /\bgh\s+pr\s+checkout\b/;
+// In node actions: a pull ref (`pull/<n>/head`, `refs/pull/…`) or a `gh pr checkout` call.
+// A `/pull/<n>` URL has no `/head` and a `/` in front, so it doesn't match.
+const NODE_PULL_REF =
+	/(?<![\w/])\+?(?:refs\/)?pull\/[^\s"'`]*\/head\b|refs\/pull\/|\bgh\s+pr\s+checkout\b|["']pr["']\s*,\s*["']checkout["']/;
+const CHECKOUT_REPOSITORY = /^\$\{\{\s*github\.repository\s*\}\}$/;
 
 /** Findings for rule 2 in one workflow job or composite action. */
 export function checkCheckouts(displayPath, scopeName, steps) {
@@ -260,13 +347,31 @@ export function checkCheckouts(displayPath, scopeName, steps) {
 					text: `${displayPath}: ${scopeName}: checkout ref '${ref}' is neither a literal nor the base branch`
 				});
 			}
+			const repository = withEntry && withEntry.val ? scalarOf(withEntry.val, "repository").trim() : "";
+			if (repository && repository.includes("${{") && !CHECKOUT_REPOSITORY.test(repository)) {
+				findings.push({
+					key: `${displayPath}:${scopeName}`,
+					text: `${displayPath}: ${scopeName}: checkout repository '${repository}' is neither a literal nor github.repository`
+				});
+			}
 		}
-		const run = scalarOf(step, "run");
+		// Join backslash-continued lines so a fetch split over lines is still one command.
+		const run = scalarOf(step, "run").replace(/\\\r?\n\s*/g, " ");
 		if (run && PULL_FETCH.test(run)) {
 			findings.push({ key: `${displayPath}:${scopeName}`, text: `${displayPath}: ${scopeName}: a git fetch of a pull/* ref` });
 		}
+		if (run && PR_CHECKOUT.test(run)) {
+			findings.push({ key: `${displayPath}:${scopeName}`, text: `${displayPath}: ${scopeName}: a gh pr checkout` });
+		}
 	}
 	return findings;
+}
+
+/** Findings for rule 2 in one node action source file. */
+export function checkNodePullRefs(displayPath, source) {
+	return NODE_PULL_REF.test(source)
+		? [{ key: `${displayPath}:script`, text: `${displayPath}: a pull/* ref fetch or gh pr checkout in a node action` }]
+		: [];
 }
 
 // ── Rule 3: interpolation into scripts ──────────────────────────────────────
@@ -306,7 +411,7 @@ export function extractExpressions(text) {
 	return out;
 }
 
-const UNSAFE_EXPRESSION = /\bgithub\.event\.|\bgithub\.head_ref\b|\bsteps\.[\w-]+\.outputs\./;
+const UNSAFE_EXPRESSION = /\bgithub\.event\.|\bgithub\.head_ref\b|\bsteps\.[\w-]+\.outputs\.|\bneeds\.[\w-]+\.outputs\./;
 
 /** Findings for rule 3 in one list of steps. */
 export function checkInterpolation(displayPath, scopeName, steps) {
@@ -493,6 +598,105 @@ console.log("fixtures:");
 		"an expression after a string containing braces is still seen",
 		extractExpressions("${{ format('}}', 'x') }} ${{ github.head_ref }}").length === 2
 	);
+
+	// Rule 1: the shape of the `if:`.
+	const ungated = (cond) => checkUngatedJobs(roots(`on:\n  pull_request_target:\njobs:\n  a:\n    if: ${cond}\n    runs-on: x\n`)).length;
+	const SAME = "github.event.pull_request.head.repo.full_name == github.repository";
+	ok(
+		"a fork-only if on a pull_request_target job is flagged",
+		ungated("github.event.pull_request.head.repo.full_name != github.repository") === 1
+	);
+	ok("the same-repo test alone passes", ungated(SAME) === 0);
+	ok("an event pin to pull_request_target is flagged", ungated("github.event_name == 'pull_request_target'") === 1);
+	ok("an OR around the gate is flagged", ungated(`${SAME} || github.actor == 'x'`) === 1);
+	ok("always() ORed with the gate is flagged", ungated(`always() || ${SAME}`) === 1);
+	ok("a pull_request pin ORed with true is flagged", ungated("github.event_name == 'pull_request' || true") === 1);
+	ok(
+		"a pull_request_target pin ORed with another event pin is flagged",
+		ungated("github.event_name == 'pull_request_target' || github.event_name == 'issue_comment'") === 1
+	);
+	ok("the standard OR form passes", ungated(`github.event_name != 'pull_request_target' || ${SAME}`) === 0);
+	ok(
+		"a parenthesized OR of pins and a gated AND passes",
+		ungated(`github.event_name == 'issue_comment' || (github.event_name == 'pull_request_target' && ${SAME})`) === 0
+	);
+	ok("an AND with one gating operand passes", ungated(`github.actor == 'x' && ${SAME}`) === 0);
+	ok(
+		"a pull_request pin ANDed with the fork-only test passes",
+		ungated("github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository") === 0
+	);
+	ok("an OR inside a string is not split", splitTopLevel("a == 'x||y' || b", "||").length === 2);
+	{
+		const multiline = checkUngatedJobs(
+			roots(
+				`on:\n  pull_request_target:\njobs:\n  a:\n    if: |\n      ${SAME} &&\n      github.event.pull_request.draft == false\n    runs-on: x\n`
+			)
+		);
+		ok("a multiline if: | with the gate passes", multiline.length === 0);
+		const multilineBad = checkUngatedJobs(
+			roots(
+				`on:\n  pull_request_target:\njobs:\n  a:\n    if: |\n      github.event.pull_request.draft == false ||\n      ${SAME}\n    runs-on: x\n`
+			)
+		);
+		ok("a multiline if: | whose OR has an ungated side is flagged", multilineBad.length === 1);
+	}
+
+	// Rule 2: repository, continuation lines, node actions.
+	ok(
+		"a checkout of another repository expression is flagged",
+		checkCheckouts(
+			"f",
+			"j",
+			steps(
+				job(
+					"      - uses: actions/checkout@v4\n        with:\n          repository: ${{ github.event.pull_request.head.repo.full_name }}\n"
+				)
+			)
+		).length === 1
+	);
+	ok(
+		"a checkout of github.repository passes",
+		checkCheckouts(
+			"f",
+			"j",
+			steps(job("      - uses: actions/checkout@v4\n        with:\n          repository: ${{ github.repository }}\n"))
+		).length === 0
+	);
+	ok(
+		"a git fetch split over a continued line is flagged",
+		checkCheckouts("f", "j", steps(job("      - run: |\n          git fetch origin \\\n            refs/pull/1/head\n"))).length === 1
+	);
+	ok("gh pr checkout in a run is flagged", checkCheckouts("f", "j", steps(job("      - run: gh pr checkout 5\n"))).length === 1);
+	ok(
+		"a node action fetching pull/<n>/head is flagged",
+		checkNodePullRefs("a.mjs", 'run("git", ["fetch", "origin", `pull/${n}/head`]);').length === 1
+	);
+	ok("a node action fetching refs/pull is flagged", checkNodePullRefs("a.mjs", 'git(["fetch", `+refs/pull/${n}/head:x`]);').length === 1);
+	ok("a node action running gh pr checkout is flagged", checkNodePullRefs("a.mjs", 'run("gh", ["pr", "checkout", "5"]);').length === 1);
+	ok("a pull request URL in a node action is not", checkNodePullRefs("a.mjs", "const url = `${server}/${repo}/pull/${n}`;").length === 0);
+
+	// Rule 3: needs outputs, and a composite action's runs.steps.
+	ok(
+		"a needs output inside run is flagged",
+		checkInterpolation("f", "j", steps(job("      - run: echo ${{ needs.a.outputs.v }}\n"))).length === 1
+	);
+	{
+		const composite = parseYaml(
+			"name: x\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo ${{ github.head_ref }}\n    - uses: actions/checkout@v4\n      with:\n        ref: ${{ github.head_ref }}\n"
+		);
+		const compositeSteps = stepsOf(composite);
+		ok("a composite action's runs.steps are read", compositeSteps.length === 2);
+		ok("rule 3 sees an expression in a composite step", checkInterpolation("a.yml", "composite", compositeSteps).length === 1);
+		ok("rule 2 sees a head ref checkout in a composite step", checkCheckouts("a.yml", "composite", compositeSteps).length === 1);
+	}
+
+	// Allow-lists: an entry that matches nothing must fail the run.
+	{
+		const list = [{ match: "gone.yml:job", reason: "no longer needed" }];
+		ok("an allow-list entry that matched no finding is reported stale", staleEntries(list, "fixture").length === 1);
+		applyAllowlist([{ key: "gone.yml:job", text: "t" }], list, (a, f) => a.match === f.key);
+		ok("a matched entry is not stale", staleEntries(list, "fixture").length === 0);
+	}
 }
 
 // ── The real tree ───────────────────────────────────────────────────────────
@@ -579,6 +783,21 @@ for (const file of actionFiles) {
 	const steps = stepsOf(root);
 	rule2.push(...checkCheckouts(display, "composite", steps));
 	rule3.push(...checkInterpolation(display, "composite", steps));
+}
+function mjsFilesIn(dir) {
+	const out = [];
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name !== "node_modules") out.push(...mjsFilesIn(full));
+		} else if (/\.mjs$/.test(entry.name) && !/(^|\.)(test|e2e)\.mjs$/.test(entry.name)) {
+			out.push(full);
+		}
+	}
+	return out;
+}
+for (const file of mjsFilesIn(path.join(repoRoot, ".github", "actions"))) {
+	rule2.push(...checkNodePullRefs(rel(file), fs.readFileSync(file, "utf8")));
 }
 
 const live2 = applyAllowlist(rule2, CHECKOUT_ALLOWLIST, (a, f) => (a.match instanceof RegExp ? a.match.test(f.key) : a.match === f.key));
