@@ -230,6 +230,38 @@ eq("the member association set is exactly the three GitHub-verified values", [..
 	"OWNER"
 ]);
 
+// 7. GitHub-made merge commits (committer web-flow, two parents, signed by
+//    GitHub) carry the merging account as author: tied, so a maintainer's
+//    merges on a bot-opened release PR are exempt.
+const webFlowMerge = (extra = {}) =>
+	commitIdentity({
+		sha: "mrg",
+		author: { login: "maintainer", id: 7, type: "User" },
+		committer: { login: "web-flow" },
+		parents: [{ sha: "p1" }, { sha: "p2" }],
+		commit: { verification: { verified: true, reason: "valid" } },
+		...extra
+	});
+eq("a verified web-flow merge commit is tied to its author account", tiedToAccount(webFlowMerge()), true);
+eq(
+	"an unverified web-flow merge commit is not tied",
+	tiedToAccount(webFlowMerge({ commit: { verification: { verified: false } } })),
+	false
+);
+eq("a single-parent web-flow commit (squash or rebase) is not tied", tiedToAccount(webFlowMerge({ parents: [{ sha: "p1" }] })), false);
+eq(
+	"a two-parent merge committed by another account is not tied",
+	tiedToAccount(webFlowMerge({ committer: { login: "someone-else" } })),
+	false
+);
+eq("a web-flow merge with no resolved author is not tied", tiedToAccount(webFlowMerge({ author: null })), false);
+eq("a member's web-flow merges on a bot-opened PR are exempt", await memberExempt({ ...webFlowMerge(), allTied: true }, OPEN), true);
+eq(
+	"a non-member's web-flow merges are not exempt",
+	await memberExempt({ ...webFlowMerge({ author: { login: "outsider", id: 9, type: "User" } }), allTied: true }, OPEN),
+	false
+);
+
 if (failures > 0) {
 	console.error(`❌ ${failures} check(s) failed`);
 	process.exit(1);
