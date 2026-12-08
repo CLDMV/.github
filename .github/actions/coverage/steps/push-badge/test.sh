@@ -29,8 +29,8 @@ run() { # $1 workdir, then NAME=VALUE inputs
 mkdir -p "$W/tmp"
 mk() { local d="$W/$1"; git init -q "$d"; (cd "$d"; git config user.name t; git config user.email t@x; git commit -q --allow-empty -m init; git remote add origin https://github.com/o/r.git; echo '{"x":1}' > badge.json); echo "$d"; }
 
-# 1. with an index
-d=$(mk a); mkdir -p "$d/coverage"; echo '{"src/a.mjs":["t.test.mjs"]}' > "$d/coverage/coverage-index.json"
+# 1. with an index (the versioned function-level shape vitest-runner writes)
+d=$(mk a); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
 run "$d" 'INPUT_BADGE-FILENAME=coverage-next.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-FILENAME=coverage-index-next.json'
 files=$(git --git-dir="$W/remote.git" ls-tree --name-only badges | tr '\n' ' ')
 [ "$files" = "coverage-index-next.json coverage-next.json " ] || { echo "FAIL 1: $files"; exit 1; }
@@ -49,7 +49,7 @@ echo "ok 2 - missing index skipped silently"
 
 # 3. rerun unchanged → no new commit
 before=$(git --git-dir="$W/remote.git" rev-parse badges)
-d=$(mk c); mkdir -p "$d/coverage"; echo '{"src/a.mjs":["t.test.mjs"]}' > "$d/coverage/coverage-index.json"
+d=$(mk c); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
 run "$d" 'INPUT_BADGE-FILENAME=coverage-next.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-FILENAME=coverage-index-next.json' > "$W/out3"
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$before" ] || { echo "FAIL 3: committed"; exit 1; }
 echo "ok 3 - unchanged badge+index skips the commit"
@@ -68,20 +68,22 @@ grep -q "not a regular file" "$W/out4b" || { echo "FAIL 4b msg"; cat "$W/out4b";
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4b: the badges branch moved"; exit 1; }
 echo "ok 4b - directory at the index path skipped"
 
-# 4c. an oversized index → the cap error, before anything is read
+# 4c. an oversized index → the cap error, before anything is read. The
+#     custom small limit pins the index-max-bytes input path (the file is
+#     over the old 1 MB default too, but the default is now 10 MB).
 d=$(mk e3); mkdir -p "$d/coverage"; head -c 1000001 /dev/zero | tr '\0' 'x' > "$d/coverage/coverage-index.json"
 tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
-if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
-grep -q "exceeds the 1000000-byte size cap" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=1000' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
+grep -q "exceeds the index-max-bytes cap of 1000 bytes" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4c: the badges branch moved"; exit 1; }
 echo "ok 4c - oversized index refused"
 
 # 5. tests failed → "tests failing" badge (no number) + index
-d=$(mk f); mkdir -p "$d/coverage"; echo '{"src/b.mjs":["u.test.mjs"]}' > "$d/coverage/coverage-index.json"; rm "$d/badge.json"
+d=$(mk f); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/b.mjs":{"u":["u.test.mjs"]}}}' > "$d/coverage/coverage-index.json"; rm "$d/badge.json"
 run "$d" 'INPUT_BADGE-FILENAME=coverage-next.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-FILENAME=coverage-index-next.json' 'INPUT_TESTS-FAILED=true'
 badge=$(git --git-dir="$W/remote.git" show badges:coverage-next.json)
 [ "$badge" = '{"schemaVersion":1,"label":"coverage","message":"tests failing","color":"red"}' ] || { echo "FAIL 5: badge $badge"; exit 1; }
-[ "$(git --git-dir="$W/remote.git" show badges:coverage-index-next.json)" = '{"src/b.mjs":["u.test.mjs"]}' ] || { echo "FAIL 5: index not updated"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" show badges:coverage-index-next.json)" = '{"version":1,"commit":null,"files":{"src/b.mjs":{"u":["u.test.mjs"]}}}' ] || { echo "FAIL 5: index not updated"; exit 1; }
 msg=$(git --git-dir="$W/remote.git" log -1 --format=%s badges)
 [ "$msg" = "ci: mark coverage badge as tests failing and update index" ] || { echo "FAIL 5 msg: $msg"; exit 1; }
 echo "ok 5 - failed run publishes a tests-failing badge and the index"
@@ -114,5 +116,49 @@ files=$(git --git-dir="$W/remote.git" ls-tree --name-only badges | tr '
 ' ' ')
 [ "$files" = "coverage-next.json marker.json " ] || { echo "FAIL 8: $files"; exit 1; }
 echo "ok 8 - existing badges branch fetched through the token remote"
+
+# 9. a versioned function-level index (the shape vitest-runner writes) is
+#    accepted and published byte-for-byte equal after re-serialization
+d=$(mk j); mkdir -p "$d/coverage"
+printf '{"version":1,"commit":"abc123","files":{"src/lib/x.mjs":{"fnOne":["tests/a.test.vitest.mjs","tests/b.test.vitest.mjs"],"fnTwo":[]},".hidden/c.mjs":{"h":["tests/h.test.vitest.mjs"]}}}' > "$d/coverage/coverage-index.json"
+run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-FILENAME=coverage-index.json'
+[ "$(git --git-dir="$W/remote.git" show badges:coverage-index.json)" = "$(cat "$d/coverage/coverage-index.json")" ] || { echo "FAIL 9: not byte-for-byte"; git --git-dir="$W/remote.git" show badges:coverage-index.json; exit 1; }
+echo "ok 9 - v1 index published byte-for-byte equal after re-serialization"
+
+# 10. wrong version → rejected, naming the expected format, no key text echoed
+d=$(mk k); mkdir -p "$d/coverage"; echo '{"version":2,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out10" 2>&1; then echo "FAIL 10"; exit 1; fi
+grep -q 'must be a versioned function-level index' "$W/out10" || { echo "FAIL 10 msg"; cat "$W/out10"; exit 1; }
+! grep -q "src/a.mjs" "$W/out10" || { echo "FAIL 10: key text echoed"; exit 1; }
+echo "ok 10 - wrong version rejected without echoing key text"
+
+# 11. a files entry that is not an object (a flat list) → rejected
+d=$(mk l); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/a.mjs":["t.test.mjs"]}}' > "$d/coverage/coverage-index.json"
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out11" 2>&1; then echo "FAIL 11"; exit 1; fi
+grep -q 'is not an object of function names to test file lists' "$W/out11" || { echo "FAIL 11 msg"; cat "$W/out11"; exit 1; }
+! grep -q "src/a.mjs" "$W/out11" || { echo "FAIL 11: key text echoed"; exit 1; }
+echo "ok 11 - non-object files entry rejected"
+
+# 12. the old flat shape (no version) → rejected
+d=$(mk m); mkdir -p "$d/coverage"; echo '{"src/a.mjs":["t.test.mjs"]}' > "$d/coverage/coverage-index.json"
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out12" 2>&1; then echo "FAIL 12"; exit 1; fi
+grep -q 'must be a versioned function-level index' "$W/out12" || { echo "FAIL 12 msg"; cat "$W/out12"; exit 1; }
+echo "ok 12 - flat legacy shape rejected"
+
+# 13. a function-level index over the old 1 MB cap but under a raised
+#     index-max-bytes → accepted and published
+d=$(mk n); mkdir -p "$d/coverage"
+printf '{"version":1,"commit":null,"files":{"src/big.mjs":{"f":["%s"]}}}' "$(head -c 1050000 /dev/zero | tr '\0' 'a')" > "$d/coverage/coverage-index.json"
+run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=1100000'
+[ "$(git --git-dir="$W/remote.git" show badges:coverage-index.json)" = "$(cat "$d/coverage/coverage-index.json")" ] || { echo "FAIL 13: not published"; exit 1; }
+echo "ok 13 - a 1.05 MB index accepted under a raised index-max-bytes"
+
+# 14. a non-integer or non-positive index-max-bytes → rejected
+d=$(mk o); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=abc' >"$W/out14a" 2>&1; then echo "FAIL 14a"; exit 1; fi
+grep -q 'index-max-bytes must be a positive integer (got "abc")' "$W/out14a" || { echo "FAIL 14a msg"; cat "$W/out14a"; exit 1; }
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=0' >"$W/out14b" 2>&1; then echo "FAIL 14b"; exit 1; fi
+grep -q 'index-max-bytes must be a positive integer (got "0")' "$W/out14b" || { echo "FAIL 14b msg"; cat "$W/out14b"; exit 1; }
+echo "ok 14 - non-integer and non-positive limits rejected"
 
 echo "all push-badge e2e checks passed"

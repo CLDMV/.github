@@ -126,6 +126,12 @@ on:
                 type: string
                 default: "coverage-index.json"
 
+            coverage_index_max_bytes:
+                description: "Maximum size in bytes the coverage index may have. A larger index is refused instead of published to the badges branch. A function-level index for a very large repo can outgrow the default, so repos can raise it."
+                required: false
+                type: string
+                default: "10485760"
+
             # ── Artifact upload ─────────────────────────────────────────────────
             upload_coverage_artifact:
                 description: "Upload the full coverage/ directory as a workflow artifact"
@@ -472,6 +478,7 @@ jobs:
                   badge-filename: ${{ inputs.badge_filename }}
                   index-path: summary/coverage-index.json
                   index-filename: ${{ inputs.coverage_index_filename }}
+                  index-max-bytes: ${{ inputs.coverage_index_max_bytes }}
                   tests-failed: ${{ needs.coverage-build.outputs.tests-failed }}
                   signing-key: ${{ steps.gpg-key.outputs.keyid }}
                   bot-name: ${{ secrets.BOT_NAME }}
