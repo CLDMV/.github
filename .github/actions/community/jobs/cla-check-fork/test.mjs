@@ -76,8 +76,21 @@ console.log("author set:");
 }
 
 console.log("exemptions:");
-const author = (login, id, type = "User") => ({ login, id: String(id), type });
-eq("a listed login is exempt", isExempt(author("dependabot[bot]", 5), base), true);
+const author = (login, id, type = "User", allTied = true) => ({ login, id: String(id), type, allTied });
+// A commit verified for its author account (committer account equals author account).
+const tiedCommit = (login, id) =>
+	commit(login, id, {
+		committer: { login },
+		commit: { author: { name: login, email: `${login}@example.com` }, verification: { verified: true } }
+	});
+eq("a listed login tied to its account is exempt", isExempt(author("dependabot[bot]", 5), base), true);
+eq("a listed login whose commits are not tied is not exempt", isExempt(author("dependabot[bot]", 5, "User", false), base), false);
+eq(
+	"the opener exemption does not need a tie",
+	isExempt(author("outsider", 7, "User", false), { ...base, openerAssociation: "MEMBER" }),
+	true
+);
+eq("an untied opener without a member association is not exempt", isExempt(author("outsider", 7, "User", false), base), false);
 eq("a Bot account is not exempt unless listed", isExempt(author("Copilot", 6, "Bot"), base), false);
 eq("a Bot account in the exempt list is exempt", isExempt(author("Copilot", 6, "Bot"), { ...base, exemptList: ["Copilot"] }), true);
 eq("the opener with a MEMBER association is exempt", isExempt(author("outsider", 7), { ...base, openerAssociation: "MEMBER" }), true);
@@ -128,11 +141,30 @@ console.log("evaluation:");
 {
 	const r = evaluate({
 		...base,
-		commits: [commit("dependabot[bot]", 9), commit("outsider", 7)],
+		commits: [tiedCommit("dependabot[bot]", 9), commit("outsider", 7)],
 		comments: [],
 		openerAssociation: "MEMBER"
 	});
-	eq("a listed bot and a member opener need no comment", [r.ok, r.rows.map((x) => x.state)], [true, ["exempt", "exempt"]]);
+	eq("a tied listed bot and a member opener need no comment", [r.ok, r.rows.map((x) => x.state)], [true, ["exempt", "exempt"]]);
+}
+{
+	// A contributor borrowing the bot's noreply address: the login matches, the commit isn't verified for that account.
+	const r = evaluate({ ...base, commits: [commit("dependabot[bot]", 9)], comments: [] });
+	eq("an untied listed match is not exempt and is named", [r.ok, r.missing], [false, ["dependabot[bot]"]]);
+	const { summary } = failureText({ result: r, requiredText: SENTENCE, claVersion: "v1.0" });
+	eq(
+		"the summary says the exempt_users match was ignored",
+		summary.includes("exempt_users match ignored: commit not verified for that account"),
+		true
+	);
+}
+{
+	const r = evaluate({ ...base, commits: [tiedCommit("dependabot[bot]", 9), commit("dependabot[bot]", 9)], comments: [] });
+	eq("one untied commit by a listed login voids the exemption", r.ok, false);
+}
+{
+	const r = evaluate({ ...base, commits: [commit("dependabot[bot]", 9)], comments: [say("dependabot[bot]", 9, SENTENCE)] });
+	eq("an untied listed login can still pass by posting the sentence", [r.ok, r.rows[0].state], [true, "posted"]);
 }
 {
 	const r = evaluate({ ...base, commits: [commit("outsider", 7)], comments: [say("someone", 8, SENTENCE)] });
@@ -158,15 +190,31 @@ console.log("failure text:");
 }
 
 console.log("partial listings:");
-eq("a complete listing is fine", listingProblem("commits", { items: [1, 2, 3] }, 3, 1000), null);
-eq("a listing with no expected count is fine", listingProblem("comments", { items: [1] }, undefined, 1000), null);
+eq("a complete listing is fine", listingProblem("commits", { items: [1, 2, 3] }, 1000, 3), null);
+eq("comments need no count", listingProblem("comments", { items: [1] }, 1000), null);
+eq("a short comments listing is not a problem", listingProblem("comments", { items: [1, 2] }, 1000, 5), null);
+eq("a rate-limited listing fails", /rate limit/.test(listingProblem("commits", { items: [1], rateLimitedOut: true }, 1000)), true);
 eq(
-	"a rate-limited listing fails",
-	/rate limit/.test(listingProblem("commits", { items: [1], rateLimitedOut: true }, undefined, 1000)),
+	"a rate-limited comments listing fails",
+	/rate limit/.test(listingProblem("comments", { items: [1], rateLimitedOut: true }, 1000)),
 	true
 );
-eq("a short listing fails", /returned 2 of the 5/.test(listingProblem("comments", { items: [1, 2] }, 5, 1000)), true);
-eq("a listing that hit its cap fails", /limit of 3/.test(listingProblem("commits", { items: [1, 2, 3] }, undefined, 3)), true);
+eq("a listing that hit its cap fails", /limit of 3/.test(listingProblem("comments", { items: [1, 2, 3] }, 3)), true);
+eq(
+	"fewer commits than reported, under the GitHub limit, is not judged by count",
+	listingProblem("commits", { items: [1, 2] }, 1000, 5),
+	null
+);
+{
+	const items = Array.from({ length: 250 }, (_, i) => i);
+	const problem = listingProblem("commits", { items }, 1000, 300);
+	eq(
+		"a pull request over GitHub's 250 commit limit fails",
+		problem,
+		"GitHub lists at most 250 commits for a pull request; this one has 300, so the check can't verify every author."
+	);
+	eq("exactly 250 commits is fine", listingProblem("commits", { items }, 1000, 250), null);
+}
 
 console.log("read-only guard:");
 {

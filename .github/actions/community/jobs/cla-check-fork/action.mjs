@@ -67,8 +67,7 @@ try {
 		paginate(`/issues/${pr.number}/comments`, { ...ctx, maxPages })
 	]);
 	const problem =
-		listingProblem("commits", commitList, pr.commits, maxPages * 100) ||
-		listingProblem("comments", commentList, pr.comments, maxPages * 100);
+		listingProblem("commits", commitList, maxPages * 100, pr.commits) || listingProblem("comments", commentList, maxPages * 100);
 	if (problem) {
 		console.log(`::error::${problem}`);
 		appendSummary(`## ❌ CLA signature check could not run\n\n${problem}`);

@@ -17,7 +17,7 @@
  * @module @cldmv/.github.community.jobs.cla-check-fork.fork
  */
 
-import { commitIdentity } from "../cla-check/identity.mjs";
+import { commitIdentity, tiedToAccount } from "../cla-check/identity.mjs";
 
 /** Marker the same-repo CLA check puts in its own request comment. */
 export const REQUEST_COMMENT_MARKER = "<!-- cla-bot-request -->";
@@ -82,7 +82,12 @@ export function collectAuthors(commits) {
 	for (const c of commits) {
 		const identity = commitIdentity(c);
 		if (identity.login && identity.id != null) {
-			if (!byLogin.has(identity.login)) byLogin.set(identity.login, identity);
+			// An author is tied to its account only when EVERY commit attributed to
+			// the login is (verified, committer account == author account, or a
+			// GitHub-made merge commit).
+			const existing = byLogin.get(identity.login);
+			if (existing) existing.allTied = existing.allTied && tiedToAccount(identity);
+			else byLogin.set(identity.login, { ...identity, allTied: tiedToAccount(identity) });
 		} else {
 			unresolved.push(identity);
 		}
@@ -94,10 +99,15 @@ export function collectAuthors(commits) {
  * Whether an author needs no signature. Only two things exempt an author: a
  * login in the `exempt_users` list, or the pull request opener when GitHub's
  * own association on the payload says OWNER or MEMBER. Neither the account
- * type nor a commit email counts, so bots belong in `exempt_users`. The list is
- * matched against the commit's author login, which GitHub resolves from the
- * commit's author email.
- * @param {object} author - A commitIdentity() result.
+ * type nor a commit email counts, so bots belong in `exempt_users`.
+ *
+ * The list is matched against the commit's author login, which GitHub
+ * resolves from the commit's author email, so a match only counts when every
+ * commit by that login is tied to the account: verified, with the committer
+ * account equal to the author account (or a merge commit GitHub made). An
+ * untied match is ignored, otherwise a contributor could borrow a listed
+ * bot's noreply address.
+ * @param {object} author - A collectAuthors() entry (a commitIdentity() result plus `allTied`).
  * @param {object} ctx
  * @param {string[]} ctx.exemptList
  * @param {string} [ctx.openerLogin]
@@ -105,8 +115,13 @@ export function collectAuthors(commits) {
  * @returns {boolean}
  */
 export function isExempt(author, { exemptList, openerLogin = "", openerAssociation = "" }) {
-	if (exemptList.includes(author.login)) return true;
+	if (exemptList.includes(author.login) && author.allTied === true) return true;
 	return author.login === openerLogin && EXEMPT_ASSOCIATIONS.has(openerAssociation);
+}
+
+/** A login in the exempt list whose commits aren't all tied to the account: the match is ignored. */
+export function untiedListedMatch(author, exemptList) {
+	return exemptList.includes(author.login) && author.allTied !== true;
 }
 
 function escapeRegex(s) {
@@ -155,7 +170,7 @@ export function evaluate({ commits, comments, exemptList, openerLogin, openerAss
 		} else if (hasPosted(a, comments, requiredText)) {
 			rows.push({ login: a.login, state: "posted" });
 		} else {
-			rows.push({ login: a.login, state: "missing" });
+			rows.push({ login: a.login, state: "missing", exemptIgnored: untiedListedMatch(a, exemptList) });
 			missing.push(a.login);
 		}
 	}
@@ -192,7 +207,12 @@ export function failureText({ result, requiredText, claVersion }) {
 		""
 	];
 	for (const r of result.rows) {
-		const label = r.state === "missing" ? "❌ signature required" : r.state === "posted" ? "✅ posted the sentence" : "✅ exempt";
+		const label =
+			r.state === "missing"
+				? `❌ signature required${r.exemptIgnored ? " (exempt_users match ignored: commit not verified for that account)" : ""}`
+				: r.state === "posted"
+					? "✅ posted the sentence"
+					: "✅ exempt";
 		lines.push(`- @${r.login}: ${label}`);
 	}
 	for (const u of result.unresolved) {
@@ -205,22 +225,31 @@ export function failureText({ result, requiredText, claVersion }) {
 	return { annotation, summary: lines.join("\n") };
 }
 
+/** The most commits GitHub lists for one pull request. */
+export const COMMIT_LIST_LIMIT = 250;
+
 /**
- * A reason the check can't trust a listing it fetched, or null. A partial list
- * of commits or comments could hide an author or a signature, so the check
- * fails instead of judging it.
+ * A reason the check can't trust a listing it fetched, or null. A partial
+ * list could hide an author, so the check fails instead of judging it. For
+ * comments only the rate limit and the page cap matter: a short list can only
+ * drop signatures, and a deleted comment must not fail every re-run.
  * @param {string} label - "commits" or "comments".
  * @param {{ items: object[], rateLimitedOut?: boolean }} listing - A paginate() result.
- * @param {number|undefined} expected - The count the pull request payload reports, when it has one.
  * @param {number} cap - The most items the fetch is allowed to collect.
+ * @param {number} [commitCount] - For commits: the count the pull request payload reports.
  * @returns {string|null}
  */
-export function listingProblem(label, listing, expected, cap) {
+export function listingProblem(label, listing, cap, commitCount) {
 	if (listing.rateLimitedOut) {
 		return `The ${label} listing stopped early because the API rate limit is nearly used up, so the check can't judge a partial list. Re-run it later.`;
 	}
-	if (Number.isInteger(expected) && listing.items.length < expected) {
-		return `The ${label} listing returned ${listing.items.length} of the ${expected} the pull request has, so the check can't judge a partial list.`;
+	if (
+		label === "commits" &&
+		Number.isInteger(commitCount) &&
+		commitCount > COMMIT_LIST_LIMIT &&
+		listing.items.length >= COMMIT_LIST_LIMIT
+	) {
+		return `GitHub lists at most ${COMMIT_LIST_LIMIT} commits for a pull request; this one has ${commitCount}, so the check can't verify every author.`;
 	}
 	if (listing.items.length >= cap) {
 		return `The ${label} listing reached its limit of ${cap}, so it may be incomplete and the check can't judge it.`;
