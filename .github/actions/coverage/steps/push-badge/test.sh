@@ -68,11 +68,13 @@ grep -q "not a regular file" "$W/out4b" || { echo "FAIL 4b msg"; cat "$W/out4b";
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4b: the badges branch moved"; exit 1; }
 echo "ok 4b - directory at the index path skipped"
 
-# 4c. an oversized index → the cap error, before anything is read
+# 4c. an oversized index → the cap error, before anything is read. The
+#     custom small limit pins the index-max-bytes input path (the file is
+#     over the old 1 MB default too, but the default is now 10 MB).
 d=$(mk e3); mkdir -p "$d/coverage"; head -c 1000001 /dev/zero | tr '\0' 'x' > "$d/coverage/coverage-index.json"
 tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
-if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
-grep -q "exceeds the 1000000-byte size cap" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=1000' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
+grep -q "exceeds the index-max-bytes cap of 1000 bytes" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4c: the badges branch moved"; exit 1; }
 echo "ok 4c - oversized index refused"
 
@@ -142,5 +144,21 @@ d=$(mk m); mkdir -p "$d/coverage"; echo '{"src/a.mjs":["t.test.mjs"]}' > "$d/cov
 if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out12" 2>&1; then echo "FAIL 12"; exit 1; fi
 grep -q 'must be a versioned function-level index' "$W/out12" || { echo "FAIL 12 msg"; cat "$W/out12"; exit 1; }
 echo "ok 12 - flat legacy shape rejected"
+
+# 13. a function-level index over the old 1 MB cap but under a raised
+#     index-max-bytes → accepted and published
+d=$(mk n); mkdir -p "$d/coverage"
+printf '{"version":1,"commit":null,"files":{"src/big.mjs":{"f":["%s"]}}}' "$(head -c 1050000 /dev/zero | tr '\0' 'a')" > "$d/coverage/coverage-index.json"
+run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=1100000'
+[ "$(git --git-dir="$W/remote.git" show badges:coverage-index.json)" = "$(cat "$d/coverage/coverage-index.json")" ] || { echo "FAIL 13: not published"; exit 1; }
+echo "ok 13 - a 1.05 MB index accepted under a raised index-max-bytes"
+
+# 14. a non-integer or non-positive index-max-bytes → rejected
+d=$(mk o); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=abc' >"$W/out14a" 2>&1; then echo "FAIL 14a"; exit 1; fi
+grep -q 'index-max-bytes must be a positive integer (got "abc")' "$W/out14a" || { echo "FAIL 14a msg"; cat "$W/out14a"; exit 1; }
+if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=0' >"$W/out14b" 2>&1; then echo "FAIL 14b"; exit 1; fi
+grep -q 'index-max-bytes must be a positive integer (got "0")' "$W/out14b" || { echo "FAIL 14b msg"; cat "$W/out14b"; exit 1; }
+echo "ok 14 - non-integer and non-positive limits rejected"
 
 echo "all push-badge e2e checks passed"

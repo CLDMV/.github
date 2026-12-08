@@ -47,6 +47,10 @@ ok(
 	badge.includes('cp "$INDEX_PATH" "${RUNNER_TEMP}/summary/coverage-index.json"') &&
 		badge.includes("INDEX_PATH: ${{ inputs.coverage_index_path }}")
 );
+ok(
+	"the badge flow forwards the index-size cap to the push-badge step",
+	badge.includes("index-max-bytes: ${{ inputs.coverage_index_max_bytes }}") && badge.includes("coverage_index_max_bytes:")
+);
 
 if (failures) {
 	console.log(`\n${failures} test(s) failed.`);

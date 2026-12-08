@@ -18,6 +18,10 @@ inputs:
     description: "Filename for the coverage index on the badges branch (bare filename, must differ from badge-filename)"
     required: false
     default: "coverage-index.json"
+  index-max-bytes:
+    description: "Maximum size in bytes the coverage index may have. A larger index is refused instead of published. A function-level index for a very large repo can outgrow the default, so repos can raise it."
+    required: false
+    default: "10485760"
   signing-key:
     description: "GPG signing key id to sign the badge commit with. Empty = look the key up in the bot keyring (gpg --list-secret-keys). Test callers set this explicitly."
     required: false

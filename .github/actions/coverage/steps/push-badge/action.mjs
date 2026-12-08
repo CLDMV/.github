@@ -46,9 +46,10 @@ const git = (args, opts = {}) => execFileSync("git", args, opts);
  * file before any byte is read. Returns null for the two skip cases (no
  * such file; not a regular file) and throws for anything else.
  * @param {string} indexPath
+ * @param {number} maxBytes - The index-size cap in bytes (the index-max-bytes input).
  * @returns {string | null}
  */
-function readIndexText(indexPath) {
+function readIndexText(indexPath, maxBytes) {
 	let fd;
 	let text;
 	try {
@@ -66,12 +67,20 @@ function readIndexText(indexPath) {
 			console.log(`No coverage index at ${indexPath} (not a regular file); publishing the badge only.`);
 			return null;
 		}
-		if (st.size > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${st.size}).`);
+		if (st.size > maxBytes) {
+			throw new Error(
+				`push-badge: the coverage index exceeds the index-max-bytes cap of ${maxBytes} bytes (${st.size}); raise the cap with the index-max-bytes input.`
+			);
+		}
 		text = fs.readFileSync(fd, "utf8");
 	} finally {
 		if (fd !== undefined) fs.closeSync(fd);
 	}
-	if (Buffer.byteLength(text, "utf8") > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${Buffer.byteLength(text, "utf8")}).`);
+	if (Buffer.byteLength(text, "utf8") > maxBytes) {
+		throw new Error(
+			`push-badge: the coverage index exceeds the index-max-bytes cap of ${maxBytes} bytes (${Buffer.byteLength(text, "utf8")}); raise the cap with the index-max-bytes input.`
+		);
+	}
 	return text;
 }
 
@@ -112,17 +121,26 @@ try {
 	};
 	const indexPath = getInput("index-path");
 	const indexFile = getInput("index-filename", { default: "coverage-index.json" });
+	const maxBytesRaw = getInput("index-max-bytes", { default: "10485760" });
+	const maxBytes = Number(maxBytesRaw);
+	if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+		throw new Error(`push-badge: index-max-bytes must be a positive integer (got "${maxBytesRaw}").`);
+	}
 	let publishIndex = false;
 	/** The index, validated and re-serialized (never copied byte for byte). */
 	let indexData;
 	if (indexPath) {
 		assertBareName(indexFile, "index-filename");
 		if (indexFile === badgeFile) throw new Error(`push-badge: index-filename must differ from badge-filename ("${badgeFile}").`);
-		const text = readIndexText(indexPath);
+		const text = readIndexText(indexPath, maxBytes);
 		if (text === null) {
 			// the skip reason is printed by readIndexText
 		} else {
-			if (Buffer.byteLength(text, "utf8") > 1_000_000) throw new Error(`push-badge: the coverage index exceeds the 1000000-byte size cap (${Buffer.byteLength(text, "utf8")}).`);
+			if (Buffer.byteLength(text, "utf8") > maxBytes) {
+				throw new Error(
+					`push-badge: the coverage index exceeds the index-max-bytes cap of ${maxBytes} bytes (${Buffer.byteLength(text, "utf8")}); raise the cap with the index-max-bytes input.`
+				);
+			}
 			let parsed;
 			try {
 				parsed = JSON.parse(text);
