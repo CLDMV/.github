@@ -124,6 +124,19 @@ jobs:
         if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
+            - name: Require the bot App credentials
+              shell: bash
+              env:
+                  BOT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  CLA_ID: ${{ secrets.CLA_BOT_APP_CLIENT_ID }}
+                  CLA_KEY: ${{ secrets.CLA_BOT_APP_PRIVATE_KEY }}
+              run: |
+                  if { [[ -z "$BOT_ID" || -z "$BOT_KEY" ]]; } && { [[ -z "$CLA_ID" || -z "$CLA_KEY" ]]; }; then
+                      echo "::error::BOT_APP_CLIENT_ID and BOT_APP_PRIVATE_KEY are required for this job"
+                      exit 1
+                  fi
+
             - name: Validate CLA bot credentials are paired
               shell: bash
               env:
@@ -190,6 +203,19 @@ jobs:
         if: github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.comment.user.type != 'Bot'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
+            - name: Require the bot App credentials
+              shell: bash
+              env:
+                  BOT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  CLA_ID: ${{ secrets.CLA_BOT_APP_CLIENT_ID }}
+                  CLA_KEY: ${{ secrets.CLA_BOT_APP_PRIVATE_KEY }}
+              run: |
+                  if { [[ -z "$BOT_ID" || -z "$BOT_KEY" ]]; } && { [[ -z "$CLA_ID" || -z "$CLA_KEY" ]]; }; then
+                      echo "::error::BOT_APP_CLIENT_ID and BOT_APP_PRIVATE_KEY are required for this job"
+                      exit 1
+                  fi
+
             - name: Validate CLA bot credentials are paired
               shell: bash
               env:

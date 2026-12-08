@@ -90,7 +90,7 @@ jobs:
                   PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
               run: |
                   set -euo pipefail
-                  head_repo="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.repo.full_name // ""' 2>/dev/null || true)"
+                  head_repo="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.repo.full_name // ""')"
                   if [ "${head_repo}" = "${REPO}" ]; then
                       echo "ok=true" >> "$GITHUB_OUTPUT"
                   else
