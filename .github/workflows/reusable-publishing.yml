@@ -260,12 +260,15 @@ jobs:
 
             - name: Report skip-publish status
               shell: bash
+              env:
+                  VERSION: ${{ steps.extract.outputs.version }}
+                  NPM_LATEST: ${{ steps.extract.outputs.npm-latest-version }}
               run: |
-                  if [ "${{ steps.extract.outputs.version }}" = "${{ steps.extract.outputs.npm-latest-version }}" ] && [ -n "${{ steps.extract.outputs.npm-latest-version }}" ]; then
-                      echo "📦 v${{ steps.extract.outputs.version }} already on NPM — downstream publish/release jobs will skip."
-                      echo "::notice::Version unchanged (v${{ steps.extract.outputs.version }}) — publish/release jobs skipped. This is expected when a non-release PR merged to the default branch."
+                  if [ "${VERSION}" = "${NPM_LATEST}" ] && [ -n "${NPM_LATEST}" ]; then
+                      echo "📦 v${VERSION} already on NPM — downstream publish/release jobs will skip."
+                      echo "::notice::Version unchanged (v${VERSION}) — publish/release jobs skipped. This is expected when a non-release PR merged to the default branch."
                   else
-                      echo "🆕 v${{ steps.extract.outputs.version }} is new (NPM latest: ${{ steps.extract.outputs.npm-latest-version || '(unpublished)' }}) — proceeding with publish."
+                      echo "🆕 v${VERSION} is new (NPM latest: ${NPM_LATEST:-(unpublished)}) — proceeding with publish."
                   fi
 
     detect-repo-config:

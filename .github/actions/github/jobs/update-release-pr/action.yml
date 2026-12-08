@@ -506,13 +506,14 @@ runs:
         # (legacy direct callers) keep the historical `master` label.
         BASE: ${{ inputs.default-branch != '' && inputs.default-branch || 'master' }}
         DEPS_ONLY: ${{ steps.release-check.outputs.deps-only }}
+        RESOLVED_LABELS: ${{ steps.resolved-labels.outputs.labels }}
       run: |
         case "$HEAD_REF" in
             next)      flow_label="! release → ${BASE}" ;;
             hotfixes)  flow_label="! hotfix release → ${BASE}" ;;
             *)         flow_label="" ;;
         esac
-        labels='${{ steps.resolved-labels.outputs.labels }}'
+        labels="$RESOLVED_LABELS"
         if [ -n "$flow_label" ]; then
             if [ -n "$labels" ]; then
                 labels="${labels},${flow_label}"

@@ -247,6 +247,7 @@ jobs:
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  LANE: ${{ steps.lane.outputs.lane }}
               run: |
                   # The ls-remote/fetch commands authenticate through git's
                   # config-from-environment (GIT_CONFIG_*): the checkout persists
@@ -280,7 +281,7 @@ jobs:
                       echo "hotfixes-exists=$hotfixes_exists"
                       echo "v4-adopted=$v4_adopted"
                   } >> "$GITHUB_OUTPUT"
-                  echo "ℹ️ next=$next_exists hotfixes=$hotfixes_exists v4-adopted=$v4_adopted lane=${{ steps.lane.outputs.lane }}"
+                  echo "ℹ️ next=$next_exists hotfixes=$hotfixes_exists v4-adopted=$v4_adopted lane=$LANE"
 
             # hotfixes always tracks master after a release — created if missing.
             # Hotfix PRs that merged into hotfixes after the release PR was cut
