@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.51.2 (December 2026)
+### Latest: v4.52.0 (December 2026)
 
-- **The coverage badge job accepts vitest-runner's coverage index** — the badge step now takes the versioned, per-function index `@cldmv/vitest-runner` writes instead of failing on it, and the index size cap is 10 MB by default, with `coverage_index_max_bytes` to raise it.
-- [View full v4.51.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md)
+- **Fork pull requests get a read-only CLA check, and `pull_request_target` workflows skip them** — the labeler, title normalizer, member auto-merge, welcome, hotfix redirector, Dependabot recreate and CLA workflows only run on `pull_request_target` for PRs from branches in the repo itself. Fork PRs get a new CLA check on `pull_request` that holds no secrets and fails until every commit author has posted the CLA sentence. A repo gets the fork CLA check once its `cla.yml` is synced from the template.
+- [View full v4.52.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md)
 
 ### Recent Releases
 
+- **v4.51.2** (December 2026) — the coverage badge job accepts vitest-runner's versioned coverage index, capped at 10 MB by default ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md))
 - **v4.51.1** (December 2026) — org members aren't asked to sign the CLA on release PRs; GitHub's merge commits count as the merger's own again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md))
 - **v4.51.0** (December 2026) — issues resolved on `dev` get `status: implemented - dev`, and mark-implemented never moves an issue backwards ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md))
 - **v4.50.3** (December 2026) — the embedded-tests token covers only the repositories it clones, and the release composites load from `@v4` again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.3.md))
-- **v4.50.2** (December 2026) — PR labels and comments, new release PRs and release-PR merges work again after v4.50.1's token scoping ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.2.md))
 
 ## 📋 Quick Start
 
@@ -25,7 +25,7 @@ These workflows ship a complete CI / release / publish pipeline tuned for the **
 3. **Bootstrap the repo** — applies branches + rulesets + security toggles + repo settings in one shot. Two ways:
    - **Org-wide fanout (recommended for ≥3 repos)** — dispatch `org-onboarding.yml` from the org's **private** org-admin repo (template: [`examples/individual-repo-workflows/packaging-docs/org-onboarding.yml`](examples/individual-repo-workflows/packaging-docs/org-onboarding.yml)), with the targets inline or in a batch file kept in that private repo. Never run it from a public repo: its job names and run summary list every target, so an auto-discovery run would publish the names of the org's private repos. Runs against N repos in parallel; idempotent. Repos the baseline would break, such as the CLA signatures ledger, go in `data/onboarding-exclude.txt` in that private repo and are skipped in every mode.
    - **Per-repo dispatch (one-offs)** — dispatch `v4-bootstrap.yml` from the target repo's Actions tab. Same baseline, scoped to the one repo.
-4. **Configure fork-PR approval** — **Settings → Actions → General → Fork pull request workflows from outside collaborators** → "Require approval for all outside collaborators" (or stricter). No public REST API for this knob, so it stays a manual step. The example `ci.yml` runs on `push` for in-repo branches and on `pull_request_target` only for forks; the approval setting prevents fork CI from burning runner minutes until a maintainer clicks **"Approve and run"** on the PR. See [GitHub's docs on approving workflow runs from public forks](https://docs.github.com/en/actions/managing-workflow-runs/approving-workflow-runs-from-public-forks).
+4. **Configure fork-PR approval** — **Settings → Actions → General → Fork pull request workflows from outside collaborators** → "Require approval for all outside collaborators" (or stricter). No public REST API for this knob, so it stays a manual step. The example `ci.yml` runs on `push` for in-repo branches and on `pull_request` for forks; the approval setting prevents fork CI from burning runner minutes until a maintainer clicks **"Approve and run"** on the PR. See [GitHub's docs on approving workflow runs from public forks](https://docs.github.com/en/actions/managing-workflow-runs/approving-workflow-runs-from-public-forks).
 
 For agent-driven scaffolding, point your agent at [`examples/guides/AGENT-SCAFFOLDING.md`](examples/guides/AGENT-SCAFFOLDING.md) — it walks through discovery questions, decisions, copy/customize steps, and validation. For human-driven setup, see [`examples/guides/WORKFLOW-SETUP-GUIDE.md`](examples/guides/WORKFLOW-SETUP-GUIDE.md).
 
@@ -141,7 +141,7 @@ These `workflow-*.yml` files are what consumer repos invoke via `uses: CLDMV/.gi
 ### CI Workflow (`workflow-ci.yml`)
 
 - **Purpose**: Test matrix + build for NPM packages. PR-time coverage commentary + on-default-branch coverage-badge publishing.
-- **Triggers** (in the consumer repo's `ci.yml`): push to feature/release branches, `pull_request_target` for fork PRs.
+- **Triggers** (in the consumer repo's `ci.yml`): push to feature/release branches, `pull_request` for fork PRs.
 - **Usage**: `CLDMV/.github/.github/workflows/workflow-ci.yml@v4`
 - **Optional**: `enable_embedded_tests: true` runs a private test suite from a separate private repo linked via an anonymous gitlink (typically at `tests/`). See [`docs/conventions/embedded-tests-ci.md`](docs/conventions/embedded-tests-ci.md).
 

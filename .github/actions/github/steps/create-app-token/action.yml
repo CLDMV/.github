@@ -158,14 +158,23 @@ runs:
 
     - name: Log token resolution
       shell: bash
+      env:
+        USE_APP_TOKEN: ${{ steps.check-app.outputs.use_app_token }}
+        FINE_GRAINED: ${{ steps.perms-mode.outputs.fine_grained }}
+        FULL_RAN: ${{ steps.app-token-full.outcome || 'skipped' }}
+        SCOPED_RAN: ${{ steps.app-token-scoped.outcome || 'skipped' }}
+        FULL_HAS_TOKEN: ${{ steps.app-token-full.outputs.token != '' }}
+        SCOPED_HAS_TOKEN: ${{ steps.app-token-scoped.outputs.token != '' }}
+        INSTALLATION_ID: ${{ steps.app-token-full.outputs.installation-id || steps.app-token-scoped.outputs.installation-id || 'none' }}
+        APP_SLUG: ${{ steps.app-token-full.outputs.app-slug || steps.app-token-scoped.outputs.app-slug || 'none' }}
       run: |
         echo "::group::🔑 Token resolution diagnostic"
-        echo "use_app_token=${{ steps.check-app.outputs.use_app_token }}"
-        echo "fine_grained=${{ steps.perms-mode.outputs.fine_grained }}"
-        echo "app-token-full ran=${{ steps.app-token-full.outcome || 'skipped' }}"
-        echo "app-token-scoped ran=${{ steps.app-token-scoped.outcome || 'skipped' }}"
-        echo "app-token-full has output=${{ steps.app-token-full.outputs.token != '' }}"
-        echo "app-token-scoped has output=${{ steps.app-token-scoped.outputs.token != '' }}"
-        echo "installation-id=${{ steps.app-token-full.outputs.installation-id || steps.app-token-scoped.outputs.installation-id || 'none' }}"
-        echo "app-slug=${{ steps.app-token-full.outputs.app-slug || steps.app-token-scoped.outputs.app-slug || 'none' }}"
+        echo "use_app_token=$USE_APP_TOKEN"
+        echo "fine_grained=$FINE_GRAINED"
+        echo "app-token-full ran=$FULL_RAN"
+        echo "app-token-scoped ran=$SCOPED_RAN"
+        echo "app-token-full has output=$FULL_HAS_TOKEN"
+        echo "app-token-scoped has output=$SCOPED_HAS_TOKEN"
+        echo "installation-id=$INSTALLATION_ID"
+        echo "app-slug=$APP_SLUG"
         echo "::endgroup::"

@@ -1,0 +1,35 @@
+#
+# @Project: cla-check-fork
+# @Filename: /action.yml
+# @Date: 2026-12-07 00:00:00 -07:00
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+name: "CLA Check (fork pull requests)"
+description: "Read-only CLA check for a pull request from a fork, run on the pull_request event with the read-only GITHUB_TOKEN and no secrets. Resolves the active CLA version (the consumer repo's CLA.md header, else the cla_version input), then requires every commit author on the PR to be exempt (a login in exempt_users, or the opener's own OWNER or MEMBER association) or to have posted the required sentence in a comment on this PR. It writes nothing: no comment, no status, no ledger. Fails with an error and a job summary naming who still has to post the sentence."
+
+inputs:
+  cla_version:
+    required: true
+    description: "CLA version (e.g. '1.0' or '1.0.0'). Used when the consumer repo has no CLA.md, and as a fallback when its header has no version."
+  cla_path:
+    required: false
+    default: "CLA.md"
+    description: "Path inside the consumer repo where an override CLA may exist. Read from the default branch, never from the pull request."
+  exempt_users:
+    required: false
+    default: "cldmv-bot[bot],dependabot[bot],github-actions[bot],renovate[bot],copilot[bot],Copilot,copilot-swe-agent[bot]"
+    description: "Comma-separated logins that are always exempt, bots included. Matched against the commit author login, which GitHub resolves from the commit's author email, so a match counts only when every commit by that login is verified for that account (committer account equals author account, or a GitHub-made merge commit); an untied match is ignored. Nothing else exempts an author except the pull request opener's own OWNER or MEMBER association."
+  required_text_template:
+    required: false
+    default: "I have read and I agree to the CLA ${cla_version}"
+    description: "Template for the required acceptance text. ${cla_version} expands to the effective version."
+  github_token:
+    required: true
+    description: "The workflow's GITHUB_TOKEN (contents: read, pull-requests: read). No App token is used."
+
+runs:
+  using: node24
+  main: action.mjs

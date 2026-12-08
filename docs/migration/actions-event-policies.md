@@ -23,6 +23,12 @@ The REST shape is documented at [REST API endpoints for GitHub Actions policies]
 
 Only allow `pull_request_target` where it is necessary, and keep the workflow file itself out of the pull request's own changes — the event always runs the workflow from the default branch.
 
+## Fork pull requests
+
+The shared callers that trigger on `pull_request_target` skip pull requests from forks: each job (in the caller templates, the `local-*` copies and the reusables behind them) runs only when `github.event.pull_request.head.repo.full_name == github.repository`. A pull request from a fork, or from a fork that has since been deleted, doesn't run them, so it gets no welcome comment, path labels, title normalization, auto-merge or redirect. Pull requests from branches in this repository, including Dependabot's, the bot's and members', run as before. The `issues` and `issue_comment` events are unaffected, except that the Dependabot recreate workflow reads the pull request first and stops unless its head is in this repository.
+
+The CLA workflow's signature recording still runs for comments on fork pull requests, because that is where outside contributors sign. Its check for fork pull requests runs on `pull_request` with a read-only token and no secrets.
+
 ## What the bootstrap checks
 
 When `org-bootstrap-repo` runs against a public repository it reads `GET /repos/{owner}/{repo}/actions/policies` (which includes policies inherited from the org by default) and warns when no active policy covers the shared callers: the warning names the missing events and workflow patterns so the org admin can extend the policy. The check never fails the bootstrap, and a private repository skips it entirely (the default policy does not apply to private repositories).

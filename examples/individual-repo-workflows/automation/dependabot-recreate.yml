@@ -61,6 +61,7 @@ jobs:
               && github.event.comment.user.login == 'dependabot[bot]'
               && contains(github.event.comment.body, 'edited by someone other than Dependabot'))
             || (github.event_name == 'pull_request_target'
+              && github.event.pull_request.head.repo.full_name == github.repository
               && github.event.pull_request.user.login == 'dependabot[bot]')
         uses: CLDMV/.github/.github/workflows/reusable-dependabot-recreate.yml@v4
         with:
