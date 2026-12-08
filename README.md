@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.51.0 (December 2026)
+### Latest: v4.51.1 (December 2026)
 
-- **Issues resolved on `dev` get `status: implemented - dev`** — a new release companion for dev-trunk repos labels each open issue a push to `dev` resolves, the way a merge into `next` sets `status: implemented`. It skips work already on the default branch or `next`, and never moves an issue backwards.
-- [View full v4.51.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md)
+- **Org members aren't asked to sign the CLA on release PRs** — the merge commits GitHub makes for a member count as that member's own again, so a release PR full of the maintainer's merges no longer fails the CLA check.
+- [View full v4.51.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md)
 
 ### Recent Releases
 
+- **v4.51.0** (December 2026) — issues resolved on `dev` get `status: implemented - dev`, and mark-implemented never moves an issue backwards ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md))
 - **v4.50.3** (December 2026) — the embedded-tests token covers only the repositories it clones, and the release composites load from `@v4` again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.3.md))
 - **v4.50.2** (December 2026) — PR labels and comments, new release PRs and release-PR merges work again after v4.50.1's token scoping ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.2.md))
 - **v4.50.1** (December 2026) — credentials stay out of the jobs that run repo code, lint fixes arrive as a PR, and the bootstrap checks the `pull_request_target` policy ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md))
-- **v4.50.0** (December 2026) — header-only merge conflicts are resolved for you, and release-merge ignores Dependabot's update job ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.0.md))
 
 ## 📋 Quick Start
 
