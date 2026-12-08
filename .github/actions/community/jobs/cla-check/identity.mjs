@@ -11,7 +11,10 @@
  *   - the commit is TIED to an account — `commit.verification.verified` is
  *     true AND the entry's `committer.login` equals the `author.login` (the
  *     signature verifies a key of the account matching the committer email) —
- *     AND the org-members check confirms that account.
+ *     AND the org-members check confirms that account. A merge commit GitHub
+ *     itself made and signed (committer `web-flow`, two or more parents) is
+ *     tied too: GitHub writes the acting account as its author, so it is the
+ *     account that merged the pull request.
  * A commit whose author cannot be resolved to an account at all is unsigned
  * for the purposes of the check.
  *
@@ -27,7 +30,7 @@ export const MEMBER_ASSOCIATIONS = new Set(["MEMBER", "OWNER", "COLLABORATOR"]);
  *
  * @param {object} c - One commit entry from the pulls commits API.
  * @returns {{ login: string|null, id: string|null, type: string, verified: boolean,
- *   committerLogin: string|null, authorName: string, authorEmail: string, sha: string,
+ *   committerLogin: string|null, parentCount: number, authorName: string, authorEmail: string, sha: string,
  *   allTied?: boolean }}
  */
 export function commitIdentity(c) {
@@ -37,15 +40,28 @@ export function commitIdentity(c) {
 		type: c?.author?.type || "",
 		verified: c?.commit?.verification?.verified === true,
 		committerLogin: c?.committer?.login || null,
+		parentCount: Array.isArray(c?.parents) ? c.parents.length : 0,
 		authorName: c?.commit?.author?.name || "",
 		authorEmail: c?.commit?.author?.email || "",
 		sha: c?.sha || ""
 	};
 }
 
-/** Whether a commit is tied to its author account by a verified signature. */
+/** The account GitHub commits as when it writes a commit itself (merges, web edits). */
+export const GITHUB_COMMITTER = "web-flow";
+
+/**
+ * Whether a commit is tied to its author account by a verified signature:
+ * either the committer account is the author account, or the commit is a
+ * GitHub-made merge commit (committer `web-flow`, two or more parents), whose
+ * author GitHub sets to the account that merged. Squash and rebase commits
+ * are also committed by `web-flow`, but carry the original author, so a
+ * single-parent `web-flow` commit is not tied.
+ */
 export function tiedToAccount(entry) {
-	return entry.verified === true && entry.committerLogin != null && entry.committerLogin === entry.login;
+	if (entry.verified !== true || entry.login == null || entry.committerLogin == null) return false;
+	if (entry.committerLogin === entry.login) return true;
+	return entry.committerLogin === GITHUB_COMMITTER && entry.parentCount >= 2;
 }
 
 /**
