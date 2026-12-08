@@ -331,7 +331,9 @@ jobs:
                   name: coverage-summary
                   path: ${{ runner.temp }}/summary
                   if-no-files-found: error
-                  retention-days: 1
+                  # Kept long enough that "Re-run failed jobs" on a red publish
+                  # job still finds it (#676).
+                  retention-days: 7
 
     publish-pr-coverage:
         name: "PR Coverage Publish"
