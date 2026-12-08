@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.51.1 (December 2026)
+### Latest: v4.51.2 (December 2026)
 
-- **Org members aren't asked to sign the CLA on release PRs** — the merge commits GitHub makes for a member count as that member's own again, so a release PR full of the maintainer's merges no longer fails the CLA check.
-- [View full v4.51.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md)
+- **The coverage badge job accepts vitest-runner's coverage index** — the badge step now takes the versioned, per-function index `@cldmv/vitest-runner` writes instead of failing on it, and the index size cap is 10 MB by default, with `coverage_index_max_bytes` to raise it.
+- [View full v4.51.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md)
 
 ### Recent Releases
 
+- **v4.51.1** (December 2026) — org members aren't asked to sign the CLA on release PRs; GitHub's merge commits count as the merger's own again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md))
 - **v4.51.0** (December 2026) — issues resolved on `dev` get `status: implemented - dev`, and mark-implemented never moves an issue backwards ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md))
 - **v4.50.3** (December 2026) — the embedded-tests token covers only the repositories it clones, and the release composites load from `@v4` again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.3.md))
 - **v4.50.2** (December 2026) — PR labels and comments, new release PRs and release-PR merges work again after v4.50.1's token scoping ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.2.md))
-- **v4.50.1** (December 2026) — credentials stay out of the jobs that run repo code, lint fixes arrive as a PR, and the bootstrap checks the `pull_request_target` policy ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.1.md))
 
 ## 📋 Quick Start
 
