@@ -61,6 +61,19 @@ export function isForkPull(pr, repository) {
 }
 
 /**
+ * The pull request number from GITHUB_REF (the merge ref on the
+ * pull_request event). The API paths are built from this rather than from
+ * the event payload file.
+ *
+ * @param {string} ref - GITHUB_REF.
+ * @returns {number|null} The number, or null when the ref isn't a pull request merge ref.
+ */
+export function pullNumberFromRef(ref) {
+	const match = /^refs\/pull\/([1-9][0-9]{0,9})\/merge$/.exec(String(ref || ""));
+	return match ? Number(match[1]) : null;
+}
+
+/**
  * Expand the required-text template for a version.
  * @param {string} template
  * @param {string} version - Normalized version, e.g. "v1.0".

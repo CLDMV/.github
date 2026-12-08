@@ -17,6 +17,7 @@ import {
 	listingProblem,
 	normalizeVersion,
 	parseVersionFromCLAHeader,
+	pullNumberFromRef,
 	requiredTextFor
 } from "./fork.mjs";
 
@@ -55,6 +56,12 @@ try {
 		process.exit(0);
 	}
 
+	const pullNumber = pullNumberFromRef(process.env.GITHUB_REF);
+	if (pullNumber === null || pullNumber !== pr.number) {
+		console.log(`::error::GITHUB_REF (${process.env.GITHUB_REF}) isn't the merge ref of pull request #${pr.number}.`);
+		process.exit(1);
+	}
+
 	const claText = await readConsumerCla({ token, owner, repo, path: claPath });
 	const headerVersion = claText ? parseVersionFromCLAHeader(claText) : null;
 	const claVersion = headerVersion || inputVersion;
@@ -63,8 +70,8 @@ try {
 	const ctx = { token, owner, repo };
 	const maxPages = 10;
 	const [commitList, commentList] = await Promise.all([
-		paginate(`/pulls/${pr.number}/commits`, { ...ctx, maxPages }),
-		paginate(`/issues/${pr.number}/comments`, { ...ctx, maxPages })
+		paginate(`/pulls/${pullNumber}/commits`, { ...ctx, maxPages }),
+		paginate(`/issues/${pullNumber}/comments`, { ...ctx, maxPages })
 	]);
 	const problem =
 		listingProblem("commits", commitList, maxPages * 100, pr.commits) || listingProblem("comments", commentList, maxPages * 100);
