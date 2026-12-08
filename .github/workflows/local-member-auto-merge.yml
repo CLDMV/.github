@@ -39,6 +39,7 @@ jobs:
         # The action repeats these checks defensively, so trimming here is
         # safe — anything we miss skips inside the action with clear logs.
         if: |
+            github.event.pull_request.head.repo.full_name == github.repository &&
             github.event.pull_request.draft == false &&
             (
                 github.event.pull_request.author_association == 'MEMBER' ||

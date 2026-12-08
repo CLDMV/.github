@@ -62,6 +62,7 @@ permissions:
 
 jobs:
     recreate:
+        if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Create App token
@@ -79,7 +80,26 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+            # A comment event carries no head repository, so read the PR and
+            # stop unless its head branch lives in this repository.
+            - name: Stop unless the pull request head is in this repository
+              id: same-repo
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  REPO: ${{ github.repository }}
+                  PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+              run: |
+                  set -euo pipefail
+                  head_repo="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.repo.full_name // ""')"
+                  if [ "${head_repo}" = "${REPO}" ]; then
+                      echo "ok=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "ok=false" >> "$GITHUB_OUTPUT"
+                      echo "⏭️  #${PR_NUMBER} head is not in ${REPO} — leaving it alone."
+                  fi
+
             - name: Decide and request recreate
+              if: steps.same-repo.outputs.ok == 'true'
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   REPO: ${{ github.repository }}

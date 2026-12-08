@@ -177,7 +177,7 @@ Retargets a PR onto the `hotfixes` integration branch on `opened`, under either 
 - **Head branch matches `hotfix/*` or `security/*`** — the original human-driven hotfix flow.
 - **Dependabot security update** — author is `dependabot[bot]` AND the PR body references a GHSA security advisory (either a `GHSA-XXXX-XXXX-XXXX` id or a `github.com/advisories/GHSA-…` URL). Dependabot's routine bumps don't reference GHSAs, so this cleanly separates security updates (→ `hotfixes`) from regular bumps (stay on `next`).
 
-API-only (`pull_request_target` without checkout — safe). Idempotent (skips PRs already on `hotfixes`). Posts a one-time explanatory comment with the relevant reason.
+API-only (`pull_request_target` without checkout — safe). Skips pull requests from forks. Idempotent (skips PRs already on `hotfixes`). Posts a one-time explanatory comment with the relevant reason.
 
 **Required `package.json` scripts** — none.
 
@@ -191,7 +191,7 @@ API-only (`pull_request_target` without checkout — safe). Idempotent (skips PR
 
 **File:** `release-flow-v4/pr-title-normalizer.yml` &nbsp;·&nbsp; **Calls:** `normalize-pr-title@v4`
 
-Normalizes contributor PR titles to Conventional Commits format (the release flow expects this shape). API-only via `pull_request_target` — no checkout. Useful even outside v4 (backportable to v3 repos).
+Normalizes contributor PR titles to Conventional Commits format (the release flow expects this shape). API-only via `pull_request_target` — no checkout. Skips pull requests from forks. Useful even outside v4 (backportable to v3 repos).
 
 **Required `package.json` scripts** — none.
 
@@ -414,7 +414,7 @@ Runs the OpenSSF Scorecard on `branch_protection_rule` events, weekly Monday 07:
 
 **File:** `security/cla.yml` &nbsp;·&nbsp; **Calls:** `reusable-cla.yml@v4`
 
-On every PR (including from forks), checks whether each commit author has signed the active CLA at the active version. The bot supports two scopes and resolves which applies on every run:
+On every PR, checks whether each commit author has signed the active CLA at the active version. The bot supports two scopes and resolves which applies on every run:
 
 - **Default scope** — the consumer repo has no `CLA.md` at the root. The bot reads the org-wide CLA from the ledger at `cla-versions/v<X.Y>.md`. One signature covers every consumer repo using the default, until the major.minor version is bumped.
 - **Override scope** — the consumer repo includes its own `CLA.md` with custom terms. The bot reads that text directly and parses the version from the file's header (`# … CLA — v1.0` → `v1.0`). On the **first signature** the bot bootstraps an immutable snapshot at `cla-versions/overrides/<owner>/<repo>/v<X.Y>.md`; on subsequent signatures it verifies the consumer's text still matches that snapshot. Editing the override's text without bumping the header version is detected as **drift** and rejected with a clear remediation message.
@@ -422,6 +422,8 @@ On every PR (including from forks), checks whether each commit author has signed
 Signatures are scoped per-CLA-text-hash. Signing the default v1.0 does _not_ cover override-repo v1.0 and vice versa — the override's text is a different agreement. Override signatures live at `signatures/<platform>/overrides/<owner>/<repo>/v<X.Y>/<shard>/<id>.json`; default signatures live at `signatures/<platform>/v<X.Y>/<shard>/<id>.json`.
 
 A contributor replies on the PR with the exact text `I have read and I agree to the CLA v<X.Y>`; the bot writes an immutable JSON signature record to the central ledger (private — `CLDMV/.cla-signatures`). Org members and configured bots are exempt.
+
+**Pull requests from forks** don't run the `cla` job, which holds the bot secrets. The template's second job, `cla-fork`, runs on `pull_request` for them, passes no `secrets:` block, and only reads. It passes when every commit author is exempt (a login in `exempt_users`, bots included, or the PR opener with an `OWNER` or `MEMBER` association; `exempt_users` is matched against the commit author login, which GitHub resolves from the commit's author email, so a match counts only when the commits by that login are verified for that account) or has posted the required sentence in a comment on the PR, and otherwise fails with an error and a job summary that quotes the sentence and names who still has to post it. A commit whose author isn't a GitHub account counts as unsigned. It writes no comment, status or ledger entry, and it can't read the private ledger, so a returning fork contributor posts the sentence again on each PR; the `cla` job's `issue_comment` run still records it in the ledger every time. The CLA isn't a required status in the rulesets, so a red fork check is visible but doesn't block merging. Because the workflow now also triggers on `pull_request`, keep `pull_request` allowed for `cla.yml` in the org event policy (it already is in the policy described in the prerequisites).
 
 The bot's acknowledgment comment on the PR is the contributor's receipt — it contains the `signature_id`, the scope, the CLA version, and the CLA SHA-256. Because the ledger is private, the comment is the only contributor-facing copy of the receipt.
 
@@ -480,6 +482,8 @@ The net effect: security updates ship via the hotfix lane without anyone clickin
 
 Auto-enables GitHub's "auto-merge" flag on PRs opened by org members (`author_association` ∈ MEMBER, OWNER, COLLABORATOR) against `next` or `hotfixes`, scoped to the standard branch-prefix conventions (`feat/`, `fix/`, `hotfix/`, `chore/`, `refactor/`, `docs/`, `ci/`, `perf/`, `test/`, `style/`). Removes the per-PR friction of clicking "Enable auto-merge" so the PR transitions to the merge queue as soon as the standard ruleset prerequisites (required approving review + `✅ Required PR Check`) are satisfied.
 
+Pull requests from forks are skipped.
+
 **Does NOT approve the PR.** The human-review gate stays intact — contrast with `dependabot-auto-merge` which bot-approves Dependabot bumps because they're mechanical. Member PRs still need a teammate's approval before the merge fires; this workflow only handles the "click the auto-merge button" step.
 
 **Default in v4: ON (opt-out).** Delete the workflow file if your team prefers each member to flip auto-merge on per-PR by hand.
@@ -511,7 +515,7 @@ Path-based PR labels. Uses the org-wide [`labeler.default.yml`](../../.github/la
 
 **Prereqs** — none. Optional `.github/labeler.yml` in the repo for per-repo path patterns.
 
-> ⚠️ The `pull_request_target` trigger runs in the context of the base branch. The reusable does NOT check out PR code — labeling is API-only.
+> ⚠️ The `pull_request_target` trigger runs in the context of the base branch. The reusable does NOT check out PR code — labeling is API-only. Pull requests from forks are skipped: the job runs only when the PR's head repository is this repository.
 
 ---
 
@@ -526,6 +530,8 @@ Posts a friendly welcome comment to first-time contributors on their first issue
 **Required secrets** — none required. **Optional**: pass `BOT_APP_CLIENT_ID` / `BOT_APP_PRIVATE_KEY` to post the welcome comment as your bot App instead of `github-actions[bot]`. Falls back to `GITHUB_TOKEN` if unset.
 
 **Prereqs** — none.
+
+The PR welcome is skipped for pull requests from forks (the job runs only when the PR's head repository is this repository); the issue welcome is unchanged.
 
 ---
 

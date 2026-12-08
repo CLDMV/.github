@@ -23,6 +23,7 @@ permissions:
 
 jobs:
     welcome:
+        if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/workflows/reusable-welcome.yml
         # Pass bot App credentials so the welcome comment is posted by the
         # CLDMV bot instead of github-actions[bot]. Falls back to GITHUB_TOKEN

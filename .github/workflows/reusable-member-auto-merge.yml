@@ -76,7 +76,7 @@ jobs:
         # Delimited match: a substring test would let CONTRIBUTOR match
         # inside FIRST_TIME_CONTRIBUTOR. An empty input falls back to the
         # action's own default (MEMBER,OWNER,COLLABORATOR).
-        if: ${{ github.event.pull_request.author_association != '' && contains(format(',{0},', inputs.allowed_associations || 'MEMBER,OWNER,COLLABORATOR'), format(',{0},', github.event.pull_request.author_association)) }}
+        if: ${{ (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.author_association != '' && contains(format(',{0},', inputs.allowed_associations || 'MEMBER,OWNER,COLLABORATOR'), format(',{0},', github.event.pull_request.author_association)) }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Create App token

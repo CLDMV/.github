@@ -400,15 +400,21 @@ jobs:
             - name: 🧪 Summary
               if: always()
               shell: bash
+              env:
+                  NODE_COUNT: ${{ steps.node.outputs.count }}
+                  YAML_COUNT: ${{ steps.yaml.outputs.count }}
+                  ACTIONLINT_COUNT: ${{ steps.actionlint.outputs.count }}
+                  ACTIONREFS_COUNT: ${{ steps.actionrefs.outputs.count }}
+                  STALEREFS_COUNT: ${{ steps.stalerefs.outputs.count }}
               # Render the overall pass/fail table at the top of $GITHUB_STEP_SUMMARY
               # and fail the job if any check failed. A "?" means the step never
               # produced an output — usually because checkout/setup failed.
               run: |
-                  node="${{ steps.node.outputs.count }}"
-                  yaml="${{ steps.yaml.outputs.count }}"
-                  al="${{ steps.actionlint.outputs.count }}"
-                  ar="${{ steps.actionrefs.outputs.count }}"
-                  stale="${{ steps.stalerefs.outputs.count }}"
+                  node="$NODE_COUNT"
+                  yaml="$YAML_COUNT"
+                  al="$ACTIONLINT_COUNT"
+                  ar="$ACTIONREFS_COUNT"
+                  stale="$STALEREFS_COUNT"
                   node="${node:-?}"
                   yaml="${yaml:-?}"
                   al="${al:-?}"
