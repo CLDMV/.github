@@ -414,7 +414,7 @@ Runs the OpenSSF Scorecard on `branch_protection_rule` events, weekly Monday 07:
 
 **File:** `security/cla.yml` &nbsp;·&nbsp; **Calls:** `reusable-cla.yml@v4`
 
-On every PR (including from forks), checks whether each commit author has signed the active CLA at the active version. The bot supports two scopes and resolves which applies on every run:
+On every PR, checks whether each commit author has signed the active CLA at the active version. The bot supports two scopes and resolves which applies on every run:
 
 - **Default scope** — the consumer repo has no `CLA.md` at the root. The bot reads the org-wide CLA from the ledger at `cla-versions/v<X.Y>.md`. One signature covers every consumer repo using the default, until the major.minor version is bumped.
 - **Override scope** — the consumer repo includes its own `CLA.md` with custom terms. The bot reads that text directly and parses the version from the file's header (`# … CLA — v1.0` → `v1.0`). On the **first signature** the bot bootstraps an immutable snapshot at `cla-versions/overrides/<owner>/<repo>/v<X.Y>.md`; on subsequent signatures it verifies the consumer's text still matches that snapshot. Editing the override's text without bumping the header version is detected as **drift** and rejected with a clear remediation message.
@@ -422,6 +422,8 @@ On every PR (including from forks), checks whether each commit author has signed
 Signatures are scoped per-CLA-text-hash. Signing the default v1.0 does _not_ cover override-repo v1.0 and vice versa — the override's text is a different agreement. Override signatures live at `signatures/<platform>/overrides/<owner>/<repo>/v<X.Y>/<shard>/<id>.json`; default signatures live at `signatures/<platform>/v<X.Y>/<shard>/<id>.json`.
 
 A contributor replies on the PR with the exact text `I have read and I agree to the CLA v<X.Y>`; the bot writes an immutable JSON signature record to the central ledger (private — `CLDMV/.cla-signatures`). Org members and configured bots are exempt.
+
+**Pull requests from forks** don't run the `cla` job, which holds the bot secrets. The template's second job, `cla-fork`, runs on `pull_request` for them, passes no `secrets:` block, and only reads. It passes when every commit author is exempt (a listed login, a bot account, or the PR opener with an `OWNER` or `MEMBER` association) or has posted the required sentence in a comment on the PR, and otherwise fails with an error and a job summary that quotes the sentence and names who still has to post it. A commit whose author isn't a GitHub account counts as unsigned. It writes no comment, status or ledger entry, and it can't read the private ledger, so a returning fork contributor posts the sentence again on each PR; the `cla` job's `issue_comment` run still records it in the ledger every time. The CLA isn't a required status in the rulesets, so a red fork check is visible but doesn't block merging. Because the workflow now also triggers on `pull_request`, keep `pull_request` allowed for `cla.yml` in the org event policy (it already is in the policy described in the prerequisites).
 
 The bot's acknowledgment comment on the PR is the contributor's receipt — it contains the `signature_id`, the scope, the CLA version, and the CLA SHA-256. Because the ledger is private, the comment is the only contributor-facing copy of the receipt.
 

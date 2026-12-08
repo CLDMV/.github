@@ -26,8 +26,19 @@
 # Records live in the central ledger repo (default: CLDMV/.cla-signatures)
 # as immutable JSON files. Org members are exempt via /orgs/{org}/members.
 #
+# Pull requests from forks never reach the `check` job: it runs on
+# pull_request_target for same-repo pull requests only. A fork pull request gets
+# `check-fork` instead, which runs on pull_request with the read-only
+# GITHUB_TOKEN and no secrets, and writes nothing (no comment, no status, no
+# ledger entry). It passes when every commit author is exempt or has posted the
+# required sentence on the pull request; the private ledger is not consulted, so
+# a returning contributor posts the sentence again on each pull request. The
+# `record` job still handles those comments and writes the ledger.
+#
 # Two secret pairs:
-#   - BOT_APP_CLIENT_ID / BOT_APP_PRIVATE_KEY: required; the general org bot
+#   - BOT_APP_CLIENT_ID / BOT_APP_PRIVATE_KEY: needed by `check` and `record`;
+#     the general org bot. Declared optional so the fork caller can omit the
+#     secrets block entirely.
 #   - CLA_BOT_APP_CLIENT_ID / CLA_BOT_APP_PRIVATE_KEY: optional override
 #     that, when both are set, takes precedence. Useful if you want a
 #     dedicated CLA-bot identity in the audit trail.
@@ -83,9 +94,9 @@ on:
                 description: "URL template for the publicly-readable copy of the default CLA. ${cla_version} expands to the effective version. Only used for the default scope; overrides link to the consumer's own CLA.md."
         secrets:
             BOT_APP_CLIENT_ID:
-                required: true
+                required: false
             BOT_APP_PRIVATE_KEY:
-                required: true
+                required: false
             CLA_BOT_APP_CLIENT_ID:
                 required: false
             CLA_BOT_APP_PRIVATE_KEY:
@@ -107,9 +118,10 @@ permissions:
 
 jobs:
     check:
-        # Runs on PR events (opened/synchronize/reopened/etc) — uses
-        # pull_request_target so fork PRs get full permissions + secrets.
-        if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository)
+        # Runs on pull_request_target events (opened/synchronize/reopened/etc)
+        # for pull requests whose head is in this repository. Fork pull
+        # requests are covered by `check-fork`, which holds no secrets.
+        if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Validate CLA bot credentials are paired
@@ -150,6 +162,25 @@ jobs:
                   ledger_platform: ${{ inputs.ledger_platform }}
                   public_cla_url_template: ${{ inputs.public_cla_url_template }}
                   github_token: ${{ steps.app-token.outputs.token }}
+
+    check-fork:
+        # Read-only check for pull requests from forks. Runs on pull_request, so
+        # the caller passes no secrets and the token is GITHUB_TOKEN. It writes
+        # nothing: no comment, no status, no ledger entry.
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        permissions:
+            contents: read
+            pull-requests: read
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        steps:
+            - name: CLA check (fork pull request)
+              uses: CLDMV/.github/.github/actions/community/jobs/cla-check-fork@v4
+              with:
+                  cla_version: ${{ inputs.cla_version }}
+                  cla_path: ${{ inputs.cla_path }}
+                  exempt_users: ${{ inputs.exempt_users }}
+                  required_text_template: ${{ inputs.required_text_template }}
+                  github_token: ${{ github.token }}
 
     record:
         # Runs on issue_comment events — no git checkout needed since the
