@@ -9,7 +9,7 @@
  * @fileoverview Pure decisions for the read-only CLA check on pull requests
  * from forks. The check has no ledger access, so a contributor's signature is
  * the acceptance sentence posted as a comment on this pull request. An author
- * passes when the account is exempt (a listed login, a bot account, or the
+ * passes when the account is exempt (a listed login, or the
  * pull request opener with an OWNER or MEMBER association read from the
  * payload) or has posted the required sentence. A commit whose author cannot
  * be resolved to a GitHub account counts as unsigned. Nothing here touches
@@ -91,10 +91,12 @@ export function collectAuthors(commits) {
 }
 
 /**
- * Whether an author needs no signature. Bots can't sign, so an account GitHub
- * reports as a Bot is exempt along with the listed logins. The opener is
- * exempt when GitHub's own association on the payload says OWNER or MEMBER;
- * a commit email never counts.
+ * Whether an author needs no signature. Only two things exempt an author: a
+ * login in the `exempt_users` list, or the pull request opener when GitHub's
+ * own association on the payload says OWNER or MEMBER. Neither the account
+ * type nor a commit email counts, so bots belong in `exempt_users`. The list is
+ * matched against the commit's author login, which GitHub resolves from the
+ * commit's author email.
  * @param {object} author - A commitIdentity() result.
  * @param {object} ctx
  * @param {string[]} ctx.exemptList
@@ -103,7 +105,7 @@ export function collectAuthors(commits) {
  * @returns {boolean}
  */
 export function isExempt(author, { exemptList, openerLogin = "", openerAssociation = "" }) {
-	if (exemptList.includes(author.login) || author.type === "Bot") return true;
+	if (exemptList.includes(author.login)) return true;
 	return author.login === openerLogin && EXEMPT_ASSOCIATIONS.has(openerAssociation);
 }
 
@@ -201,4 +203,27 @@ export function failureText({ result, requiredText, claVersion }) {
 		"A comment from a returning contributor is needed on each pull request; this check does not consult the signature ledger."
 	);
 	return { annotation, summary: lines.join("\n") };
+}
+
+/**
+ * A reason the check can't trust a listing it fetched, or null. A partial list
+ * of commits or comments could hide an author or a signature, so the check
+ * fails instead of judging it.
+ * @param {string} label - "commits" or "comments".
+ * @param {{ items: object[], rateLimitedOut?: boolean }} listing - A paginate() result.
+ * @param {number|undefined} expected - The count the pull request payload reports, when it has one.
+ * @param {number} cap - The most items the fetch is allowed to collect.
+ * @returns {string|null}
+ */
+export function listingProblem(label, listing, expected, cap) {
+	if (listing.rateLimitedOut) {
+		return `The ${label} listing stopped early because the API rate limit is nearly used up, so the check can't judge a partial list. Re-run it later.`;
+	}
+	if (Number.isInteger(expected) && listing.items.length < expected) {
+		return `The ${label} listing returned ${listing.items.length} of the ${expected} the pull request has, so the check can't judge a partial list.`;
+	}
+	if (listing.items.length >= cap) {
+		return `The ${label} listing reached its limit of ${cap}, so it may be incomplete and the check can't judge it.`;
+	}
+	return null;
 }

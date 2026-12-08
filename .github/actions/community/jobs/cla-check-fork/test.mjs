@@ -17,6 +17,7 @@ import {
 	evaluate,
 	failureText,
 	hasPosted,
+	listingProblem,
 	isExempt,
 	isForkPull,
 	normalizeVersion,
@@ -77,7 +78,8 @@ console.log("author set:");
 console.log("exemptions:");
 const author = (login, id, type = "User") => ({ login, id: String(id), type });
 eq("a listed login is exempt", isExempt(author("dependabot[bot]", 5), base), true);
-eq("a Bot account is exempt even when unlisted", isExempt(author("Copilot", 6, "Bot"), base), true);
+eq("a Bot account is not exempt unless listed", isExempt(author("Copilot", 6, "Bot"), base), false);
+eq("a Bot account in the exempt list is exempt", isExempt(author("Copilot", 6, "Bot"), { ...base, exemptList: ["Copilot"] }), true);
 eq("the opener with a MEMBER association is exempt", isExempt(author("outsider", 7), { ...base, openerAssociation: "MEMBER" }), true);
 eq("the opener with an OWNER association is exempt", isExempt(author("outsider", 7), { ...base, openerAssociation: "OWNER" }), true);
 eq(
@@ -155,12 +157,24 @@ console.log("failure text:");
 	);
 }
 
+console.log("partial listings:");
+eq("a complete listing is fine", listingProblem("commits", { items: [1, 2, 3] }, 3, 1000), null);
+eq("a listing with no expected count is fine", listingProblem("comments", { items: [1] }, undefined, 1000), null);
+eq(
+	"a rate-limited listing fails",
+	/rate limit/.test(listingProblem("commits", { items: [1], rateLimitedOut: true }, undefined, 1000)),
+	true
+);
+eq("a short listing fails", /returned 2 of the 5/.test(listingProblem("comments", { items: [1, 2] }, 5, 1000)), true);
+eq("a listing that hit its cap fails", /limit of 3/.test(listingProblem("commits", { items: [1, 2, 3] }, undefined, 3)), true);
+
 console.log("read-only guard:");
 {
 	const dir = path.dirname(fileURLToPath(import.meta.url));
 	const source = fs.readFileSync(path.join(dir, "action.mjs"), "utf8");
 	eq("action.mjs makes no write request", /"(POST|PUT|PATCH|DELETE)"/.test(source), false);
 	eq("action.mjs never posts a status", /\/statuses\//.test(source), false);
+	eq("action.mjs fails on a partial listing before evaluating", source.indexOf("listingProblem(") < source.indexOf("evaluate({"), true);
 }
 
 if (failures > 0) {

@@ -10,7 +10,15 @@
 import fs from "node:fs";
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api, paginate } from "../../../github/api/_api/core.mjs";
-import { evaluate, failureText, isForkPull, normalizeVersion, parseVersionFromCLAHeader, requiredTextFor } from "./fork.mjs";
+import {
+	evaluate,
+	failureText,
+	isForkPull,
+	listingProblem,
+	normalizeVersion,
+	parseVersionFromCLAHeader,
+	requiredTextFor
+} from "./fork.mjs";
 
 async function readConsumerCla({ token, owner, repo, path }) {
 	try {
@@ -53,10 +61,21 @@ try {
 	const requiredText = requiredTextFor(textTpl, claVersion);
 
 	const ctx = { token, owner, repo };
-	const [{ items: commits }, { items: comments }] = await Promise.all([
-		paginate(`/pulls/${pr.number}/commits`, { ...ctx, maxPages: 10 }),
-		paginate(`/issues/${pr.number}/comments`, { ...ctx, maxPages: 10 })
+	const maxPages = 10;
+	const [commitList, commentList] = await Promise.all([
+		paginate(`/pulls/${pr.number}/commits`, { ...ctx, maxPages }),
+		paginate(`/issues/${pr.number}/comments`, { ...ctx, maxPages })
 	]);
+	const problem =
+		listingProblem("commits", commitList, pr.commits, maxPages * 100) ||
+		listingProblem("comments", commentList, pr.comments, maxPages * 100);
+	if (problem) {
+		console.log(`::error::${problem}`);
+		appendSummary(`## ❌ CLA signature check could not run\n\n${problem}`);
+		process.exit(1);
+	}
+	const { items: commits } = commitList;
+	const { items: comments } = commentList;
 
 	const result = evaluate({
 		commits,

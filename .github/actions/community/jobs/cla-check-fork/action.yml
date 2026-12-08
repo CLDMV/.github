@@ -8,7 +8,7 @@
 #
 
 name: "CLA Check (fork pull requests)"
-description: "Read-only CLA check for a pull request from a fork, run on the pull_request event with the read-only GITHUB_TOKEN and no secrets. Resolves the active CLA version (the consumer repo's CLA.md header, else the cla_version input), then requires every commit author on the PR to be exempt or to have posted the required sentence in a comment on this PR. It writes nothing: no comment, no status, no ledger. Fails with an error and a job summary naming who still has to post the sentence."
+description: "Read-only CLA check for a pull request from a fork, run on the pull_request event with the read-only GITHUB_TOKEN and no secrets. Resolves the active CLA version (the consumer repo's CLA.md header, else the cla_version input), then requires every commit author on the PR to be exempt (a login in exempt_users, or the opener's own OWNER or MEMBER association) or to have posted the required sentence in a comment on this PR. It writes nothing: no comment, no status, no ledger. Fails with an error and a job summary naming who still has to post the sentence."
 
 inputs:
   cla_version:
@@ -21,7 +21,7 @@ inputs:
   exempt_users:
     required: false
     default: "cldmv-bot[bot],dependabot[bot],github-actions[bot],renovate[bot],copilot[bot],Copilot,copilot-swe-agent[bot]"
-    description: "Comma-separated logins that are always exempt"
+    description: "Comma-separated logins that are always exempt, bots included. Matched against the commit author login, which GitHub resolves from the commit's author email. Nothing else exempts an author except the pull request opener's own OWNER or MEMBER association."
   required_text_template:
     required: false
     default: "I have read and I agree to the CLA ${cla_version}"
