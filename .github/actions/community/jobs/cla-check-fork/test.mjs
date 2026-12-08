@@ -22,6 +22,7 @@ import {
 	isForkPull,
 	normalizeVersion,
 	parseVersionFromCLAHeader,
+	pullNumberFromRef,
 	requiredTextFor
 } from "./fork.mjs";
 
@@ -216,12 +217,21 @@ eq(
 	eq("exactly 250 commits is fine", listingProblem("commits", { items }, 1000, 250), null);
 }
 
+console.log("pull request number:");
+eq("a merge ref gives its number", pullNumberFromRef("refs/pull/42/merge"), 42);
+eq("a head ref is refused", pullNumberFromRef("refs/pull/42/head"), null);
+eq("a branch ref is refused", pullNumberFromRef("refs/heads/main"), null);
+eq("a missing ref is refused", pullNumberFromRef(undefined), null);
+eq("a zero number is refused", pullNumberFromRef("refs/pull/0/merge"), null);
+eq("trailing text is refused", pullNumberFromRef("refs/pull/42/merge/x"), null);
+
 console.log("read-only guard:");
 {
 	const dir = path.dirname(fileURLToPath(import.meta.url));
 	const source = fs.readFileSync(path.join(dir, "action.mjs"), "utf8");
 	eq("action.mjs makes no write request", /"(POST|PUT|PATCH|DELETE)"/.test(source), false);
 	eq("action.mjs never posts a status", /\/statuses\//.test(source), false);
+	eq("action.mjs builds API paths from the ref, not the event payload", /\$\{pr\.number\}\/(commits|comments)/.test(source), false);
 	eq("action.mjs fails on a partial listing before evaluating", source.indexOf("listingProblem(") < source.indexOf("evaluate({"), true);
 }
 
