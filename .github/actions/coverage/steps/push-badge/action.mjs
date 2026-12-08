@@ -130,10 +130,27 @@ try {
 				throw new Error("push-badge: the coverage index is not valid JSON");
 			}
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("push-badge: the coverage index is not an object");
-			for (const [key, value] of Object.entries(parsed)) {
-				if (typeof key !== "string" || !Array.isArray(value) || value.some((v) => typeof v !== "string")) {
-					const label = typeof key === "string" && key.startsWith(".") ? "<dot path>" : "<a source path>";
-					throw new Error(`push-badge: a coverage index entry is not a list of test file names (its key is ${label}).`);
+			// The index is @cldmv/vitest-runner's versioned function-level
+			// format. Key text from the parsed index is never echoed into an
+			// error message: a source path is labelled <a source path> (or
+			// <dot path>) and a function name <a function name> — only the
+			// expected shape is spelled out.
+			const EXPECTED_INDEX =
+				'{"version":1,"commit":"<sha or null>","files":{"<a source path>":{"<a function name>":["<test file names>"]}}}';
+			if (parsed.version !== 1) throw new Error(`push-badge: the coverage index must be a versioned function-level index: ${EXPECTED_INDEX}.`);
+			if (parsed.commit !== null && typeof parsed.commit !== "string") throw new Error(`push-badge: the coverage index's commit must be a sha string or null: ${EXPECTED_INDEX}.`);
+			if (!parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) {
+				throw new Error(`push-badge: the coverage index's files must be an object of per-source objects: ${EXPECTED_INDEX}.`);
+			}
+			for (const [file, funcs] of Object.entries(parsed.files)) {
+				const fileLabel = typeof file === "string" && file.startsWith(".") ? "<dot path>" : "<a source path>";
+				if (!funcs || typeof funcs !== "object" || Array.isArray(funcs)) {
+					throw new Error(`push-badge: the coverage index entry for ${fileLabel} is not an object of function names to test file lists: ${EXPECTED_INDEX}.`);
+				}
+				for (const [, files] of Object.entries(funcs)) {
+					if (!Array.isArray(files) || files.some((v) => typeof v !== "string")) {
+						throw new Error(`push-badge: the coverage index entry for ${fileLabel} has a function whose value is not a list of test file names: ${EXPECTED_INDEX}.`);
+					}
 				}
 			}
 			indexData = parsed;
