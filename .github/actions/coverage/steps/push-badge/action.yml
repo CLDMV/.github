@@ -19,7 +19,7 @@ inputs:
     required: false
     default: "coverage-index.json"
   index-max-bytes:
-    description: "Maximum size in bytes the coverage index may have. A larger index is refused instead of published. A function-level index for a very large repo can outgrow the default, so repos can raise it."
+    description: "Maximum size in bytes of the coverage index to publish. A larger index is skipped with a warning: the badge still publishes and the job passes, and the index already on the badges branch is left as it is."
     required: false
     default: "10485760"
   signing-key:

@@ -41,10 +41,25 @@ import { getInput, gitAuthEnv } from "../../../common/common/core.mjs";
 const git = (args, opts = {}) => execFileSync("git", args, opts);
 
 /**
+ * Warn that the coverage index is over the cap and won't be published. An
+ * oversized index is skipped, not an error: the badge still publishes and the
+ * coverage job stays green (CLDMV/.github#681). The cap exists so a huge index
+ * isn't committed to the badges branch on every run; whatever index the
+ * branch already holds is left as it is (its `commit` field says how old it is).
+ * @param {number} maxBytes - The index-size cap in bytes.
+ * @param {number} size - The index's size in bytes.
+ */
+function warnOverCap(maxBytes, size) {
+	console.log(
+		`::warning::push-badge: the coverage index is ${size} bytes, over the index-max-bytes cap of ${maxBytes}; publishing the badge without it. The index on the badges branch is left as it is.`
+	);
+}
+
+/**
  * Read the coverage index through ONE file descriptor: no
  * exists/stat-then-read race, and the size cap is enforced on the opened
- * file before any byte is read. Returns null for the two skip cases (no
- * such file; not a regular file) and throws for anything else.
+ * file before any byte is read. Returns null for the skip cases (no such
+ * file; not a regular file; over the cap) and throws for anything else.
  * @param {string} indexPath
  * @param {number} maxBytes - The index-size cap in bytes (the index-max-bytes input).
  * @returns {string | null}
@@ -68,18 +83,16 @@ function readIndexText(indexPath, maxBytes) {
 			return null;
 		}
 		if (st.size > maxBytes) {
-			throw new Error(
-				`push-badge: the coverage index exceeds the index-max-bytes cap of ${maxBytes} bytes (${st.size}); raise the cap with the index-max-bytes input.`
-			);
+			warnOverCap(maxBytes, st.size);
+			return null;
 		}
 		text = fs.readFileSync(fd, "utf8");
 	} finally {
 		if (fd !== undefined) fs.closeSync(fd);
 	}
 	if (Buffer.byteLength(text, "utf8") > maxBytes) {
-		throw new Error(
-			`push-badge: the coverage index exceeds the index-max-bytes cap of ${maxBytes} bytes (${Buffer.byteLength(text, "utf8")}); raise the cap with the index-max-bytes input.`
-		);
+		warnOverCap(maxBytes, Buffer.byteLength(text, "utf8"));
+		return null;
 	}
 	return text;
 }
@@ -136,11 +149,6 @@ try {
 		if (text === null) {
 			// the skip reason is printed by readIndexText
 		} else {
-			if (Buffer.byteLength(text, "utf8") > maxBytes) {
-				throw new Error(
-					`push-badge: the coverage index exceeds the index-max-bytes cap of ${maxBytes} bytes (${Buffer.byteLength(text, "utf8")}); raise the cap with the index-max-bytes input.`
-				);
-			}
 			let parsed;
 			try {
 				parsed = JSON.parse(text);

@@ -68,15 +68,17 @@ grep -q "not a regular file" "$W/out4b" || { echo "FAIL 4b msg"; cat "$W/out4b";
 [ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4b: the badges branch moved"; exit 1; }
 echo "ok 4b - directory at the index path skipped"
 
-# 4c. an oversized index → the cap error, before anything is read. The
-#     custom small limit pins the index-max-bytes input path (the file is
-#     over the old 1 MB default too, but the default is now 10 MB).
-d=$(mk e3); mkdir -p "$d/coverage"; head -c 1000001 /dev/zero | tr '\0' 'x' > "$d/coverage/coverage-index.json"
-tip_before=$(git --git-dir="$W/remote.git" rev-parse badges)
-if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=1000' >"$W/out4c" 2>&1; then echo "FAIL 4c"; exit 1; fi
-grep -q "exceeds the index-max-bytes cap of 1000 bytes" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
-[ "$(git --git-dir="$W/remote.git" rev-parse badges)" = "$tip_before" ] || { echo "FAIL 4c: the badges branch moved"; exit 1; }
-echo "ok 4c - oversized index refused"
+# 4c. an oversized index → skipped with a warning before anything is read;
+#     the badge still publishes and the step passes (#681). The custom small
+#     limit pins the index-max-bytes input path.
+d=$(mk e3); mkdir -p "$d/coverage"; head -c 1000001 /dev/zero | tr '\0' 'x' > "$d/coverage/coverage-index.json"; echo '{"x":"4c"}' > "$d/badge.json"
+index_before=$(git --git-dir="$W/remote.git" show badges:coverage-index.json 2>/dev/null || echo absent)
+run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=1000' >"$W/out4c" 2>&1 || { echo "FAIL 4c: step failed"; cat "$W/out4c"; exit 1; }
+grep -q "::warning::push-badge: the coverage index is 1000001 bytes, over the index-max-bytes cap of 1000" "$W/out4c" || { echo "FAIL 4c msg"; cat "$W/out4c"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" show badges:coverage.json)" = '{"x":"4c"}' ] || { echo "FAIL 4c: badge not published"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" show badges:coverage-index.json 2>/dev/null || echo absent)" = "$index_before" ] || { echo "FAIL 4c: the existing index changed"; exit 1; }
+[ "$(git --git-dir="$W/remote.git" log -1 --format=%s badges)" = "ci: update coverage badge" ] || { echo "FAIL 4c: commit message"; exit 1; }
+echo "ok 4c - oversized index skipped, badge published"
 
 # 5. tests failed → "tests failing" badge (no number) + index
 d=$(mk f); mkdir -p "$d/coverage"; echo '{"version":1,"commit":null,"files":{"src/b.mjs":{"u":["u.test.mjs"]}}}' > "$d/coverage/coverage-index.json"; rm "$d/badge.json"
