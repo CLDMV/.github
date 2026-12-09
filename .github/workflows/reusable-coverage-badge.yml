@@ -391,7 +391,10 @@ jobs:
                   name: coverage-summary
                   path: ${{ runner.temp }}/summary
                   if-no-files-found: warn
-                  retention-days: 1
+                  # Kept long enough that "Re-run failed jobs" on a red publish
+                  # job still finds it (#676): a re-run reads the earlier
+                  # attempt's artifacts by run id, but not once they expire.
+                  retention-days: 7
 
             - name: Upload coverage artifact
               if: ${{ !cancelled() && inputs.upload_coverage_artifact && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
@@ -416,8 +419,8 @@ jobs:
         steps:
             # A red run may have produced no summary at all — the download is
             # then a no-op and the failing badge publishes without data (#565).
-            # When the tests passed but no summary exists, compute-badge fails
-            # loudly on the missing file.
+            # When the tests passed but no summary arrived, the next step fails
+            # with what to do about it (#676).
             - name: Download coverage summary
               id: download
               continue-on-error: true
@@ -425,6 +428,19 @@ jobs:
               with:
                   name: coverage-summary
                   path: summary
+
+            # Re-running only this job reuses the coverage build's artifact
+            # from the earlier attempt. Once that artifact has expired (or the
+            # build never uploaded it) there is nothing to publish from, and
+            # only a re-run of all jobs rebuilds it. Coverage is never rebuilt
+            # here: this job holds the bot token and GPG key, so it runs no
+            # repo code.
+            - name: Check the coverage summary arrived
+              if: steps.download.outcome == 'failure' && needs.coverage-build.outputs.tests-failed != 'true'
+              shell: bash
+              run: |
+                  echo "::error title=Coverage summary missing::The coverage-summary artifact from the Coverage Build job could not be downloaded. It is kept for 7 days, so it has expired or was never uploaded. Use 'Re-run all jobs' to rebuild coverage and publish the badge."
+                  exit 1
 
             - name: Compute coverage badge JSON
               id: badge
