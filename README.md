@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.52.0 (December 2026)
+### Latest: v4.52.1 (December 2026)
 
-- **Fork pull requests get a read-only CLA check, and `pull_request_target` workflows skip them** — the labeler, title normalizer, member auto-merge, welcome, hotfix redirector, Dependabot recreate and CLA workflows only run on `pull_request_target` for PRs from branches in the repo itself. Fork PRs get a new CLA check on `pull_request` that holds no secrets and fails until every commit author has posted the CLA sentence. A repo gets the fork CLA check once its `cla.yml` is synced from the template.
-- [View full v4.52.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md)
+- **A failed coverage badge job can be re-run on its own** — the coverage-summary artifact is kept for 7 days instead of one, so "Re-run failed jobs" works on a red badge job the next day; when the artifact is gone, the job says so and points at "Re-run all jobs". The `mark-implemented-dev.yml` template and guides now say every v4 repo carries it.
+- [View full v4.52.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md)
 
 ### Recent Releases
 
+- **v4.52.0** (December 2026) — a read-only CLA check for fork pull requests, and `pull_request_target` workflows skip forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md))
 - **v4.51.2** (December 2026) — the coverage badge job accepts vitest-runner's versioned coverage index, capped at 10 MB by default ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md))
 - **v4.51.1** (December 2026) — org members aren't asked to sign the CLA on release PRs; GitHub's merge commits count as the merger's own again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md))
 - **v4.51.0** (December 2026) — issues resolved on `dev` get `status: implemented - dev`, and mark-implemented never moves an issue backwards ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md))
-- **v4.50.3** (December 2026) — the embedded-tests token covers only the repositories it clones, and the release composites load from `@v4` again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.50.3.md))
 
 ## 📋 Quick Start
 
