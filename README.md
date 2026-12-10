@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.52.1 (December 2026)
+### Latest: v4.53.0 (December 2026)
 
-- **A failed coverage badge job can be re-run on its own** — the coverage-summary artifact is kept for 7 days instead of one, so "Re-run failed jobs" works on a red badge job the next day; when the artifact is gone, the job says so and points at "Re-run all jobs". The `mark-implemented-dev.yml` template and guides now say every v4 repo carries it.
-- [View full v4.52.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md)
+- **The coverage badge job reads vitest-runner 2.0's coverage index** — push-badge accepts the version 2 index (`granularity` function or file, `paths` full or a compact `table`) next to version 1, with the same structural checks, so repos can move to vitest-runner 2.0 without their badge job failing. This repo's own dev dependencies and docs-site gems also pick up security patches.
+- [View full v4.53.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md)
 
 ### Recent Releases
 
+- **v4.52.1** (December 2026) — a failed coverage badge job can be re-run on its own, and `mark-implemented-dev.yml` is documented as part of every v4 repo ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md))
 - **v4.52.0** (December 2026) — a read-only CLA check for fork pull requests, and `pull_request_target` workflows skip forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md))
 - **v4.51.2** (December 2026) — the coverage badge job accepts vitest-runner's versioned coverage index, capped at 10 MB by default ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md))
 - **v4.51.1** (December 2026) — org members aren't asked to sign the CLA on release PRs; GitHub's merge commits count as the merger's own again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md))
-- **v4.51.0** (December 2026) — issues resolved on `dev` get `status: implemented - dev`, and mark-implemented never moves an issue backwards ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.0.md))
 
 ## 📋 Quick Start
 

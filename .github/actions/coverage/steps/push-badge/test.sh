@@ -125,8 +125,9 @@ run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverag
 [ "$(git --git-dir="$W/remote.git" show badges:coverage-index.json)" = "$(cat "$d/coverage/coverage-index.json")" ] || { echo "FAIL 9: not byte-for-byte"; git --git-dir="$W/remote.git" show badges:coverage-index.json; exit 1; }
 echo "ok 9 - v1 index published byte-for-byte equal after re-serialization"
 
-# 10. wrong version → rejected, naming the expected format, no key text echoed
-d=$(mk k); mkdir -p "$d/coverage"; echo '{"version":2,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
+# 10. unknown version → rejected, naming the expected format, no key text echoed
+#     (version 2 is accepted since #683; see 15-22)
+d=$(mk k); mkdir -p "$d/coverage"; echo '{"version":3,"commit":null,"files":{"src/a.mjs":{"t":["t.test.mjs"]}}}' > "$d/coverage/coverage-index.json"
 if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out10" 2>&1; then echo "FAIL 10"; exit 1; fi
 grep -q 'must be a versioned function-level index' "$W/out10" || { echo "FAIL 10 msg"; cat "$W/out10"; exit 1; }
 ! grep -q "src/a.mjs" "$W/out10" || { echo "FAIL 10: key text echoed"; exit 1; }
@@ -160,5 +161,43 @@ grep -q 'index-max-bytes must be a positive integer (got "abc")' "$W/out14a" || 
 if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' 'INPUT_INDEX-MAX-BYTES=0' >"$W/out14b" 2>&1; then echo "FAIL 14b"; exit 1; fi
 grep -q 'index-max-bytes must be a positive integer (got "0")' "$W/out14b" || { echo "FAIL 14b msg"; cat "$W/out14b"; exit 1; }
 echo "ok 14 - non-integer and non-positive limits rejected"
+
+# 15-17. version 2 in each of its three combinations → accepted and
+#     published byte-for-byte equal after re-serialization (#683)
+pass_v2() { # $1 case id, $2 index json
+  local d; d=$(mk "v2-$1"); mkdir -p "$d/coverage"; printf '%s' "$2" > "$d/coverage/coverage-index.json"
+  run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out$1" 2>&1 || { echo "FAIL $1"; cat "$W/out$1"; exit 1; }
+  [ "$(git --git-dir="$W/remote.git" show badges:coverage-index.json)" = "$2" ] || { echo "FAIL $1: not byte-for-byte"; git --git-dir="$W/remote.git" show badges:coverage-index.json; exit 1; }
+}
+pass_v2 15 '{"version":2,"commit":"abc123","granularity":"function","paths":"table","tests":["tests/a.test.vitest.mjs","tests/b.test.vitest.mjs"],"files":{"src/lib/x.mjs":{"fnOne":[0,1],"fnTwo":[]},".hidden/c.mjs":{"h":[1]}}}'
+echo "ok 15 - v2 function/table index published"
+pass_v2 16 '{"version":2,"commit":null,"granularity":"file","paths":"full","files":{"src/lib/x.mjs":["tests/a.test.vitest.mjs"],"src/y.mjs":[]}}'
+echo "ok 16 - v2 file/full index published"
+pass_v2 17 '{"version":2,"commit":"def456","granularity":"file","paths":"table","tests":["tests/a.test.vitest.mjs"],"files":{"src/lib/x.mjs":[0],"src/y.mjs":[]}}'
+echo "ok 17 - v2 file/table index published"
+
+# 18. a v1 index that names its (only) combination → accepted
+pass_v2 18 '{"version":1,"commit":null,"granularity":"function","paths":"full","files":{"src/a.mjs":{"t":["t.test.mjs"]}}}'
+echo "ok 18 - v1 index with granularity/paths fields published"
+
+# 19-24. malformed v2 indexes → rejected, without echoing key text
+reject_v2() { # $1 case id, $2 index json, $3 expected message fragment
+  local d; d=$(mk "bad-$1"); mkdir -p "$d/coverage"; printf '%s' "$2" > "$d/coverage/coverage-index.json"
+  if run "$d" 'INPUT_BADGE-FILENAME=coverage.json' 'INPUT_INDEX-PATH=coverage/coverage-index.json' >"$W/out$1" 2>&1; then echo "FAIL $1: accepted"; exit 1; fi
+  grep -qF "$3" "$W/out$1" || { echo "FAIL $1 msg"; cat "$W/out$1"; exit 1; }
+  ! grep -q "src/secret" "$W/out$1" || { echo "FAIL $1: key text echoed"; exit 1; }
+}
+reject_v2 19 '{"version":2,"commit":null,"granularity":"function","paths":"table","tests":["t.test.mjs"],"files":{"src/secret.mjs":{"f":[1]}}}' "has a function whose value is not a list of indexes into tests"
+echo "ok 19 - table index out of range rejected"
+reject_v2 20 '{"version":2,"commit":null,"granularity":"file","paths":"table","files":{"src/secret.mjs":[0]}}' "tests must be a list of test file names when paths is table"
+echo "ok 20 - table index without tests rejected"
+reject_v2 21 '{"version":2,"commit":null,"granularity":"line","paths":"full","files":{"src/secret.mjs":["t.test.mjs"]}}' 'granularity must be "function" or "file"'
+echo "ok 21 - unknown granularity rejected"
+reject_v2 22 '{"version":2,"commit":null,"granularity":"file","paths":"full","files":{"src/secret.mjs":{"f":["t.test.mjs"]}}}' "is not a list of test file names"
+echo "ok 22 - file granularity with an object entry rejected"
+reject_v2 23 '{"version":2,"commit":null,"granularity":"function","paths":"full","files":{"src/secret.mjs":{"f":["t.test.mjs"]}}}' "function granularity with full paths is a version 1 index"
+echo "ok 23 - v2 function/full rejected"
+reject_v2 24 '{"version":1,"commit":null,"paths":"table","tests":["t.test.mjs"],"files":{"src/secret.mjs":{"f":[0]}}}' "a version 1 coverage index has full test paths"
+echo "ok 24 - v1 index claiming a path table rejected"
 
 echo "all push-badge e2e checks passed"
