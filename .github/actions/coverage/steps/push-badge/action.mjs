@@ -12,7 +12,8 @@
  *
  * Optionally publishes the repo's coverage index next to it (`index-path` →
  * `index-filename`, CLDMV/.github#540), in the same commit. A repo that
- * doesn't produce the index is skipped silently.
+ * doesn't produce the index is skipped silently. Versions 1 and 2 of
+ * vitest-runner's index are accepted (#683); see validateIndex.
  *
  * `tests-failed: true` publishes a `tests failing` badge with no percentage
  * in place of the computed one (CLDMV/.github#565): a failing run's coverage
@@ -85,6 +86,79 @@ function readIndexText(indexPath, maxBytes) {
 }
 
 
+/**
+ * The index shapes @cldmv/vitest-runner writes, spelled out for error
+ * messages. Version 1 is function granularity with full test paths; version 2
+ * adds `granularity` (function | file) and `paths` (full | table) and covers
+ * the other three combinations (CLDMV/.github#683). With `table`, the lists
+ * hold indexes into a top-level `tests` array.
+ */
+const EXPECTED_INDEX = [
+	'{"version":1,"commit":"<sha or null>","files":{"<a source path>":{"<a function name>":["<test file names>"]}}}',
+	'{"version":2,"commit":"<sha or null>","granularity":"function","paths":"table","tests":["<test file names>"],"files":{"<a source path>":{"<a function name>":[<indexes into tests>]}}}',
+	'{"version":2,"commit":"<sha or null>","granularity":"file","paths":"full","files":{"<a source path>":["<test file names>"]}}',
+	'{"version":2,"commit":"<sha or null>","granularity":"file","paths":"table","tests":["<test file names>"],"files":{"<a source path>":[<indexes into tests>]}}'
+].join(" or ");
+
+/**
+ * Validate a parsed coverage index against the shapes in EXPECTED_INDEX and
+ * throw on anything else. Key text from the index is never echoed into an
+ * error message: a source path is labelled <a source path> (or <dot path>)
+ * and only the expected shapes are spelled out.
+ * @param {unknown} parsed - The parsed index.
+ * @returns {void}
+ */
+function validateIndex(parsed) {
+	const fail = (what) => {
+		throw new Error(`push-badge: ${what}: ${EXPECTED_INDEX}.`);
+	};
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("push-badge: the coverage index is not an object");
+	if (parsed.version !== 1 && parsed.version !== 2) fail("the coverage index must be a versioned function-level index (version 1) or a version 2 index");
+	if (parsed.commit !== null && typeof parsed.commit !== "string") fail("the coverage index's commit must be a sha string or null");
+	let granularity;
+	let paths;
+	if (parsed.version === 1) {
+		// Indexes written before vitest-runner 2.0 carry neither field.
+		if (parsed.granularity !== undefined && parsed.granularity !== "function") fail("a version 1 coverage index has function granularity");
+		if (parsed.paths !== undefined && parsed.paths !== "full") fail("a version 1 coverage index has full test paths");
+		granularity = "function";
+		paths = "full";
+	} else {
+		granularity = parsed.granularity;
+		paths = parsed.paths;
+		if (granularity !== "function" && granularity !== "file") fail('a version 2 coverage index\'s granularity must be "function" or "file"');
+		if (paths !== "full" && paths !== "table") fail('a version 2 coverage index\'s paths must be "full" or "table"');
+		if (granularity === "function" && paths === "full") fail("function granularity with full paths is a version 1 index");
+	}
+	let testCount = 0;
+	if (paths === "table") {
+		if (!Array.isArray(parsed.tests) || parsed.tests.some((v) => typeof v !== "string")) fail("the coverage index's tests must be a list of test file names when paths is table");
+		testCount = parsed.tests.length;
+	}
+	const validList = (list) =>
+		Array.isArray(list) &&
+		(paths === "table"
+			? list.every((v) => Number.isInteger(v) && v >= 0 && v < testCount)
+			: list.every((v) => typeof v === "string"));
+	const listShape = paths === "table" ? "a list of indexes into tests" : "a list of test file names";
+	if (!parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) {
+		fail(`the coverage index's files must be an object of per-source ${granularity === "function" ? "objects" : "lists"}`);
+	}
+	for (const [file, entry] of Object.entries(parsed.files)) {
+		const fileLabel = file.startsWith(".") ? "<dot path>" : "<a source path>";
+		if (granularity === "file") {
+			if (!validList(entry)) fail(`the coverage index entry for ${fileLabel} is not ${listShape}`);
+			continue;
+		}
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+			fail(`the coverage index entry for ${fileLabel} is not an object of function names to test file lists`);
+		}
+		for (const list of Object.values(entry)) {
+			if (!validList(list)) fail(`the coverage index entry for ${fileLabel} has a function whose value is not ${listShape}`);
+		}
+	}
+}
+
 /** Read the standard GitHub Actions environment input. */
 export const FAILING_BADGE = Object.freeze({ schemaVersion: 1, label: "coverage", message: "tests failing", color: "red" });
 
@@ -147,30 +221,7 @@ try {
 			} catch {
 				throw new Error("push-badge: the coverage index is not valid JSON");
 			}
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("push-badge: the coverage index is not an object");
-			// The index is @cldmv/vitest-runner's versioned function-level
-			// format. Key text from the parsed index is never echoed into an
-			// error message: a source path is labelled <a source path> (or
-			// <dot path>) and a function name <a function name> — only the
-			// expected shape is spelled out.
-			const EXPECTED_INDEX =
-				'{"version":1,"commit":"<sha or null>","files":{"<a source path>":{"<a function name>":["<test file names>"]}}}';
-			if (parsed.version !== 1) throw new Error(`push-badge: the coverage index must be a versioned function-level index: ${EXPECTED_INDEX}.`);
-			if (parsed.commit !== null && typeof parsed.commit !== "string") throw new Error(`push-badge: the coverage index's commit must be a sha string or null: ${EXPECTED_INDEX}.`);
-			if (!parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) {
-				throw new Error(`push-badge: the coverage index's files must be an object of per-source objects: ${EXPECTED_INDEX}.`);
-			}
-			for (const [file, funcs] of Object.entries(parsed.files)) {
-				const fileLabel = typeof file === "string" && file.startsWith(".") ? "<dot path>" : "<a source path>";
-				if (!funcs || typeof funcs !== "object" || Array.isArray(funcs)) {
-					throw new Error(`push-badge: the coverage index entry for ${fileLabel} is not an object of function names to test file lists: ${EXPECTED_INDEX}.`);
-				}
-				for (const [, files] of Object.entries(funcs)) {
-					if (!Array.isArray(files) || files.some((v) => typeof v !== "string")) {
-						throw new Error(`push-badge: the coverage index entry for ${fileLabel} has a function whose value is not a list of test file names: ${EXPECTED_INDEX}.`);
-					}
-				}
-			}
+			validateIndex(parsed);
 			indexData = parsed;
 			publishIndex = true;
 			console.log(`Coverage index found at ${indexPath}; publishing it as ${indexFile}.`);
