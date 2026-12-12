@@ -655,6 +655,8 @@ Some v4 repos have no Node code at all: k3s manifests, shell scripts, org config
 
 The repo still needs a `package.json` carrying `name` and `version`, because the release flow reads and bumps the version there. A metadata-only one (no scripts, no dependencies, no lockfile) is enough. The install step recognizes it and skips the install. Every input defaults to `true`, so existing callers don't change.
 
+**Python repos.** A repo whose code is Python sets `node_project: false` the same way and adds `python_test_command` to `ci.yml`, e.g. `python_test_command: "python3 -m unittest discover -s tests"`. A `🐍 Python Tests` job then runs it once on Linux, and `✅ Required PR Check` reports its result instead of passing with the "No Node project" message. Pin the interpreter with `python_version` (default `3.x`, the newest stable release) and set `python_install_command` if the tests need packages. Docs-only changes and master syncs skip the job. An existing `ci.yml` only needs the inputs added.
+
 ---
 
 ## Secrets Summary

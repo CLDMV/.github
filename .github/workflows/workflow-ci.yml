@@ -27,8 +27,13 @@ on:
                 description: "true if `next` / `hotfixes` was just force-synced to master (head SHA matches the default branch). Callers should green-light their Required PR Check when this is true — there's no diff to test, no PR to gate."
                 value: ${{ jobs.sync-gate.outputs.is_master_sync }}
             no_node:
-                description: "true when the caller set `node_project: false`. The Node chain (ci, type-check, lint-format, coverage, summary) did not run. Callers should green-light their Required PR Check when this is true."
-                value: ${{ jobs.commit-subjects.outputs.ok == 'false' && 'false' || jobs.paths-gate.outputs.no_node }}
+                description: "true when the caller set `node_project: false`. The Node chain (ci, type-check, lint-format, coverage, summary) did not run. Callers should green-light their Required PR Check when this is true. Always false when `python_test_command` is set, so the check mirrors the Python Tests result."
+                # With a Python command there is a test result to report, and the
+                # caller's Required PR Check passes on no_node=true before it
+                # looks at the CI result. Reporting false here makes it fall
+                # through to that result (#688). The Node chain still skips:
+                # its jobs read the paths-gate output, not this one.
+                value: ${{ (jobs.commit-subjects.outputs.ok == 'false' || inputs.python_test_command != '') && 'false' || jobs.paths-gate.outputs.no_node }}
         inputs:
             node_project:
                 required: false
@@ -211,6 +216,23 @@ on:
                 default: "development"
                 description: "Environment for tests (affects NODE_ENV and NODE_OPTIONS
                     --conditions flag)"
+
+            # ── Python tests (opt-in) ──────────────────────────────────────────
+            python_test_command:
+                required: false
+                type: string
+                default: ""
+                description: "Optional Python test command (e.g. `python3 -m unittest discover -s tests`). When set, a 🐍 Python Tests job runs it once on Linux, also with `node_project: false`. Its failure fails CI, so the caller's Required PR Check goes red. Skipped for docs-only changes and master syncs like the Node jobs. Empty (default) = no Python job."
+            python_version:
+                required: false
+                type: string
+                default: "3.x"
+                description: "Python version for the Python Tests job, as actions/setup-python takes it (e.g. 3.12, 3.12.16). Default 3.x = the newest stable 3 release."
+            python_install_command:
+                required: false
+                type: string
+                default: ""
+                description: "Optional command run before the Python tests to install what they need (e.g. `python3 -m pip install -r requirements-dev.txt`). Empty (default) = nothing to install."
 
             # ── Type check ─────────────────────────────────────────────────────
             type_check_command:
@@ -705,6 +727,53 @@ jobs:
                   test-command: ${{ inputs.browser_test_command }}
                   package-manager: ${{ steps.pm.outputs.package-manager }}
                   environment: ${{ inputs.test_environment }}
+
+    # Python tests, once per run on Linux (#688). Opt-in: skipped unless
+    # `python_test_command` is set. Docs-only changes, master syncs and bump
+    # commits skip it like the Node jobs, but `node_project: false` doesn't:
+    # a Python repo has no Node project, and this is the job that tests it. A
+    # failure fails this reusable's result, and the `no_node` output reports
+    # false when the command is set, so the caller's `✅ Required PR Check`
+    # mirrors that result without a caller change.
+    python-test:
+        name: "🐍 Python Tests"
+        needs: [sync-gate, paths-gate, commit-gate]
+        if: |
+            !cancelled() &&
+            inputs.python_test_command != '' &&
+            needs.commit-gate.outputs.should_skip != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.sync-gate.outputs.is_master_sync != 'true'
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            - name: Setup Python
+              uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+              with:
+                  python-version: ${{ inputs.python_version }}
+
+            - name: Install dependencies
+              if: inputs.python_install_command != ''
+              shell: bash
+              env:
+                  CMD: ${{ inputs.python_install_command }}
+              run: |
+                  echo "▶ $CMD"
+                  eval "$CMD"
+
+            - name: Run Python tests
+              shell: bash
+              env:
+                  CMD: ${{ inputs.python_test_command }}
+              run: |
+                  echo "▶ $CMD"
+                  eval "$CMD"
 
     # Extra OS build check (#585). Opt-in: skipped unless `extra_build_os` lists
     # runner labels. One job per OS on the latest LTS Node, using the same
