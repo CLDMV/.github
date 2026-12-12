@@ -234,6 +234,18 @@
 		"aliases": []
 	},
 	{
+		"name": "release: blocker",
+		"color": "b60205",
+		"description": "Has to be fixed before the next release",
+		"aliases": []
+	},
+	{
+		"name": "release: deferred",
+		"color": "c5def5",
+		"description": "Known, not fixed in the next release; planned for after it",
+		"aliases": []
+	},
+	{
 		"name": "release",
 		"color": "0075ca",
 		"description": "Marks a pull request as a pending release — merge to publish a new version",
