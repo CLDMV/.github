@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.53.0 (December 2026)
+### Latest: v4.54.0 (December 2026)
 
-- **The coverage badge job reads vitest-runner 2.0's coverage index** — push-badge accepts the version 2 index (`granularity` function or file, `paths` full or a compact `table`) next to version 1, with the same structural checks, so repos can move to vitest-runner 2.0 without their badge job failing. This repo's own dev dependencies and docs-site gems also pick up security patches.
-- [View full v4.53.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md)
+- **CI can test Python repos** — set `python_test_command` in `ci.yml` and a `🐍 Python Tests` job runs it on Linux, with `python_version` and an optional `python_install_command`. It works in repos with `node_project: false` too, and a failing run fails `✅ Required PR Check`. Off by default.
+- [View full v4.54.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md)
 
 ### Recent Releases
 
+- **v4.53.0** (December 2026) — the coverage badge job accepts vitest-runner 2.0's version 2 coverage index, plus dev-dependency and docs-gem security patches ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md))
 - **v4.52.1** (December 2026) — a failed coverage badge job can be re-run on its own, and `mark-implemented-dev.yml` is documented as part of every v4 repo ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md))
 - **v4.52.0** (December 2026) — a read-only CLA check for fork pull requests, and `pull_request_target` workflows skip forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md))
 - **v4.51.2** (December 2026) — the coverage badge job accepts vitest-runner's versioned coverage index, capped at 10 MB by default ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md))
-- **v4.51.1** (December 2026) — org members aren't asked to sign the CLA on release PRs; GitHub's merge commits count as the merger's own again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.1.md))
 
 ## 📋 Quick Start
 

@@ -225,6 +225,12 @@ jobs:
             # lint/format, coverage). `required-check` below still posts a passing
             # ✅ Required PR Check. Leave it out (default true) for Node repos.
             # node_project: false
+            # Python tests, off by default. Set the command and a 🐍 Python Tests job
+            # runs it once on Linux, with or without `node_project: false`, and
+            # `required-check` below reports its result.
+            # python_test_command: "python3 -m unittest discover -s tests"
+            # python_version: "3.12" # default "3.x", the newest stable 3 release
+            # python_install_command: "python3 -m pip install -r requirements-dev.txt"
             # Globs that should NOT trigger the heavy CI matrix. When every changed
             # file matches one of these, `docs_only=true` flows out of the reusable
             # and `required-check` below posts a green Required PR Check without
