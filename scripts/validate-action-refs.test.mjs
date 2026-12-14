@@ -24,7 +24,9 @@
 //   - a depth-1, no-tags clone (CI's checkout) gets the same answers;
 //   - a full clone stays full, and its tags and refs are untouched;
 //   - an unreachable origin fails once, not once per line;
-//   - an origin that isn't CLDMV/.github (a fork) is ignored;
+//   - an origin that isn't CLDMV/.github (a fork) is ignored, and the
+//     origin URL forms that are CLDMV/.github are recognised;
+//   - Ctrl-C during a fetch stops the run with 130 and no finding;
 //   - an input only the working-tree copy of an action declares warns;
 //   - without an origin remote, the fallback URL is used;
 //   - outside a git checkout the check is skipped with a notice.
@@ -224,12 +226,16 @@ console.log("unreachable origin:");
 	git(cut, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
 	const gone = path.join(cut, "does-not-exist");
 	git(cut, "remote", "set-url", "origin", gone);
-	const r = run(cut, ["CLDMV/.github/.github/actions/old@v4", "CLDMV/.github/.github/actions/new@v4"], [], {
-		VALIDATE_ACTION_REFS_SELF_URL: gone
-	});
+	const r = run(
+		cut,
+		["CLDMV/.github/.github/actions/old@v4", "CLDMV/.github/.github/actions/new@v4", `CLDMV/.github/.github/actions/old@${shaA}`],
+		[],
+		{ VALIDATE_ACTION_REFS_SELF_URL: gone }
+	);
 	const errors = r.out.match(/::error .*/g) || [];
 	ok("fails", r.code === 1, r.out);
-	ok("with one fetch-failed finding for the ref", errors.length === 1 && /fetch-failed/.test(errors[0]), r.out);
+	ok("with one fetch-failed finding per ref, not per line", errors.length === 2 && errors.every((e) => /\[fetch-failed\]/.test(e)), r.out);
+	ok("a SHA pin it couldn't fetch isn't called unknown", !/unknown-ref/.test(r.out), r.out);
 	fs.rmSync(cut, { recursive: true, force: true });
 }
 
@@ -266,6 +272,53 @@ console.log("inputs:");
 	ok("an input v4's copy doesn't declare passes", res.status === 0, out);
 	ok("with an input-not-on-ref warning", /::warning .*\[input-not-on-ref\].*extra/.test(out), out);
 	write(full, ".github/actions/old/action.yml", action("old"));
+}
+
+console.log("Ctrl-C:");
+{
+	// A git that's interrupted while fetching, the way Ctrl-C hits the whole
+	// process group. The run must stop with 130, not report a finding.
+	write(upstream, ".github/actions/late/action.yml", action("late"));
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "D");
+	const shaD = git(upstream, "rev-parse", "HEAD");
+	const bin = tmp("bin");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(bin, "git", `#!/bin/bash\nfor a in "$@"; do [ "$a" = fetch ] && kill -INT $$; done\nexec ${realGit} "$@"\n`);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	write(full, ".github/actions/late/action.yml", action("late"));
+	const r = run(full, [`CLDMV/.github/.github/actions/late@${shaD}`], [], { PATH: `${bin}:${process.env.PATH}` });
+	ok("stops with exit 130", r.code === 130, r.out);
+	ok("without a finding", !/::error /.test(r.out), r.out);
+	ok("and leaves no scratch refs", git(full, "for-each-ref", "refs/validate-action-refs") === "");
+	fs.rmSync(path.join(full, ".github/actions/late"), { recursive: true, force: true });
+	fs.rmSync(bin, { recursive: true, force: true });
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("origin URLs:");
+{
+	const isSelf = (url) => execFileSync(process.execPath, [script, "--is-self-url", url], { encoding: "utf8" }).trim() === "true";
+	for (const url of [
+		"https://github.com/CLDMV/.github.git",
+		"https://github.com/CLDMV/.github",
+		"https://github.com/cldmv/.github/",
+		"https://x-access-token:abc@github.com/CLDMV/.github.git",
+		"git@github.com:CLDMV/.github.git",
+		"ssh://git@github.com/CLDMV/.github.git",
+		"ssh://git@ssh.github.com:443/CLDMV/.github.git"
+	]) {
+		ok(`${url} is CLDMV/.github`, isSelf(url));
+	}
+	for (const url of [
+		"git@gitlab.example.com:cldmv/.github.git",
+		"/home/me/mirrors/cldmv/.github",
+		"https://github.com/someone/.github.git",
+		"https://github.com/CLDMV/.github-fork.git",
+		"https://notgithub.com/CLDMV/.github.git"
+	]) {
+		ok(`${url} isn't`, !isSelf(url));
+	}
 }
 
 console.log("no origin remote:");

@@ -21,8 +21,9 @@
  *    `@v4` fails at job setup until a release moves v4 (#705). A commit-SHA
  *    pin is checked the same way, and gets a warning once the v4 tag has
  *    the path too, so it's switched back to `@v4`. Refs are read from
- *    origin (GitHub without one) into a scratch ref namespace that's deleted
- *    after the run; local tags and branches are never moved, and fetches
+ *    CLDMV/.github (origin when that's what origin is, else GitHub) into a
+ *    scratch ref namespace that's deleted at the end of the run, Ctrl-C
+ *    included; local tags and branches are never moved, and fetches
  *    are depth 1 only in a clone that's shallow already. See
  *    docs/conventions/new-internal-actions.md.
  *
@@ -39,7 +40,18 @@
 
 import { readFileSync, existsSync, appendFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { execSync, execFileSync } from "node:child_process";
+import { execSync, execFileSync, spawnSync } from "node:child_process";
+
+/** Is `url` a GitHub URL for CLDMV/.github (https, ssh, ssh.github.com:443; .git and a trailing slash optional)? */
+export function isSelfUrl(url) {
+	return /^(?:(?:https?|ssh|git):\/\/(?:[^@/]+@)?|[^@/\s]+@)(?:ssh\.)?github\.com(?::\d+)?[/:]cldmv\/\.github(?:\.git)?\/?$/i.test(url);
+}
+
+// `node validate-action-refs.mjs --is-self-url <url>` prints the match (the tests use it).
+if (process.argv[2] === "--is-self-url") {
+	console.log(isSelfUrl(process.argv[3] ?? ""));
+	process.exit(0);
+}
 
 const REPO_ROOT = process.env.VALIDATE_ACTION_REFS_ROOT
 	? resolve(process.env.VALIDATE_ACTION_REFS_ROOT)
@@ -109,7 +121,7 @@ function extractUsesBlocks(file) {
 function resolveRef(uses, _) {
 	// Self-repo absolute: CLDMV/.github/.github/actions/foo@v3
 	const selfMatch = uses.match(/^([\w-]+\/[\w.-]+)\/\.github\/actions\/([\w./-]+)@(.+)$/);
-	if (selfMatch && selfMatch[1] === SELF_REPO) {
+	if (selfMatch && selfMatch[1].toLowerCase() === SELF_REPO.toLowerCase()) {
 		return {
 			local: join(REPO_ROOT, ".github", "actions", selfMatch[2], "action.yml"),
 			self: { kind: "action", path: `.github/actions/${selfMatch[2].replace(/\/+$/, "")}`, ref: selfMatch[3] }
@@ -118,7 +130,7 @@ function resolveRef(uses, _) {
 	// Self-repo workflow ref: CLDMV/.github/.github/workflows/foo.yml@v4 (workflow_call)
 	const workflowMatch = uses.match(/^([\w-]+\/[\w.-]+)\/\.github\/workflows\/(.+)@(.+)$/);
 	if (workflowMatch) {
-		if (workflowMatch[1] === SELF_REPO) {
+		if (workflowMatch[1].toLowerCase() === SELF_REPO.toLowerCase()) {
 			return { selfWorkflow: true, self: { kind: "workflow", path: `.github/workflows/${workflowMatch[2]}`, ref: workflowMatch[3] } };
 		}
 		return null;
@@ -203,14 +215,21 @@ function remoteTagExists(owner, repo, version) {
 }
 
 const SHA_RE = /^[0-9a-f]{40}$/i;
-const gitQuiet = (args) =>
-	execFileSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+/**
+ * Run git in REPO_ROOT: { ok, out, err }. A git killed by Ctrl-C or SIGTERM
+ * (they reach the whole process group) ends the run right away with the
+ * signal's exit code, so it's never mistaken for a missing ref; the exit
+ * handler still drops the scratch refs.
+ */
+const runGit = (args) => {
+	const res = spawnSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+	if (res.signal === "SIGINT") process.exit(130);
+	if (res.signal === "SIGTERM") process.exit(143);
+	return { ok: res.status === 0, out: (res.stdout ?? "").trim(), err: res.stderr ?? "" };
+};
 const tryGit = (args) => {
-	try {
-		return gitQuiet(args);
-	} catch {
-		return null;
-	}
+	const res = runGit(args);
+	return res.ok ? res.out : null;
 };
 
 const IN_GIT = tryGit(["rev-parse", "--is-inside-work-tree"]) === "true";
@@ -221,7 +240,7 @@ const SHALLOW = IN_GIT && tryGit(["rev-parse", "--is-shallow-repository"]) === "
 // an origin with exactly that URL counts as CLDMV/.github too.
 const SELF_URL = process.env.VALIDATE_ACTION_REFS_SELF_URL || `https://github.com/${SELF_REPO}.git`;
 const ORIGIN_URL = IN_GIT ? tryGit(["remote", "get-url", "origin"]) : null;
-const ORIGIN_IS_SELF = ORIGIN_URL !== null && (ORIGIN_URL === SELF_URL || /(^|[/:])cldmv\/\.github(\.git)?\/?$/i.test(ORIGIN_URL));
+const ORIGIN_IS_SELF = ORIGIN_URL !== null && (ORIGIN_URL === SELF_URL || isSelfUrl(ORIGIN_URL));
 const REMOTE = ORIGIN_IS_SELF ? "origin" : SELF_URL;
 // Fetched commits land under this namespace and are deleted after the run,
 // so the checkout's own tags and branches are never touched.
@@ -233,6 +252,8 @@ const dropScratchRefs = () => {
 	while (scratchRefs.length) tryGit(["update-ref", "-d", scratchRefs.pop()]);
 };
 process.on("exit", dropScratchRefs);
+// Without these, a signal kills node before the exit handler runs. With them
+// node keeps going; the git child the signal also hit makes runGit exit.
 for (const [signal, code] of [
 	["SIGINT", 130],
 	["SIGTERM", 143]
@@ -240,14 +261,21 @@ for (const [signal, code] of [
 	process.on(signal, () => process.exit(code));
 }
 
-/** Make sure `sha` is in this checkout, fetching it from REMOTE (depth 1 only in a clone that's shallow already). */
+/**
+ * Make sure `sha` is in this checkout, fetching it from REMOTE (depth 1 only
+ * in a clone that's shallow already): { sha } | { missing } | { error }.
+ * Missing only when REMOTE says it doesn't have the object; any other fetch
+ * failure is an error.
+ */
 function haveCommit(sha) {
-	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return true;
+	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return { sha };
 	const scratch = `${SCRATCH_NS}/${sha}`;
 	const args = ["fetch", "-q", "--no-tags", "--no-write-fetch-head"];
 	if (SHALLOW) args.push("--depth=1");
-	if (tryGit([...args, REMOTE, `+${sha}:${scratch}`]) !== null) scratchRefs.push(scratch);
-	return tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null;
+	const res = runGit([...args, REMOTE, `+${sha}:${scratch}`]);
+	if (res.ok) scratchRefs.push(scratch);
+	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return { sha };
+	return /not our ref|couldn't find remote ref|no such remote ref|unadvertised object/i.test(res.err) ? { missing: true } : { error: true };
 }
 
 /** Look a tag or branch name up on REMOTE: { sha } | { missing } | { error }. */
@@ -276,12 +304,11 @@ function resolveSelfRef(ref) {
 	if (resolvedRefs.has(ref)) return resolvedRefs.get(ref);
 	let result;
 	if (SHA_RE.test(ref)) {
-		if (haveCommit(ref)) result = { sha: ref };
-		else result = tryGit(["ls-remote", REMOTE, "HEAD"]) === null ? { error: true } : { missing: true };
+		result = haveCommit(ref);
 	} else {
 		const remote = remoteRef(ref);
 		if (!remote.sha) result = remote;
-		else result = haveCommit(remote.sha) ? { sha: remote.sha } : { error: true };
+		else result = haveCommit(remote.sha).sha ? { sha: remote.sha } : { error: true };
 	}
 	resolvedRefs.set(ref, result);
 	return result;
@@ -352,7 +379,7 @@ for (const file of files) {
 				if (SHA_RE.test(at)) {
 					kind = "not-at-pinned-ref";
 					message = `\`uses: ${block.uses}\` — ${target} isn't in commit ${at.slice(0, 12)}. Pin a commit that has it. See ${PIN_NOTE}`;
-				} else if (/^v\d+$/.test(at)) {
+				} else if (at === RELEASE_TAG) {
 					kind = "not-on-release-tag";
 					message = `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet, so this repo's own runs fail at job setup until a release moves ${at}. Pin it to a next commit SHA that has it, and switch back to @${at} after the release. See ${PIN_NOTE}`;
 				}
@@ -369,7 +396,10 @@ for (const file of files) {
 								kind: "input-not-on-ref",
 								file: rel,
 								line: inpLine,
-								message: `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the action, so this repo's own runs ignore it until a release moves ${at}. Pin a commit that has it if those runs need it. See ${PIN_NOTE}`
+								message:
+									at === RELEASE_TAG
+										? `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the action, so this repo's own runs ignore it until a release moves ${at}. Pin a commit that has it if those runs need it. See ${PIN_NOTE}`
+										: `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by the action at ${SHA_RE.test(at) ? at.slice(0, 12) : at}, so runs that use that copy ignore it. See ${PIN_NOTE}`
 							});
 						}
 					}
