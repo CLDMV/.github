@@ -112,19 +112,30 @@ export function runsThroughNpm(cmd) {
 		if (!name.test(text)) break;
 		i = name.lastIndex;
 		// The value, as the shell reads it: unquoted pieces and "…" / '…'
-		// pieces up to unquoted whitespace (FOO="a"b, A="x"'y'). An unclosed
-		// quote falls back to reading up to the next whitespace.
+		// pieces up to unquoted whitespace (FOO="a"b, A="x"'y'). A backslash
+		// escapes the next character outside quotes and inside "…" (A=a\ b,
+		// A="a\" b"); '…' has no escapes. An unclosed quote falls back to
+		// reading up to the next whitespace.
 		const start = i;
 		let closed = true;
 		while (i < text.length && !isSpace(text[i])) {
-			const quote = text[i];
-			if (quote === '"' || quote === "'") {
-				const end = text.indexOf(quote, i + 1);
+			const ch = text[i];
+			if (ch === "\\") i += 2;
+			else if (ch === "'") {
+				const end = text.indexOf("'", i + 1);
 				if (end === -1) {
 					closed = false;
 					break;
 				}
 				i = end + 1;
+			} else if (ch === '"') {
+				let j = i + 1;
+				while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+				if (j >= text.length) {
+					closed = false;
+					break;
+				}
+				i = j + 1;
 			} else i++;
 		}
 		if (!closed) {
@@ -134,7 +145,7 @@ export function runsThroughNpm(cmd) {
 		if (i >= text.length || !isSpace(text[i])) return false;
 		while (i < text.length && isSpace(text[i])) i++;
 	}
-	return /^npm(\s|$)/.test(text.slice(i));
+	return text.startsWith("npm", i) && (i + 3 >= text.length || isSpace(text[i + 3]));
 }
 
 /**

@@ -188,6 +188,12 @@ eq("runsThroughNpm: an unclosed quote reads up to the next space", runsThroughNp
 eq("runsThroughNpm: an unclosed single quote too", runsThroughNpm("FOO='abc npm test"), true);
 eq("runsThroughNpm: a quoted piece then more text", runsThroughNpm('FOO="a"b npm test'), true);
 eq("runsThroughNpm: two quoted pieces", runsThroughNpm(`A="x"'y' npm test`), true);
+eq("runsThroughNpm: an escaped space outside quotes", runsThroughNpm("A=a\\ b npm test"), true);
+eq("runsThroughNpm: an escaped quote inside double quotes", runsThroughNpm('A="a\\" b" npm test'), true);
+eq("runsThroughNpm: escaped quotes outside quotes don't open a quoted piece", runsThroughNpm('A=\\"x y\\" npm test'), false);
+eq("runsThroughNpm: no escapes inside single quotes", runsThroughNpm("A='a\\' npm test"), true);
+eq("runsThroughNpm: a non-breaking space doesn't split words", runsThroughNpm("A=1\u00a0npm test"), false);
+eq("runsThroughNpm: npm followed by a non-breaking space isn't npm", runsThroughNpm("npm\u00a0test"), false);
 eq("runsThroughNpm: a quoted value with a space, then text", runsThroughNpm('A="x y"z npm test'), true);
 eq("runsThroughNpm: an unclosed quote then a closed assignment", runsThroughNpm('A="x B="y npm'), true);
 eq(
@@ -203,7 +209,9 @@ eq("runsThroughNpm: an empty quoted value", runsThroughNpm('FOO="" npm test'), t
 	runsThroughNpm(`A="${"x".repeat(1000000)}`);
 	runsThroughNpm(`${'A="x"'.repeat(200000)} npm`);
 	lastCommand(`${" ".repeat(200000)}x`);
-	blobsDir(`a${"/".repeat(200000)}`);
+	blobsDir(`a${"/".repeat(200000)}b`);
+	collectCommand({ mode: "merge", command: `x {blobs_dir} {browser_extra}${" ".repeat(200000)}y`, pm: "npm", browsers: "[]" });
+	runsThroughNpm(`A="${"\\".repeat(400000)}`);
 	eq("runsThroughNpm stays fast on long assignment runs", Date.now() - started < 1000, true);
 }
 
