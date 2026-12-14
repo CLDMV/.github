@@ -23,7 +23,7 @@ try {
 			const index = Number(getInput("shard", { required: true }));
 			command = runCommand({ command: getInput("command"), pm, index, total, dir });
 		} else {
-			command = collectCommand({ mode, command: getInput("command"), pm, dir });
+			command = collectCommand({ mode, command: getInput("command"), pm, dir, browsers: getInput("browsers", { default: "[]" }) });
 		}
 		console.log(`Shard command (${mode}): ${command}`);
 		setOutputs({ command });

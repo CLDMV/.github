@@ -118,7 +118,7 @@ on:
                 type: string
                 default: ""
             shard_merge_command:
-                description: "Command that merges the coverage shards in `shard-blobs/`, run in place of `coverage_command` when `coverage_shards` is over 1. Empty (default) = the repo's own `vitest-runner merge shard-blobs`. `{blobs_dir}` is filled in."
+                description: "Command that merges the coverage shards in `shard-blobs/`, run in place of `coverage_command` when `coverage_shards` is over 1. Empty (default) = the repo's own `vitest-runner merge shard-blobs`. `{blobs_dir}` is filled in, and `{browser_extra}` becomes an `--extra coverage-browser-<browser>/coverage-final.json` flag per browser leg that ran (nothing when they were skipped)."
                 required: false
                 type: string
                 default: ""
@@ -351,6 +351,7 @@ jobs:
               with:
                   mode: merge
                   command: ${{ inputs.shard_merge_command }}
+                  browsers: ${{ inputs.browser_coverage_browsers }}
                   package-manager: ${{ steps.pm.outputs.package-manager }}
 
             - name: Tests + coverage

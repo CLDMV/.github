@@ -144,7 +144,7 @@ on:
 
             # ── Sharding (opt-in, #697) ──────────────────────────────────────
             test_shards:
-                description: "Split each Node matrix leg's tests across this many jobs (1-64). 1 (default) = no sharding, the jobs run exactly as before. With more, every shard runs test_command with --shard=k/n --blobs-dir=shard-blobs (or fills in {shard} and {blobs_dir}), and a 🧩 Test Shards check job per Node version fails on any failed or missing shard."
+                description: "Split each Node matrix leg's tests across this many jobs (1-64). 1 (default) = no sharding, the jobs run exactly as before. With more, every shard runs test_command with --shard=k/n --blobs-dir=shard-blobs (or fills in {shard} and {blobs_dir}; use both or neither), and a 🧩 Test Shards check job per Node version fails on any failed or missing shard. Jobs that run test_command unsharded (extra_build_os, publish) run it as written, so placeholders only fit a repo that always shards."
                 required: false
                 type: number
                 default: 1
@@ -289,7 +289,9 @@ jobs:
             max-parallel: ${{ inputs.max_parallel > 0 && inputs.max_parallel || 256 }}
             matrix:
                 node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix) }}
-                shard: ${{ fromJson(needs.set-matrix.outputs.shards) }}
+                # The fallback only keeps the expression valid when the plan
+                # step didn't run (unsharded); the job's `if:` skips it then.
+                shard: ${{ fromJson(needs.set-matrix.outputs.shards || '[1]') }}
         steps:
             - name: Build and Test
               uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
@@ -337,6 +339,16 @@ jobs:
               shell: bash
               run: |
                   echo "::error title=Test shards::Set Node.js Matrix didn't succeed, so no shard ran."
+                  exit 1
+
+            # A cancelled run (a newer push on the branch) fails here, before
+            # the checkout and install, so it doesn't hold a runner for a check
+            # that can only fail.
+            - name: Fail when the shard jobs were cancelled
+              if: needs.build-and-test-shard.result == 'cancelled'
+              shell: bash
+              run: |
+                  echo "::error title=Test shards::The shard jobs were cancelled, so not every shard reported."
                   exit 1
 
             - name: Checkout code

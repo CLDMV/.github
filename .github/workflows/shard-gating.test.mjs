@@ -220,10 +220,23 @@ ok("test_shards 3: the check job runs", evaluate(jobIf(check), bt({ test_shards:
 ok("the check job runs whatever the shards did (always())", jobIf(check)?.startsWith("always() &&"));
 ok("the check job needs the shard jobs", /needs: \[set-matrix, build-and-test-shard\]/.test(check));
 ok("the shard jobs don't stop each other", /fail-fast: false/.test(sharded));
+{
+	const cancelledStep = check.slice(check.indexOf("- name: Fail when the shard jobs were cancelled"));
+	const cond = cancelledStep.match(/^\s+if: (.*)$/m)?.[1];
+	ok(
+		"the check job fails before installing when the shards were cancelled",
+		evaluate(cond, { needs: { "build-and-test-shard": { result: "cancelled" } } }) === true &&
+			check.indexOf("were cancelled") < check.indexOf("- name: Checkout code")
+	);
+	ok(
+		"the cancelled guard doesn't fire on failed shards",
+		evaluate(cond, { needs: { "build-and-test-shard": { result: "failure" } } }) === false
+	);
+}
 ok(
 	"the shard matrix crosses Node versions with shards",
 	sharded.includes("node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix) }}") &&
-		sharded.includes("shard: ${{ fromJson(needs.set-matrix.outputs.shards) }}")
+		sharded.includes("shard: ${{ fromJson(needs.set-matrix.outputs.shards || '[1]') }}")
 );
 ok(
 	"the shard jobs pass shard and shard-total",
@@ -298,6 +311,16 @@ for (const [name, text] of [
 		`${name}: a failed shard fails the job`,
 		text.includes("inputs.coverage_shards_result == 'failure' || inputs.coverage_shards_result == 'cancelled'") &&
 			text.includes("title=Coverage shard failed")
+	);
+}
+for (const [name, text] of [
+	["reusable-coverage-badge", badgeReusable],
+	["reusable-coverage-pr-comment", commentReusable]
+]) {
+	const at = text.indexOf("id: shard-merge");
+	ok(
+		`${name}: the merge command gets the browser legs that ran`,
+		at !== -1 && text.slice(at, text.indexOf("- name:", at)).includes("browsers: ${{ inputs.browser_coverage_browsers }}")
 	);
 }
 ok("the badge marks a shard failure as tests failing", /tests-failed: .*inputs\.coverage_shards_result == 'failure'/.test(badgeReusable));

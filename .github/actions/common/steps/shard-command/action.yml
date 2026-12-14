@@ -13,13 +13,17 @@ inputs:
     required: false
     default: ""
   command:
-    description: "run: the repo's test or coverage command; {shard} and {blobs_dir} are filled in, else --shard=k/n --blobs-dir=<dir> is appended. check / merge: the command to run instead of the default vitest-runner one; {blobs_dir} is filled in."
+    description: "run: the repo's test or coverage command; {shard} and {blobs_dir} are filled in (use both or neither), else --shard=k/n --blobs-dir=<dir> is appended. check / merge: the command to run instead of the default vitest-runner one; {blobs_dir} is filled in, and for merge {browser_extra} too."
     required: false
     default: ""
   package-manager:
     description: "auto, npm, yarn or pnpm (run, check, merge)."
     required: false
     default: "auto"
+  browsers:
+    description: "merge: the browser coverage legs that ran, as the coverage job got them (JSON list, [] when skipped). {browser_extra} in the command becomes an --extra coverage-browser-<browser>/coverage-final.json flag per leg, or nothing."
+    required: false
+    default: "[]"
   blobs-dir:
     description: "The folder the shards write to and the check or merge job collects them into, relative to the checkout."
     required: false

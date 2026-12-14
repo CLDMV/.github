@@ -170,7 +170,7 @@ on:
                 required: false
                 type: number
                 default: 1
-                description: "Split each Node matrix leg's tests across this many jobs (1-64). 1 (default) = no sharding. Each shard runs `test_command` with `--shard=k/n --blobs-dir=shard-blobs` appended (after `--` for an npm script), or with `{shard}` and `{blobs_dir}` filled in when the command has them. A 🧩 Test Shards job per Node version then checks every shard's manifest and fails on any failed or missing shard. Only shard 1 builds and uploads the build artifacts."
+                description: "Split each Node matrix leg's tests across this many jobs (1-64). 1 (default) = no sharding. Each shard runs `test_command` with `--shard=k/n --blobs-dir=shard-blobs` appended (after `--` for an npm script), or with `{shard}` and `{blobs_dir}` filled in when the command has them (use both or neither). Jobs that run `test_command` unsharded (`extra_build_os`, publish) run it as written, so a command with placeholders only fits a repo that always shards. A 🧩 Test Shards job per Node version then checks every shard's manifest and fails on any failed or missing shard. Only shard 1 builds and uploads the build artifacts."
             coverage_shards:
                 required: false
                 type: number
@@ -185,7 +185,7 @@ on:
                 required: false
                 type: string
                 default: ""
-                description: "Command the coverage job runs over the collected coverage shards in `shard-blobs/`, in place of `coverage_command`. Empty (default) = the repo's own `vitest-runner merge shard-blobs`, which refuses a missing, failed or mismatched shard and applies the thresholds to the merged coverage. Add the browser legs with `--extra coverage-browser-<browser>/coverage-final.json`. `{blobs_dir}` is filled in."
+                description: "Command the coverage job runs over the collected coverage shards in `shard-blobs/`, in place of `coverage_command`. Empty (default) = the repo's own `vitest-runner merge shard-blobs`, which refuses a missing, failed or mismatched shard and applies the thresholds to the merged coverage. `{blobs_dir}` is filled in, and `{browser_extra}` becomes `--extra coverage-browser-<browser>/coverage-final.json` for each browser coverage leg that ran (nothing when the legs were skipped), so a merge command can add browser coverage before the thresholds. Pass the same `--coverage.*` options `coverage_command` sets on the command line (for example `--coverage.reportsDirectory=…`), since the shards' manifests don't record them."
             # ── Lint & format (autofix) ──────────────────────────────────────
             # The lint-format job runs these. On internal branches it applies safe
             # fixes and opens them as a pull request; on fork PRs it runs the

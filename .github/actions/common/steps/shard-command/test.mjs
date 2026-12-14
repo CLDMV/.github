@@ -2,7 +2,7 @@
 // runs, and the command that checks or merges every shard.
 // Run: node .github/actions/common/steps/shard-command/test.mjs
 
-import { blobsDir, collectCommand, runCommand, shardCount, shardList } from "./shard.mjs";
+import { blobsDir, browserExtra, collectCommand, runCommand, runsThroughNpm, shardCount, shardList } from "./shard.mjs";
 
 let failures = 0;
 const eq = (name, actual, expected) => {
@@ -88,7 +88,11 @@ eq(
 	runCommand({ command: "npm run cov -- --shard={shard} --out={blobs_dir}/x", pm: "npm", index: 2, total: 5 }),
 	"npm run cov -- --shard=2/5 --out=shard-blobs/x"
 );
-eq("{shard} alone is filled in", runCommand({ command: "make test SHARD={shard}", pm: "npm", index: 1, total: 2 }), "make test SHARD=1/2");
+eq(
+	"a non-npm command with both placeholders",
+	runCommand({ command: "make test SHARD={shard} OUT={blobs_dir}", pm: "npm", index: 1, total: 2 }),
+	"make test SHARD=1/2 OUT=shard-blobs"
+);
 eq(
 	"a custom blobs folder",
 	runCommand({ command: "npm test", pm: "npm", index: 1, total: 2, dir: "out/blobs" }),
@@ -98,6 +102,52 @@ throws("an empty command is refused", () => runCommand({ command: "", pm: "npm",
 throws("shard 0 is refused", () => runCommand({ command: "npm test", pm: "npm", index: 0, total: 2 }), /outside/);
 throws("a shard past the total is refused", () => runCommand({ command: "npm test", pm: "npm", index: 3, total: 2 }), /outside/);
 throws("a non-number shard is refused", () => runCommand({ command: "npm test", pm: "npm", index: NaN, total: 2 }), /outside/);
+
+console.log("runCommand: env prefixes, npm flags and placeholders");
+eq(
+	"an env prefix still gets -- for npm",
+	runCommand({ command: "NODE_ENV=test npm test", pm: "npm", index: 1, total: 4 }),
+	"NODE_ENV=test npm test -- --shard=1/4 --blobs-dir=shard-blobs"
+);
+eq(
+	"an npm flag before the script still gets --",
+	runCommand({ command: "npm --silent test", pm: "npm", index: 2, total: 4 }),
+	"npm --silent test -- --shard=2/4 --blobs-dir=shard-blobs"
+);
+eq(
+	"two env assignments and npm run",
+	runCommand({ command: "NODE_ENV=test NODE_OPTIONS='x' npm run cov", pm: "npm", index: 1, total: 2 }),
+	"NODE_ENV=test NODE_OPTIONS='x' npm run cov -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq(
+	"an env-prefixed npm command under pnpm stays npm and gets --",
+	runCommand({ command: "NODE_ENV=test npm test", pm: "pnpm", index: 1, total: 2 }),
+	"NODE_ENV=test npm test -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq("runsThroughNpm sees npm past assignments", runsThroughNpm("A=1 B=2 npm test"), true);
+eq("runsThroughNpm ignores npx", runsThroughNpm("npx vitest-runner"), false);
+eq("runsThroughNpm ignores a word that only starts with npm", runsThroughNpm("npmx test"), false);
+throws(
+	"{shard} without {blobs_dir} is refused",
+	() => runCommand({ command: "npm test -- --shard={shard}", pm: "npm", index: 1, total: 2 }),
+	/both/
+);
+throws(
+	"{blobs_dir} without {shard} is refused",
+	() => runCommand({ command: "npm test -- --out={blobs_dir}", pm: "npm", index: 1, total: 2 }),
+	/both/
+);
+
+console.log("browserExtra");
+eq("no legs, no flags", browserExtra("[]"), "");
+eq("empty is no legs", browserExtra(""), "");
+eq(
+	"one flag per leg",
+	browserExtra('["chromium","firefox"]'),
+	"--extra coverage-browser-chromium/coverage-final.json --extra coverage-browser-firefox/coverage-final.json"
+);
+throws("a malformed list is refused", () => browserExtra("chromium"), /JSON list/);
+throws("a name with a space is refused", () => browserExtra('["a b"]'), /JSON list/);
 
 console.log("collectCommand");
 eq(
@@ -125,6 +175,16 @@ eq(
 		pm: "npm"
 	}),
 	"npx vitest-runner merge shard-blobs --extra coverage-browser-chromium/coverage-final.json"
+);
+eq(
+	"{browser_extra} expands to the legs that ran",
+	collectCommand({ mode: "merge", command: "npx vitest-runner merge {blobs_dir} {browser_extra}", pm: "npm", browsers: '["webkit"]' }),
+	"npx vitest-runner merge shard-blobs --extra coverage-browser-webkit/coverage-final.json"
+);
+eq(
+	"{browser_extra} is empty when the legs were skipped",
+	collectCommand({ mode: "merge", command: "npx vitest-runner merge {blobs_dir} {browser_extra}", pm: "npm", browsers: "[]" }),
+	"npx vitest-runner merge shard-blobs"
 );
 throws("an unknown mode is refused", () => collectCommand({ mode: "run", pm: "npm" }), /check or merge/);
 
