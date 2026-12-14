@@ -1128,6 +1128,17 @@ jobs:
                   app-client-id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
                   app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+            # The coverage job's build cache (docs/conventions/build-cache.md),
+            # restore only: the coverage job saves it.
+            - name: Restore build cache
+              if: ${{ inputs.build_cache_paths != '' && !(inputs.skip_build == true || inputs.skip_build == 'true') }}
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              with:
+                  mode: restore
+                  paths: ${{ inputs.build_cache_paths }}
+                  key-files: ${{ inputs.build_cache_key_files }}
+                  build-command: ${{ inputs.coverage_build_command != '' && inputs.coverage_build_command || inputs.build_command }}
+
             # The same src-preserving build the coverage job runs before
             # `coverage_command`.
             - name: Build

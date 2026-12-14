@@ -424,7 +424,7 @@ jobs:
               if: ${{ !cancelled() && needs.build-and-test-shard.result == 'failure' }}
               shell: bash
               run: |
-                  echo "::error title=Test shards::A 🏗️ Build & Test shard job failed. See the failed shard's log."
+                  echo "::error title=Test shards::A 🏗️ Build & Test shard job failed (on this or another Node version; this version's manifests are checked above). See the failed shard's log."
                   exit 1
 
     validate-docs:

@@ -337,7 +337,7 @@ const CACHE_CREDENTIAL_ALLOWLIST = [
 		// The opt-in sharded build leg (#697) runs the same composite.
 		match: /^reusable-build-and-test\.yml:build-and-test-shard$/,
 		reason:
-			"the sharded build leg runs the same composite: every shard restores the cache, and only shard 1, which runs the build, saves it — no unprivileged job in that run writes it"
+			"the sharded build leg runs the same composite: shard 1 restores and saves its cache in the job that runs the build, and the other shards restore none — no unprivileged job in that run writes it"
 	},
 	{
 		match: /^reusable-bundle-size\.yml:build-base$/,

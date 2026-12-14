@@ -301,25 +301,50 @@ ok(
 console.log("build-and-test composite");
 {
 	const composite = fs.readFileSync(path.join(here, "..", "actions", "npm", "jobs", "build-and-test", "action.yml"), "utf8");
-	const stepCond = (id) => composite.slice(composite.indexOf(`id: ${id}\n`)).match(/^\s+if: (.*)$/m)?.[1];
-	const restore = stepCond("build-cache");
-	const save = composite.slice(composite.indexOf("- name: Save build cache")).match(/^\s+if: (.*)$/m)?.[1];
-	const c = (shard) => ({ inputs: { "build-cache-paths": "dist", shard }, steps: { "build-cache": { outputs: { save: "true" } } } });
+	const condAfter = (marker) => composite.slice(composite.indexOf(marker)).match(/^\s+if: (.*)$/m)?.[1];
+	const norm = (expr) => expr.replace(/inputs\.build-cache-paths/g, "inputs.paths");
+	const ctx = (shard, saveFrom = "build-cache") => ({
+		inputs: { paths: "dist", shard },
+		steps: {
+			"build-cache": { outputs: saveFrom === "build-cache" ? { save: "true" } : {} },
+			"build-cache-shard": { outputs: saveFrom === "build-cache-shard" ? { save: "true" } : {} }
+		}
+	});
+	const early = norm(condAfter("id: build-cache\n"));
+	const late = norm(condAfter("id: build-cache-shard\n"));
+	const save = condAfter("- name: Save build cache");
 	ok(
-		"every shard restores the build cache, so every shard sees the same tree",
-		["", "1", "2", "5"].every(
-			(k) =>
-				evaluate(restore.replace(/inputs\.build-cache-paths/g, "inputs.buildcachepaths"), {
-					...c(k),
-					inputs: { buildcachepaths: "dist", shard: k }
-				}) === true
-		)
+		"unsharded: the cache is restored before the tests",
+		evaluate(early, ctx("")) === true && composite.indexOf("id: build-cache\n") < composite.indexOf("id: pre-tests")
 	);
 	ok(
-		"only an unsharded job or shard 1 saves the build cache",
-		evaluate(save, c("")) === true && evaluate(save, c("1")) === true && evaluate(save, c("2")) === false
+		"sharded: no shard restores the cache before its tests",
+		["1", "2", "5"].every((k) => evaluate(early, ctx(k)) === false)
 	);
-	ok("the build cache restore still comes before the tests", composite.indexOf("id: build-cache\n") < composite.indexOf("id: pre-tests"));
+	ok(
+		"sharded: shard 1 restores it after its tests, before the build",
+		evaluate(late, ctx("1")) === true &&
+			composite.indexOf("id: pre-tests") < composite.indexOf("id: build-cache-shard") &&
+			composite.indexOf("id: build-cache-shard") < composite.indexOf("id: build\n")
+	);
+	ok("sharded: the other shards never restore it", evaluate(late, ctx("2")) === false && evaluate(late, ctx("")) === false);
+	ok("unsharded saves from the early restore", evaluate(save, ctx("")) === true);
+	ok("shard 1 saves from its own restore", evaluate(save, ctx("1", "build-cache-shard")) === true);
+	ok("other shards never save", evaluate(save, ctx("2", "build-cache-shard")) === false);
+	ok(
+		"the save key falls back to shard 1's restore",
+		composite.includes("key: ${{ steps.build-cache.outputs.key || steps.build-cache-shard.outputs.key }}")
+	);
+}
+{
+	const restore = shards.slice(shards.indexOf("- name: Restore build cache"));
+	ok(
+		"coverage shards restore the build cache before their build",
+		shards.indexOf("- name: Restore build cache") !== -1 &&
+			shards.indexOf("- name: Restore build cache") < shards.indexOf("- name: Build\n") &&
+			restore.includes("mode: restore")
+	);
+	ok("coverage shards never save the build cache", !shards.includes("mode: save"));
 }
 
 console.log("coverage reusables");

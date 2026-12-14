@@ -201,10 +201,9 @@ runs:
     # build, save right after it. A no-op when build-cache-paths is empty.
     - name: Restore build cache
       id: build-cache
-      # Every shard restores it, so every shard's tests see the same tree
-      # (vitest-runner's check needs one file list); only shard 1 builds and
-      # saves it.
-      if: inputs.build-cache-paths != ''
+      # Unsharded only. A sharded leg restores it in shard 1, after the tests
+      # (below), so every shard tests the same tree whatever the cache holds.
+      if: inputs.build-cache-paths != '' && inputs.shard == ''
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: restore
@@ -249,6 +248,18 @@ runs:
         overwrite: true
         retention-days: 7
 
+    # Sharded (#697): shard 1 restores the build cache here, after its tests
+    # and before its build, the only step that uses it.
+    - name: Restore build cache (shard 1)
+      id: build-cache-shard
+      if: inputs.build-cache-paths != '' && inputs.shard == '1'
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      with:
+        mode: restore
+        paths: ${{ inputs.build-cache-paths }}
+        key-files: ${{ inputs.build-cache-key-files }}
+        build-command: ${{ inputs.build-command }}
+
     # When sharded, only shard 1 builds, packs and uploads: the build is the
     # same in every shard, and the artifact name is per Node version.
     - name: Build package
@@ -260,12 +271,12 @@ runs:
         environment: production
 
     - name: Save build cache
-      if: steps.build-cache.outputs.save == 'true' && (inputs.shard == '' || inputs.shard == '1')
+      if: (steps.build-cache.outputs.save == 'true' || steps.build-cache-shard.outputs.save == 'true') && (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: save
         paths: ${{ inputs.build-cache-paths }}
-        key: ${{ steps.build-cache.outputs.key }}
+        key: ${{ steps.build-cache.outputs.key || steps.build-cache-shard.outputs.key }}
 
     # Carve satellite packages from the build output into dist-packages/<name>/.
     # Optional; satellites also supported by folding the carve into build-command.
