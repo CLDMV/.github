@@ -86,8 +86,9 @@ export function blobsDir(dir) {
  * The last command of a `&&` / `||` / `;` / newline chain: the one appended
  * flags reach. Separators inside '…' or "…" don't count, and a
  * backslash-newline joins lines (an escaped backslash before a newline
- * doesn't). That's all it reads: for a pipe, a wrapper, a subshell or a
- * trailing comment, use the {shard} and {blobs_dir} placeholders instead.
+ * doesn't), and an unquoted `#` at the start of a word starts a comment to the
+ * end of the line. That's all it reads: for a pipe, a wrapper, a subshell or
+ * a trailing comment, use the {shard} and {blobs_dir} placeholders instead.
  * One linear pass.
  * @param {string} cmd
  * @returns {string}
@@ -97,30 +98,47 @@ export function lastCommand(cmd) {
 	let quote = "";
 	let segment = "";
 	let last = "";
+	// The segment's last character and whether it was escaped, kept apart:
+	// indexing a string built with += makes V8 flatten it on every read.
+	let prev = "";
+	let escaped = false;
+	let comment = false;
 	const end = () => {
 		const trimmed = trimShell(segment);
 		if (trimmed) last = trimmed;
 		segment = "";
+		prev = "";
+		escaped = false;
+	};
+	const add = (chars, isEscaped = false) => {
+		segment += chars;
+		prev = chars[chars.length - 1];
+		escaped = isEscaped;
 	};
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
+		if (comment) {
+			if (ch !== "\n") continue;
+			comment = false;
+		}
 		if (quote === "'") {
-			segment += ch;
+			add(ch);
 			if (ch === "'") quote = "";
 		} else if (ch === "\\") {
-			if (text[i + 1] !== "\n") segment += ch + (text[i + 1] ?? "");
+			if (text[i + 1] !== "\n") add(ch + (text[i + 1] ?? ""), true);
 			i++;
-		} else if (quote === '"') {
-			segment += ch;
+		} else if (ch === "#" && quote === "" && (prev === "" || ((prev === " " || prev === "\t") && !escaped))) comment = true;
+		else if (quote === '"') {
+			add(ch);
 			if (ch === '"') quote = "";
 		} else if (ch === "'" || ch === '"') {
 			quote = ch;
-			segment += ch;
+			add(ch);
 		} else if (ch === ";" || ch === "\n") end();
 		else if ((ch === "&" || ch === "|") && text[i + 1] === ch) {
 			i++;
 			end();
-		} else segment += ch;
+		} else add(ch);
 	}
 	end();
 	return last;
@@ -171,7 +189,8 @@ function wordEnd(text, at) {
 
 /**
  * Reads a command as `[NAME=value ...] npm ...`: whether its command word is
- * a plain `npm`, and whether an unquoted `--` word follows it. npm reads
+ * a plain `npm` or `npx`, and whether an unquoted `--` word follows it (up to
+ * a pipe). npm reads
  * arguments before a `--` as its own config, so a script only sees the shard
  * flags after one.
  * @param {string} cmd
@@ -191,8 +210,10 @@ function npmCall(cmd) {
 		i = skip(wordEnd(text, i));
 	}
 	let stop = wordEnd(text, i);
-	if (stop - i !== 3 || !text.startsWith("npm", i)) return { npm: false, separated: false };
+	if (stop - i !== 3 || !(text.startsWith("npm", i) || text.startsWith("npx", i))) return { npm: false, separated: false };
 	for (i = skip(stop); i < text.length; i = skip(stop)) {
+		// A pipe ends npm's own arguments.
+		if (text[i] === "|") break;
 		stop = wordEnd(text, i);
 		if (stop - i === 2 && text.startsWith("--", i)) return { npm: true, separated: true };
 	}
@@ -200,7 +221,7 @@ function npmCall(cmd) {
 }
 
 /**
- * Whether a command runs through npm: a plain `npm` command word after any
+ * Whether a command runs through npm: a plain `npm` or `npx` command word after any
  * leading `NAME=value` assignments (`NODE_ENV=test npm test`, quoted values
  * included). Anything else in front (a wrapper such as `env` or `nice`, a
  * substitution) reads as not npm.
@@ -224,7 +245,8 @@ export function runsThroughNpm(cmd) {
  * @throws {TypeError} On an empty command, one placeholder without the other, a trailing backslash, or a shard outside 1..total.
  */
 export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR }) {
-	const cmd = pmCommand(pm, command);
+	// `npx --no x` means the installed x; pnpm dlx would download it instead.
+	const cmd = pm === "pnpm" ? pmCommand(pm, command).replace(/^pnpm dlx --no\s+/, "pnpm exec ") : pmCommand(pm, command);
 	if (!cmd) throw new TypeError("the test or coverage command is empty");
 	if (!Number.isInteger(index) || index < 1 || index > total) throw new TypeError(`shard ${index} is outside 1..${total}`);
 	const folder = blobsDir(dir);

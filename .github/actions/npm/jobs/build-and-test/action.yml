@@ -243,7 +243,7 @@ runs:
       shell: bash
       run: |
         if ! compgen -G "shard-blobs/shard-*.json" > /dev/null; then
-          echo "::error title=Shard manifest missing::no shard manifest in shard-blobs/. The --shard and --blobs-dir flags didn't reach vitest-runner: the command has to end in the runner (an npm script counts), or use {shard} and {blobs_dir} to place them."
+          echo "::error title=Shard manifest missing::no shard manifest in shard-blobs/. Either the command failed before vitest-runner wrote it (see the tests step), or the --shard and --blobs-dir flags didn't reach vitest-runner 2.2.0+: the command has to end in the runner (an npm script counts), or use {shard} and {blobs_dir} to place them."
           exit 1
         fi
 

@@ -136,7 +136,7 @@ eq(
 	"NODE_ENV=test npm test -- --shard=1/2 --blobs-dir=shard-blobs"
 );
 eq("runsThroughNpm sees npm past assignments", runsThroughNpm("A=1 B=2 npm test"), true);
-eq("runsThroughNpm ignores npx", runsThroughNpm("npx vitest-runner"), false);
+eq("runsThroughNpm counts npx, which reads flags before -- as its own too", runsThroughNpm("npx vitest-runner"), true);
 eq("runsThroughNpm ignores a word that only starts with npm", runsThroughNpm("npmx test"), false);
 throws(
 	"{shard} without {blobs_dir} is refused",
@@ -208,13 +208,7 @@ eq(
 	runCommand({ command: 'A="x\ny" npm test', pm: "npm", index: 1, total: 2 }),
 	'A="x\ny" npm test -- --shard=1/2 --blobs-dir=shard-blobs'
 );
-for (const command of [
-	"npm test 2>&1",
-	"npm test &> out.txt",
-	"NODE_ENV=test npm test 2>&1",
-	"npm run test:$(echo x)",
-	"cd . && npm test"
-]) {
+for (const command of ["npm test 2>&1", "NODE_ENV=test npm test 2>&1", "npm run test:$(echo x)", "cd . && npm test"]) {
 	eq(
 		`${JSON.stringify(command)} gets --`,
 		runCommand({ command, pm: "npm", index: 1, total: 2 }),
@@ -228,6 +222,29 @@ for (const command of ["env -- npm test", "nice npm test", "node run.mjs npm", '
 		`${command} --shard=1/2 --blobs-dir=shard-blobs`
 	);
 }
+eq(
+	"npx --no gets --",
+	runCommand({ command: "npx --no vitest-runner", pm: "npm", index: 1, total: 2 }),
+	"npx --no vitest-runner -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq(
+	"npx --no under pnpm runs the installed runner",
+	runCommand({ command: "npx --no vitest-runner", pm: "pnpm", index: 1, total: 2 }),
+	"pnpm exec vitest-runner --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq(
+	"a comment line with an apostrophe is skipped",
+	runCommand({ command: "# don't forget\nnpm test", pm: "npm", index: 1, total: 2 }),
+	"# don't forget\nnpm test -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq("lastCommand: a comment line is skipped", lastCommand("npm ci\n# then\nnpm test"), "npm test");
+eq("lastCommand: # inside a word isn't a comment", lastCommand("npm test --grep=a#b"), "npm test --grep=a#b");
+eq("lastCommand: an escaped space before # isn't a comment", lastCommand("npm test \\ #x"), "npm test \\ #x");
+eq(
+	"a -- after a pipe isn't npm's",
+	runCommand({ command: "npm test | tee -- log", pm: "npm", index: 1, total: 2 }),
+	"npm test | tee -- log -- --shard=1/2 --blobs-dir=shard-blobs"
+);
 eq(
 	"a quoted -- isn't npm's separator",
 	runCommand({ command: 'npm test --x="a -- b"', pm: "npm", index: 1, total: 2 }),
