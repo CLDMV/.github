@@ -74,9 +74,8 @@ export function shardList(total) {
  * @throws {TypeError} On an absolute path, `.`, `..` or a character that needs shell quoting.
  */
 export function blobsDir(dir) {
-	const value = String(dir ?? "")
-		.trim()
-		.replace(/\/+$/, "");
+	let value = String(dir ?? "").trim();
+	while (value.endsWith("/")) value = value.slice(0, -1);
 	if (!value || value === "." || value.startsWith("/") || value.split("/").includes("..") || !/^[\w./-]+$/.test(value)) {
 		throw new TypeError(`blobs-dir must be a folder inside the repo (letters, digits, . _ - /), got '${dir}'`);
 	}
@@ -89,7 +88,7 @@ export function blobsDir(dir) {
  * @returns {string}
  */
 export function lastCommand(cmd) {
-	const parts = String(cmd).split(/\s*(?:&&|\|\||;)\s*/);
+	const parts = String(cmd).split(/&&|\|\||;/);
 	return parts[parts.length - 1].trim();
 }
 
@@ -106,23 +105,34 @@ export function runsThroughNpm(cmd) {
 	// group over the assignments backtracks exponentially on some inputs.
 	const text = String(cmd);
 	const name = /[A-Za-z_][A-Za-z0-9_]*=/y;
-	const space = /\s+/y;
+	const isSpace = (ch) => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
 	let i = 0;
 	for (;;) {
 		name.lastIndex = i;
 		if (!name.test(text)) break;
 		i = name.lastIndex;
-		const quote = text[i];
-		if (quote === '"' || quote === "'") {
-			const end = text.indexOf(quote, i + 1);
-			if (end === -1) return false;
-			i = end + 1;
-		} else {
-			while (i < text.length && !/\s/.test(text[i])) i++;
+		// The value, as the shell reads it: unquoted pieces and "…" / '…'
+		// pieces up to unquoted whitespace (FOO="a"b, A="x"'y'). An unclosed
+		// quote falls back to reading up to the next whitespace.
+		const start = i;
+		let closed = true;
+		while (i < text.length && !isSpace(text[i])) {
+			const quote = text[i];
+			if (quote === '"' || quote === "'") {
+				const end = text.indexOf(quote, i + 1);
+				if (end === -1) {
+					closed = false;
+					break;
+				}
+				i = end + 1;
+			} else i++;
 		}
-		space.lastIndex = i;
-		if (!space.test(text)) return false;
-		i = space.lastIndex;
+		if (!closed) {
+			i = start;
+			while (i < text.length && !isSpace(text[i])) i++;
+		}
+		if (i >= text.length || !isSpace(text[i])) return false;
+		while (i < text.length && isSpace(text[i])) i++;
 	}
 	return /^npm(\s|$)/.test(text.slice(i));
 }
@@ -205,7 +215,7 @@ export function collectCommand({ mode, command = "", pm, dir = DEFAULT_BLOBS_DIR
 	if (given) {
 		let cmd = pmCommand(pm, given).replaceAll("{blobs_dir}", folder);
 		// Any case, like the workflow's contains() that lets the legs run for it.
-		if (/\{browser_extra\}/i.test(cmd)) cmd = cmd.replace(/\{browser_extra\}/gi, browserExtra(browsers, exists)).replace(/\s+$/, "");
+		if (/\{browser_extra\}/i.test(cmd)) cmd = cmd.replace(/\{browser_extra\}/gi, browserExtra(browsers, exists)).trimEnd();
 		// `npx --no` keeps npx on the installed runner; pnpm's rewrite to `pnpm dlx` has no --no and would fetch a package.
 		if (pm === "pnpm") cmd = cmd.replace(/^pnpm dlx --no\s+/, "pnpm exec ");
 		return cmd;

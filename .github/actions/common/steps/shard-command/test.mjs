@@ -183,13 +183,27 @@ eq("empty cap, no notice", parallelNotice(8, ""), "");
 eq("a cap at or above the jobs, no notice", parallelNotice(8, 8), "");
 eq("a cap below the jobs gets a notice", /only 2 of the 24 shard jobs/.test(parallelNotice(24, "2")), true);
 
-eq("runsThroughNpm: an unclosed quote isn't npm", runsThroughNpm('FOO="a b npm test'), false);
+eq("runsThroughNpm: an unclosed quote with a space in it isn't npm", runsThroughNpm('FOO="a b npm test'), false);
+eq("runsThroughNpm: an unclosed quote reads up to the next space", runsThroughNpm('FOO="abc npm test'), true);
+eq("runsThroughNpm: an unclosed single quote too", runsThroughNpm("FOO='abc npm test"), true);
+eq("runsThroughNpm: a quoted piece then more text", runsThroughNpm('FOO="a"b npm test'), true);
+eq("runsThroughNpm: two quoted pieces", runsThroughNpm(`A="x"'y' npm test`), true);
+eq("runsThroughNpm: a quoted value with a space, then text", runsThroughNpm('A="x y"z npm test'), true);
+eq("runsThroughNpm: an unclosed quote then a closed assignment", runsThroughNpm('A="x B="y npm'), true);
+eq(
+	'FOO="a"b npm test gets --',
+	runCommand({ command: 'FOO="a"b npm test', pm: "npm", index: 1, total: 2 }),
+	'FOO="a"b npm test -- --shard=1/2 --blobs-dir=shard-blobs'
+);
 eq("runsThroughNpm: an assignment with nothing after it isn't npm", runsThroughNpm("FOO=1"), false);
 eq("runsThroughNpm: an empty quoted value", runsThroughNpm('FOO="" npm test'), true);
 {
 	const started = Date.now();
 	runsThroughNpm(`A=${'"" A='.repeat(5000)}x`);
-	runsThroughNpm(`${"A= ".repeat(20000)}npx`);
+	runsThroughNpm(`A="${"x".repeat(1000000)}`);
+	runsThroughNpm(`${'A="x"'.repeat(200000)} npm`);
+	lastCommand(`${" ".repeat(200000)}x`);
+	blobsDir(`a${"/".repeat(200000)}`);
 	eq("runsThroughNpm stays fast on long assignment runs", Date.now() - started < 1000, true);
 }
 
