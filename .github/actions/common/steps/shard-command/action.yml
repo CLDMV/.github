@@ -8,6 +8,10 @@ inputs:
     description: "Shard count (plan, run): a whole number from 1 to 64. Empty means 1."
     required: false
     default: ""
+  matrix:
+    description: "plan: the other matrix axis as a JSON list (the Node versions). The shard count times its length must stay within GitHub's 256-job matrix limit."
+    required: false
+    default: ""
   shard:
     description: "This shard's number, 1..total (run)."
     required: false

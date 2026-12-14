@@ -29,6 +29,23 @@ export function shardCount(value) {
 	return n;
 }
 
+/** GitHub's cap on the jobs one matrix may generate. */
+export const MATRIX_JOB_CAP = 256;
+
+/**
+ * Check that `total` shards for each of `legs` matrix legs stay within GitHub's per-matrix job cap.
+ * @param {number} total
+ * @param {number} legs
+ * @throws {TypeError} When the matrix would be too big.
+ */
+export function checkMatrixSize(total, legs) {
+	if (total * legs > MATRIX_JOB_CAP) {
+		throw new TypeError(
+			`${total} shards × ${legs} Node versions is ${total * legs} jobs, over GitHub's ${MATRIX_JOB_CAP}-job matrix limit; lower test_shards`
+		);
+	}
+}
+
 /**
  * The shard numbers a matrix fans out over.
  * @param {number} total
@@ -55,6 +72,16 @@ export function blobsDir(dir) {
 }
 
 /**
+ * The last command of a `&&` / `||` / `;` chain: the one appended flags reach.
+ * @param {string} cmd
+ * @returns {string}
+ */
+export function lastCommand(cmd) {
+	const parts = String(cmd).split(/\s*(?:&&|\|\||;)\s*/);
+	return parts[parts.length - 1].trim();
+}
+
+/**
  * Whether a command runs through npm, past any leading `NAME=value`
  * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads arguments before a `--` as
  * its own config, so a script only sees the shard flags after one.
@@ -70,8 +97,9 @@ export function runsThroughNpm(cmd) {
  * manager, with the shard and blobs folder filled in: `{shard}` becomes `k/n`
  * and `{blobs_dir}` the folder (a command that uses one must use both, or the
  * manifest would land outside the uploaded folder). With neither,
- * `--shard=k/n --blobs-dir=<dir>` is appended, after `--` for a command run
- * through npm that has no `--` yet, so npm hands them to the script.
+ * `--shard=k/n --blobs-dir=<dir>` is appended, after `--` when the chain's
+ * last command runs through npm and has no `--` yet, so npm hands them to the
+ * script.
  * @param {{ command: string, pm: "npm"|"yarn"|"pnpm", index: number, total: number, dir?: string }} opts
  * @returns {string}
  * @throws {TypeError} On an empty command, one placeholder without the other, or a shard outside 1..total.
@@ -91,7 +119,8 @@ export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR 
 	}
 	if (hasShard) return cmd.replaceAll("{shard}", shard).replaceAll("{blobs_dir}", folder);
 	const args = `--shard=${shard} --blobs-dir=${folder}`;
-	return runsThroughNpm(cmd) && !/\s--(\s|$)/.test(cmd) ? `${cmd} -- ${args}` : `${cmd} ${args}`;
+	const last = lastCommand(cmd);
+	return runsThroughNpm(last) && !/\s--(\s|$)/.test(last) ? `${cmd} -- ${args}` : `${cmd} ${args}`;
 }
 
 /**
@@ -132,7 +161,10 @@ export function collectCommand({ mode, command = "", pm, dir = DEFAULT_BLOBS_DIR
 	const given = String(command ?? "").trim();
 	if (given) {
 		let cmd = pmCommand(pm, given).replaceAll("{blobs_dir}", folder);
-		if (cmd.includes("{browser_extra}")) cmd = cmd.replaceAll("{browser_extra}", browserExtra(browsers)).replace(/\s+$/, "");
+		// Any case, like the workflow's contains() that lets the legs run for it.
+		if (/\{browser_extra\}/i.test(cmd)) cmd = cmd.replace(/\{browser_extra\}/gi, browserExtra(browsers)).replace(/\s+$/, "");
+		// `npx --no` keeps npx on the installed runner; pnpm's rewrite to `pnpm dlx` has no --no and would fetch a package.
+		if (pm === "pnpm") cmd = cmd.replace(/^pnpm dlx --no\s+/, "pnpm exec ");
 		return cmd;
 	}
 	const bin = pm === "pnpm" ? "pnpm exec vitest-runner" : pm === "yarn" ? "yarn vitest-runner" : "npx --no vitest-runner";

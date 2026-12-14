@@ -2,7 +2,17 @@
 // runs, and the command that checks or merges every shard.
 // Run: node .github/actions/common/steps/shard-command/test.mjs
 
-import { blobsDir, browserExtra, collectCommand, runCommand, runsThroughNpm, shardCount, shardList } from "./shard.mjs";
+import {
+	blobsDir,
+	browserExtra,
+	checkMatrixSize,
+	collectCommand,
+	lastCommand,
+	runCommand,
+	runsThroughNpm,
+	shardCount,
+	shardList
+} from "./shard.mjs";
 
 let failures = 0;
 const eq = (name, actual, expected) => {
@@ -144,6 +154,28 @@ eq(
 	"FOO=\"a b\" BAR='c d' npm test -- --shard=1/2 --blobs-dir=shard-blobs"
 );
 
+console.log("runCommand: chains");
+eq(
+	"a cd before npm test still gets --",
+	runCommand({ command: "cd packages/x && npm test", pm: "npm", index: 1, total: 4 }),
+	"cd packages/x && npm test -- --shard=1/4 --blobs-dir=shard-blobs"
+);
+eq(
+	"a -- in an earlier command doesn't block one for the last",
+	runCommand({ command: "npm run build -- --prod && npm test", pm: "npm", index: 2, total: 4 }),
+	"npm run build -- --prod && npm test -- --shard=2/4 --blobs-dir=shard-blobs"
+);
+eq(
+	"npm ci then a node harness gets no stray --",
+	runCommand({ command: "npm ci && node tests/run-vitest.mjs", pm: "npm", index: 1, total: 2 }),
+	"npm ci && node tests/run-vitest.mjs --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq("lastCommand splits on && || ;", lastCommand("a; b || c && d e"), "d e");
+
+console.log("checkMatrixSize");
+eq("64 × 4 fits", (checkMatrixSize(64, 4), "ok"), "ok");
+throws("64 × 5 is over 256", () => checkMatrixSize(64, 5), /256/);
+
 console.log("browserExtra");
 eq("no legs, no flags", browserExtra("[]"), "");
 eq("empty is no legs", browserExtra(""), "");
@@ -191,6 +223,16 @@ eq(
 	"{browser_extra} is empty when the legs were skipped",
 	collectCommand({ mode: "merge", command: "npx vitest-runner merge {blobs_dir} {browser_extra}", pm: "npm", browsers: "[]" }),
 	"npx vitest-runner merge shard-blobs"
+);
+eq(
+	"{BROWSER_EXTRA} in any case is filled in",
+	collectCommand({ mode: "merge", command: "npx --no vitest-runner merge {blobs_dir} {BROWSER_EXTRA}", pm: "npm", browsers: '["webkit"]' }),
+	"npx --no vitest-runner merge shard-blobs --extra coverage-browser-webkit/coverage-final.json"
+);
+eq(
+	"npx --no on pnpm runs the installed runner",
+	collectCommand({ mode: "merge", command: "npx --no vitest-runner merge {blobs_dir}", pm: "pnpm" }),
+	"pnpm exec vitest-runner merge shard-blobs"
 );
 throws("an unknown mode is refused", () => collectCommand({ mode: "run", pm: "npm" }), /check or merge/);
 

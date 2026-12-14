@@ -7,13 +7,19 @@
 
 import { getInput, setOutputs } from "../../common/core.mjs";
 import { resolvePackageManager } from "../../../npm/utilities/detect-package-manager/resolve.mjs";
-import { collectCommand, runCommand, shardCount, shardList } from "./shard.mjs";
+import { checkMatrixSize, collectCommand, runCommand, shardCount, shardList } from "./shard.mjs";
 
 try {
 	const mode = getInput("mode", { required: true });
 	const dir = getInput("blobs-dir", { default: "shard-blobs" });
 	if (mode === "plan") {
 		const total = shardCount(getInput("total"));
+		const matrix = getInput("matrix");
+		if (matrix) {
+			const legs = JSON.parse(matrix);
+			if (!Array.isArray(legs)) throw new TypeError(`matrix must be a JSON list, got '${matrix}'`);
+			checkMatrixSize(total, legs.length);
+		}
 		setOutputs({ total: String(total), list: JSON.stringify(shardList(total)), command: "" });
 	} else {
 		const pm = resolvePackageManager(getInput("package-manager", { default: "auto" }), ".");
