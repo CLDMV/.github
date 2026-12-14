@@ -4,17 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.54.0 (December 2026)
+### Latest: v4.55.0 (December 2026)
 
-- **CI can test Python repos** — set `python_test_command` in `ci.yml` and a `🐍 Python Tests` job runs it on Linux, with `python_version` and an optional `python_install_command`. It works in repos with `node_project: false` too, and a failing run fails `✅ Required PR Check`. Off by default.
-- [View full v4.54.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md)
+- **Browser coverage, one job per browser** — list browsers in `browser_coverage_browsers` and each gets its own coverage job; the coverage job waits for them and runs `coverage_merge_command` so the badge and PR block show the merged result. It skips itself, and coverage runs as before, with `skip_browser_coverage`, `CLDMV_SKIP_BROWSER_COVERAGE` or no command to run. Off by default.
+- **Deferred issues stay open** — the stale sweep skips issues labelled `release: deferred`, like `pinned`.
+- [View full v4.55.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.55.0.md)
 
 ### Recent Releases
 
+- **v4.54.0** (December 2026) — an optional Python test job in `workflow-ci.yml`, and `release: blocker` / `release: deferred` triage labels ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md))
 - **v4.53.0** (December 2026) — the coverage badge job accepts vitest-runner 2.0's version 2 coverage index, plus dev-dependency and docs-gem security patches ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md))
 - **v4.52.1** (December 2026) — a failed coverage badge job can be re-run on its own, and `mark-implemented-dev.yml` is documented as part of every v4 repo ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md))
 - **v4.52.0** (December 2026) — a read-only CLA check for fork pull requests, and `pull_request_target` workflows skip forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md))
-- **v4.51.2** (December 2026) — the coverage badge job accepts vitest-runner's versioned coverage index, capped at 10 MB by default ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.51.2.md))
 
 ## 📋 Quick Start
 
