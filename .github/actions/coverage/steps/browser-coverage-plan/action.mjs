@@ -1,0 +1,43 @@
+/**
+ * @fileoverview Entry point for the Browser Coverage Plan step (#696). Reads
+ * the inputs and the repo's package.json scripts, and writes run / browsers /
+ * skip_merge. Fails only on a malformed browser list.
+ * @module @cldmv/.github.actions.coverage.steps.browser-coverage-plan
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { getInput, setOutputs } from "../../../common/common/core.mjs";
+import { plan } from "./plan.mjs";
+
+let scripts = null;
+if (existsSync("package.json")) {
+	try {
+		scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts || {};
+	} catch (error) {
+		console.log(`::error title=Browser coverage plan::package.json could not be parsed: ${error.message}`);
+		process.exit(1);
+	}
+}
+
+const result = plan({
+	browsers: getInput("browsers", { default: "[]" }),
+	command: getInput("command"),
+	mergeCommand: getInput("merge_command"),
+	skip: getInput("skip", { default: "false" }),
+	skipVariable: getInput("skip_variable"),
+	scripts
+});
+
+if (result.error) {
+	console.log(`::error title=Browser coverage plan::${result.error}`);
+	process.exit(1);
+}
+if (result.notice) console.log(`::notice title=Browser coverage skipped::${result.notice}`);
+if (result.warning) console.log(`::warning title=Browser coverage skipped::${result.warning}`);
+if (result.run) console.log(`Browser coverage legs: ${result.browsers.join(", ")}`);
+
+setOutputs({
+	run: String(result.run),
+	browsers: JSON.stringify(result.browsers),
+	skip_merge: String(result.skipMerge)
+});

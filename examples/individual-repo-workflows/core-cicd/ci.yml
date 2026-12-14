@@ -290,6 +290,12 @@ jobs:
             # browser_coverage_command: "npm run coverage:browser"  # COVERAGE_BROWSER is set; write to browser_coverage_path
             # browser_coverage_path: "coverage-browser"
             # coverage_merge_command: "npm run coverage:merge"
+            # The legs skip (a pass; coverage then runs as without them) when
+            # browser_coverage_command is empty or names a missing npm script,
+            # when coverage_merge_command is empty or missing, or when either
+            # switch below is on. The repo variable CLDMV_SKIP_BROWSER_COVERAGE=1
+            # does the same as this input.
+            # skip_browser_coverage: true
             # ── Lint & format (autofix gate) ──────────────────────────────────
             # The lint-format job applies safe fixes (prettier --write, eslint
             # --fix) and opens them as a pull request into the integration branch;
