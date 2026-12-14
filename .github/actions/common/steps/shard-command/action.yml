@@ -1,0 +1,48 @@
+name: "Shard Command"
+description: "Opt-in Node test and coverage sharding (#697). plan: the shard list a matrix fans out over. run: the command one shard runs, with --shard=k/n and --blobs-dir. check / merge: the command that checks or merges every shard's manifest (default: the repo's own vitest-runner)."
+inputs:
+  mode:
+    description: "plan, run, check or merge."
+    required: true
+  total:
+    description: "Shard count (plan, run): a whole number from 1 to 64. Empty means 1."
+    required: false
+    default: ""
+  matrix:
+    description: "plan: the other matrix axis as a JSON list (the Node versions). The shard count times its length must stay within GitHub's 256-job matrix limit."
+    required: false
+    default: ""
+  max-parallel:
+    description: "plan: the run's max_parallel. A notice is printed when it is above 0 and below the shard jobs' count, since the shards then mostly queue."
+    required: false
+    default: ""
+  shard:
+    description: "This shard's number, 1..total (run)."
+    required: false
+    default: ""
+  command:
+    description: "run: the repo's test or coverage command; {shard} and {blobs_dir} are filled in (use both or neither), else --shard=k/n --blobs-dir=<dir> is appended. check / merge: the command to run instead of the default vitest-runner one; {blobs_dir} is filled in, and for merge {browser_extra} too."
+    required: false
+    default: ""
+  package-manager:
+    description: "auto, npm, yarn or pnpm (run, check, merge)."
+    required: false
+    default: "auto"
+  browsers:
+    description: "merge: the browser coverage legs that ran, as the coverage job got them (JSON list, [] when skipped). {browser_extra} in the command becomes an --extra coverage-browser-<browser>/coverage-final.json flag per leg, or nothing."
+    required: false
+    default: "[]"
+  blobs-dir:
+    description: "The folder the shards write to and the check or merge job collects them into, relative to the checkout."
+    required: false
+    default: "shard-blobs"
+outputs:
+  list:
+    description: "plan: the shard numbers as JSON, e.g. [1,2,3]."
+  total:
+    description: "plan: the shard count."
+  command:
+    description: "run, check, merge: the command to run."
+runs:
+  using: "node24"
+  main: "action.mjs"
