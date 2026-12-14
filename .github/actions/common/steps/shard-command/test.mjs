@@ -192,6 +192,9 @@ eq("runsThroughNpm: an escaped space outside quotes", runsThroughNpm("A=a\\ b np
 eq("runsThroughNpm: an escaped quote inside double quotes", runsThroughNpm('A="a\\" b" npm test'), true);
 eq("runsThroughNpm: escaped quotes outside quotes don't open a quoted piece", runsThroughNpm('A=\\"x y\\" npm test'), false);
 eq("runsThroughNpm: no escapes inside single quotes", runsThroughNpm("A='a\\' npm test"), true);
+eq("runsThroughNpm: a carriage return doesn't split words", runsThroughNpm("A=1\rnpm test"), false);
+eq("runsThroughNpm: npm followed by a carriage return isn't npm", runsThroughNpm("A=1 npm\r"), false);
+eq("runsThroughNpm: a newline ends the assignment's command", runsThroughNpm("A=1\nnpm test"), true);
 eq("runsThroughNpm: a non-breaking space doesn't split words", runsThroughNpm("A=1\u00a0npm test"), false);
 eq("runsThroughNpm: npm followed by a non-breaking space isn't npm", runsThroughNpm("npm\u00a0test"), false);
 eq("runsThroughNpm: a quoted value with a space, then text", runsThroughNpm('A="x y"z npm test'), true);
@@ -211,6 +214,7 @@ eq("runsThroughNpm: an empty quoted value", runsThroughNpm('FOO="" npm test'), t
 	lastCommand(`${" ".repeat(200000)}x`);
 	blobsDir(`a${"/".repeat(200000)}b`);
 	collectCommand({ mode: "merge", command: `x {blobs_dir} {browser_extra}${" ".repeat(200000)}y`, pm: "npm", browsers: "[]" });
+	// Guards the new escape loop (an unclosed quote over a long run of backslashes).
 	runsThroughNpm(`A="${"\\".repeat(400000)}`);
 	eq("runsThroughNpm stays fast on long assignment runs", Date.now() - started < 1000, true);
 }

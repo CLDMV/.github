@@ -96,7 +96,9 @@ export function lastCommand(cmd) {
  * Whether a command runs through npm, past any leading `NAME=value`
  * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads
  * arguments before a `--` as its own config, so a script only sees the shard
- * flags after one.
+ * flags after one. Only a plain `npm` after plain assignments is recognised:
+ * `$'…'` values, `$(…)` / `${…}` values with spaces, and a quoted or escaped
+ * `npm` word are read as not npm, so the flags go without `--`.
  * @param {string} cmd
  * @returns {boolean}
  */
@@ -105,7 +107,8 @@ export function runsThroughNpm(cmd) {
 	// group over the assignments backtracks exponentially on some inputs.
 	const text = String(cmd);
 	const name = /[A-Za-z_][A-Za-z0-9_]*=/y;
-	const isSpace = (ch) => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+	// What bash splits words on (newline also ends a command).
+	const isSpace = (ch) => ch === " " || ch === "\t" || ch === "\n";
 	let i = 0;
 	for (;;) {
 		name.lastIndex = i;
