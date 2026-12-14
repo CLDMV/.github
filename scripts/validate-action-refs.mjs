@@ -38,9 +38,9 @@
  * @module @cldmv/.github.scripts.validate-action-refs
  */
 
-import { readFileSync, existsSync, appendFileSync } from "node:fs";
+import { readFileSync, existsSync, appendFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { execSync, execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 
 /** Is `url` a GitHub URL for CLDMV/.github (https, ssh, ssh.github.com:443; .git and a trailing slash optional)? */
 export function isSelfUrl(url) {
@@ -63,12 +63,24 @@ const RELEASE_TAG = `v${String(JSON.parse(readFileSync(join(REPO_ROOT, "package.
 
 // ---- helpers ---------------------------------------------------------------
 
+/**
+ * Run a child process: { ok, out, err }. Ctrl-C and SIGTERM reach the whole
+ * process group, so a child killed by one ends the run right away with the
+ * signal's exit code (the exit handler still drops the scratch refs), rather
+ * than its failure being read as a finding.
+ */
+function runChild(cmd, args, opts = {}) {
+	const res = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...opts });
+	if (res.signal === "SIGINT") process.exit(130);
+	if (res.signal === "SIGTERM") process.exit(143);
+	return { ok: res.status === 0, out: (res.stdout ?? "").trim(), err: res.stderr ?? "" };
+}
+
 /** List every workflow + action.yml file in the repo. */
 function listYamlFiles() {
-	const out = execFileSync("find", [`${REPO_ROOT}/.github/workflows`, `${REPO_ROOT}/.github/actions`, "-name", "*.yml", "-type", "f"], {
-		encoding: "utf8"
-	});
-	return out.trim().split("\n").filter(Boolean);
+	const res = runChild("find", [`${REPO_ROOT}/.github/workflows`, `${REPO_ROOT}/.github/actions`, "-name", "*.yml", "-type", "f"]);
+	if (!res.ok) throw new Error(`find failed: ${res.err}`);
+	return res.out.split("\n").filter(Boolean);
 }
 
 /**
@@ -83,10 +95,11 @@ function extractUsesBlocks(file) {
 	const blocks = [];
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		const m = line.match(/^(\s*)(?:-\s+)?uses:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
+		const m = line.match(/^(\s*)(-\s+)?uses:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
 		if (!m) continue;
-		const indent = m[1].length + (line.includes("- ") ? 2 : 0);
-		const uses = m[2];
+		// The step's keys sit where `uses:` starts, past any `- `.
+		const indent = m[1].length + (m[2] ?? "").length;
+		const uses = m[3];
 		const inputs = {};
 		// Look ahead for a `with:` block at the same indent as the `- uses:`
 		for (let j = i + 1; j < lines.length; j++) {
@@ -97,15 +110,18 @@ function extractUsesBlocks(file) {
 			if (nextIndent === indent && next.trim().startsWith("- ")) break;
 			const wm = next.match(/^(\s*)with:\s*$/);
 			if (wm && wm[1].length === indent) {
-				// parse inputs under with:
+				// Parse inputs under with:. Their indent is the first child's
+				// (2 in action.yml files, 4 in this repo's workflows).
 				const withIndent = wm[1].length;
+				let childIndent = -1;
 				for (let k = j + 1; k < lines.length; k++) {
 					const inp = lines[k];
 					if (inp.trim() === "" || inp.trim().startsWith("#")) continue;
 					const inpIndent = inp.match(/^(\s*)/)[1].length;
 					if (inpIndent <= withIndent) break;
+					if (childIndent === -1) childIndent = inpIndent;
 					const im = inp.match(/^(\s*)([a-zA-Z0-9_-]+)\s*:/);
-					if (im && im[1].length === withIndent + 2) {
+					if (im && im[1].length === childIndent) {
 						inputs[im[2]] = k + 1;
 					}
 				}
@@ -193,40 +209,25 @@ function declaredInputsIn(text) {
  *   - Branch — not validated here (rare for `uses:`; would need ls-remote heads)
  */
 function remoteTagExists(owner, repo, version) {
-	try {
-		// SHA pin (40-char hex): verify the commit is reachable via ls-remote.
-		// `git ls-remote` by itself returns ALL refs; grep for the SHA.
-		if (/^[0-9a-f]{40}$/i.test(version)) {
-			const out = execSync(`git ls-remote 'https://github.com/${owner}/${repo}.git'`, { encoding: "utf8" });
-			return out.toLowerCase().includes(version.toLowerCase());
-		}
-		const url = `https://github.com/${owner}/${repo}/releases/tag/${version}`;
-		// Use curl: shorter than fetch + handles redirects; available everywhere
-		const code = execSync(`curl -sSL -o /dev/null -w '%{http_code}' '${url}'`, { encoding: "utf8" }).trim();
-		if (code === "200") return true;
-		// Fall back: check if the tag exists in refs/tags via git ls-remote (more authoritative)
-		const ls = execSync(`git ls-remote --tags 'https://github.com/${owner}/${repo}.git' 'refs/tags/${version}'`, {
-			encoding: "utf8"
-		}).trim();
-		return ls.length > 0;
-	} catch {
-		return false;
+	const gitUrl = `https://github.com/${owner}/${repo}.git`;
+	// SHA pin (40-char hex): verify the commit is reachable via ls-remote.
+	// `git ls-remote` by itself returns ALL refs; look for the SHA.
+	if (/^[0-9a-f]{40}$/i.test(version)) {
+		const res = runChild("git", ["ls-remote", gitUrl]);
+		return res.ok && res.out.toLowerCase().includes(version.toLowerCase());
 	}
+	const url = `https://github.com/${owner}/${repo}/releases/tag/${version}`;
+	// Use curl: shorter than fetch + handles redirects; available everywhere
+	const curl = runChild("curl", ["-sSL", "-o", "/dev/null", "-w", "%{http_code}", url]);
+	if (curl.out === "200") return true;
+	// Fall back: check if the tag exists in refs/tags via git ls-remote (more authoritative)
+	const ls = runChild("git", ["ls-remote", "--tags", gitUrl, `refs/tags/${version}`]);
+	return ls.ok && ls.out.length > 0;
 }
 
 const SHA_RE = /^[0-9a-f]{40}$/i;
-/**
- * Run git in REPO_ROOT: { ok, out, err }. A git killed by Ctrl-C or SIGTERM
- * (they reach the whole process group) ends the run right away with the
- * signal's exit code, so it's never mistaken for a missing ref; the exit
- * handler still drops the scratch refs.
- */
-const runGit = (args) => {
-	const res = spawnSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-	if (res.signal === "SIGINT") process.exit(130);
-	if (res.signal === "SIGTERM") process.exit(143);
-	return { ok: res.status === 0, out: (res.stdout ?? "").trim(), err: res.stderr ?? "" };
-};
+/** Run git in REPO_ROOT (see runChild). */
+const runGit = (args) => runChild("git", ["-C", REPO_ROOT, ...args]);
 const tryGit = (args) => {
 	const res = runGit(args);
 	return res.ok ? res.out : null;
@@ -246,14 +247,23 @@ const REMOTE = ORIGIN_IS_SELF ? "origin" : SELF_URL;
 // so the checkout's own tags and branches are never touched.
 const SCRATCH_NS = "refs/validate-action-refs";
 const scratchRefs = [];
+// A depth-1 fetch in a shallow clone adds the fetched commit to .git/shallow;
+// it's put back as it was at the end so later --deepen fetches aren't cut short.
+const SHALLOW_FILE = SHALLOW ? resolve(REPO_ROOT, tryGit(["rev-parse", "--git-path", "shallow"]) ?? ".git/shallow") : null;
+const SHALLOW_BEFORE = SHALLOW_FILE && existsSync(SHALLOW_FILE) ? readFileSync(SHALLOW_FILE, "utf8") : null;
 // Drop the scratch refs however the run ends (the fetched objects stay until
-// the next gc).
+// the next gc), and restore .git/shallow.
 const dropScratchRefs = () => {
 	while (scratchRefs.length) tryGit(["update-ref", "-d", scratchRefs.pop()]);
+	if (SHALLOW_BEFORE !== null && existsSync(SHALLOW_FILE) && readFileSync(SHALLOW_FILE, "utf8") !== SHALLOW_BEFORE) {
+		writeFileSync(SHALLOW_FILE, SHALLOW_BEFORE);
+	}
 };
 process.on("exit", dropScratchRefs);
 // Without these, a signal kills node before the exit handler runs. With them
-// node keeps going; the git child the signal also hit makes runGit exit.
+// node exits through the handler: between files (the main loop yields to the
+// event loop after each one), or at once when the signal also hit the child
+// running at that moment (runChild).
 for (const [signal, code] of [
 	["SIGINT", 130],
 	["SIGTERM", 143]
@@ -338,6 +348,8 @@ const files = listYamlFiles();
 const remoteCache = new Map();
 
 for (const file of files) {
+	// Let a pending SIGINT/SIGTERM handler run.
+	await new Promise((done) => setImmediate(done));
 	const rel = file.replace(REPO_ROOT + "/", "");
 	let blocks;
 	try {

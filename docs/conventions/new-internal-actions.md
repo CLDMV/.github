@@ -32,6 +32,8 @@ GitHub downloads every action a job names when the job starts, even when the ste
 - `input-not-on-ref` (warning): an input the working-tree copy of an action declares but the ref's copy doesn't. This repo's own runs ignore it until the release; pin a commit that has it if they need it.
 - `fetch-failed` (error, once per ref): the validator couldn't read the ref from `origin` (or from GitHub when `origin` isn't CLDMV/.github, such as a fork), so it couldn't check anything at that ref. Re-run it.
 
-The validator fetches what it needs into a scratch ref namespace and deletes it afterwards, so it never moves your local tags or branches, and it only fetches at depth 1 in a clone that's already shallow.
+The validator fetches what it needs into a scratch ref namespace and deletes it at the end of the run, Ctrl-C included, so it never moves your local tags or branches. It only fetches at depth 1 in a clone that's already shallow, and puts `.git/shallow` back as it was afterwards.
+
+A local run reads tags and branches from CLDMV/.github, but a SHA pin to a commit already in your clone (an unpushed commit, or one fetched from a fork) is taken from your clone without asking GitHub. CI's fresh checkout has no such commits, so CI's result is the one that counts.
 
 The same applies to a new reusable workflow called with `uses: CLDMV/.github/.github/workflows/<file>.yml@v4`.

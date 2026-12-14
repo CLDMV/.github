@@ -26,7 +26,10 @@
 //   - an unreachable origin fails once, not once per line;
 //   - an origin that isn't CLDMV/.github (a fork) is ignored, and the
 //     origin URL forms that are CLDMV/.github are recognised;
-//   - Ctrl-C during a fetch stops the run with 130 and no finding;
+//   - Ctrl-C (to the whole process group) during a fetch or a version check
+//     stops the run with 130, no finding and no scratch refs left;
+//   - `with:` inputs are read at 2- and 4-space indents;
+//   - .git/shallow is put back after a fetch in a shallow clone;
 //   - an input only the working-tree copy of an action declares warns;
 //   - without an origin remote, the fallback URL is used;
 //   - outside a git checkout the check is skipped with a notice.
@@ -96,7 +99,7 @@ git(upstream, "tag", "--no-sign", "-a", "-m", "pre", "v4.1.0-pre");
 const upstreamUrl = `file://${upstream}`;
 
 /** Write caller.yml in `repo` with the given step and job `uses:` lines, run the validator, return { code, out }. */
-const run = (repo, stepUses = [], jobUses = [], env = {}) => {
+const run = (repo, stepUses = [], jobUses = [], env = {}, wrap = []) => {
 	let text = "on: push\njobs:\n";
 	jobUses.forEach((u, i) => {
 		text += `  call${i}:\n    uses: ${u}\n`;
@@ -104,7 +107,8 @@ const run = (repo, stepUses = [], jobUses = [], env = {}) => {
 	text += "  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
 	for (const u of stepUses) text += `      - uses: ${u}\n`;
 	write(repo, ".github/workflows/caller.yml", text);
-	const res = spawnSync(process.execPath, [script], {
+	const argv = [...wrap, process.execPath, script];
+	const res = spawnSync(argv[0], argv.slice(1), {
 		encoding: "utf8",
 		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: repo, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "", ...env }
 	});
@@ -209,6 +213,8 @@ console.log("CI checkout (depth 1, no tags):");
 	const ci = tmp("ci");
 	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
 	ok("fixture is shallow with no tags", git(ci, "rev-parse", "--is-shallow-repository") === "true" && git(ci, "tag") === "");
+	const shallowFile = path.join(ci, ".git", "shallow");
+	const shallowBefore = fs.readFileSync(shallowFile, "utf8");
 	let r = run(ci, ["CLDMV/.github/.github/actions/new@v4"]);
 	ok("a path added after v4 fails", r.code === 1 && /not-on-release-tag/.test(r.out), r.out);
 	r = run(ci, ["CLDMV/.github/.github/actions/old@v4"]);
@@ -217,6 +223,7 @@ console.log("CI checkout (depth 1, no tags):");
 	ok("a pin to an older commit resolves and warns", r.code === 0 && /pin-on-release-tag/.test(r.out), r.out);
 	ok("no scratch refs are left", git(ci, "for-each-ref", "refs/validate-action-refs") === "");
 	ok("still shallow", git(ci, "rev-parse", "--is-shallow-repository") === "true");
+	ok(".git/shallow is as it was", fs.readFileSync(shallowFile, "utf8") === shallowBefore);
 	fs.rmSync(ci, { recursive: true, force: true });
 }
 
@@ -273,25 +280,89 @@ console.log("inputs:");
 	ok("with an input-not-on-ref warning", /::warning .*\[input-not-on-ref\].*extra/.test(out), out);
 	write(full, ".github/actions/old/action.yml", action("old"));
 }
-
-console.log("Ctrl-C:");
 {
-	// A git that's interrupted while fetching, the way Ctrl-C hits the whole
-	// process group. The run must stop with 130, not report a finding.
+	// This repo's workflows indent with 4 spaces, so `with:` children sit 4 deeper.
+	const withInput = action("old").replace("runs:", "inputs:\n  extra:\n    description: new\nruns:");
+	write(full, ".github/actions/old/action.yml", withInput);
+	const four =
+		"on: push\njobs:\n    a:\n        runs-on: ubuntu-latest\n        steps:\n            - name: x\n              uses: CLDMV/.github/.github/actions/old@v4 # see - notes\n              with:\n                  extra: yes\n                  bogus: no\n";
+	write(full, ".github/workflows/caller.yml", four);
+	const res = spawnSync(process.execPath, [script], {
+		encoding: "utf8",
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: full, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "" }
+	});
+	const out = `${res.stdout}\n${res.stderr}`;
+	ok("4-space with: an unknown input fails", res.status === 1 && /\[invalid-input\].*bogus/.test(out), out);
+	ok("4-space with: an input v4's copy lacks warns", /\[input-not-on-ref\].*extra/.test(out), out);
+	write(full, ".github/actions/old/action.yml", action("old"));
+}
+
+console.log("Ctrl-C (sent to the whole process group):");
+{
+	// Two commits the clone lacks. The first fetch goes through and leaves a
+	// scratch ref; the second is interrupted with `kill -INT 0`, which hits
+	// node too, like Ctrl-C in a terminal (setsid gives the run its own group).
 	write(upstream, ".github/actions/late/action.yml", action("late"));
 	git(upstream, "add", "-A");
 	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "D");
 	const shaD = git(upstream, "rev-parse", "HEAD");
+	write(upstream, ".github/actions/later/action.yml", action("later"));
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "E");
+	const shaE = git(upstream, "rev-parse", "HEAD");
+	const bin = tmp("bin");
+	const count = path.join(bin, "fetches");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(
+		bin,
+		"git",
+		`#!/bin/bash\nfor a in "$@"; do\n  if [ "$a" = fetch ]; then\n    echo x >> ${count}\n    [ "$(wc -l < ${count})" -ge 2 ] && kill -INT 0 && sleep 5\n  fi\ndone\nexec ${realGit} "$@"\n`
+	);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	write(full, ".github/actions/late/action.yml", action("late"));
+	write(full, ".github/actions/later/action.yml", action("later"));
+	const r = run(
+		full,
+		[`CLDMV/.github/.github/actions/late@${shaD}`, `CLDMV/.github/.github/actions/later@${shaE}`],
+		[],
+		{ PATH: `${bin}:${process.env.PATH}` },
+		["setsid", "-w"]
+	);
+	ok("the first fetch ran and the second was interrupted", fs.readFileSync(count, "utf8").trim().split("\n").length === 2);
+	ok("stops with exit 130", r.code === 130, r.out);
+	ok("without a finding", !/::error /.test(r.out), r.out);
+	ok("and drops the first fetch's scratch ref", git(full, "for-each-ref", "refs/validate-action-refs") === "");
+	fs.rmSync(path.join(full, ".github/actions/late"), { recursive: true, force: true });
+	fs.rmSync(path.join(full, ".github/actions/later"), { recursive: true, force: true });
+	fs.rmSync(bin, { recursive: true, force: true });
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+{
+	// The same during a third-party version check (curl).
+	const bin = tmp("bin");
+	write(bin, "curl", "#!/bin/bash\nkill -INT 0\nsleep 5\n");
+	fs.chmodSync(path.join(bin, "curl"), 0o755);
+	const r = run(full, ["example-owner/example-action@v99.0.0"], [], { PATH: `${bin}:${process.env.PATH}` }, ["setsid", "-w"]);
+	ok("a Ctrl-C during a version check stops with 130", r.code === 130, r.out);
+	ok("without a bad-remote-version finding", !/bad-remote-version/.test(r.out), r.out);
+	fs.rmSync(bin, { recursive: true, force: true });
+}
+
+{
+	// A signal that reaches only the git child (node itself isn't hit), so
+	// it's the child's exit status that has to end the run.
+	write(upstream, ".github/actions/solo/action.yml", action("solo"));
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "F");
+	const shaF = git(upstream, "rev-parse", "HEAD");
 	const bin = tmp("bin");
 	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 	write(bin, "git", `#!/bin/bash\nfor a in "$@"; do [ "$a" = fetch ] && kill -INT $$; done\nexec ${realGit} "$@"\n`);
 	fs.chmodSync(path.join(bin, "git"), 0o755);
-	write(full, ".github/actions/late/action.yml", action("late"));
-	const r = run(full, [`CLDMV/.github/.github/actions/late@${shaD}`], [], { PATH: `${bin}:${process.env.PATH}` });
-	ok("stops with exit 130", r.code === 130, r.out);
-	ok("without a finding", !/::error /.test(r.out), r.out);
-	ok("and leaves no scratch refs", git(full, "for-each-ref", "refs/validate-action-refs") === "");
-	fs.rmSync(path.join(full, ".github/actions/late"), { recursive: true, force: true });
+	write(full, ".github/actions/solo/action.yml", action("solo"));
+	const r = run(full, [`CLDMV/.github/.github/actions/solo@${shaF}`], [], { PATH: `${bin}:${process.env.PATH}` });
+	ok("a git killed by SIGINT on its own also stops the run with 130", r.code === 130 && !/::error /.test(r.out), r.out);
+	fs.rmSync(path.join(full, ".github/actions/solo"), { recursive: true, force: true });
 	fs.rmSync(bin, { recursive: true, force: true });
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
