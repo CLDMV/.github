@@ -10,19 +10,37 @@
 // lives in that package's package.json, not the root one, so the command is
 // run as written instead of checked here.
 const otherPackage = /^(?:-w|--workspace(?:=.*)?|--workspaces|--filter(?:=.*)?|-F|-C|--prefix(?:=.*)?|--dir(?:=.*)?|--cwd(?:=.*)?|-r|--recursive)$/;
-// Flags that take a separate value, so the token after them isn't the script.
-const takesValue = /^(?:-w|--workspace|--filter|-F|-C|--prefix|--dir|--cwd|--loglevel)$/;
+// Flags known to take no value, and flags known to take the next token as
+// their value. Any other flag before the script name makes the name
+// uncertain, so the command is run as written instead of checked.
+const noValue = /^(?:-s|--silent|-q|--quiet|--if-present|--ignore-scripts|--no-bail|--reporter-silent)$/;
+const takesValue = /^(?:--loglevel)$/;
+// Built-in pnpm / yarn commands. `pnpm <x>` and `yarn <x>` run the script
+// `<x>` when `<x>` isn't one of these.
+const builtins = new Set(
+	(
+		"add audit autoclean bin c cache check config create dedupe deploy dlx doctor env exec explain fetch " +
+		"generate-lock-entry global help i import info init install install-test it licenses link list ln login " +
+		"logout ls node npm outdated owner pack patch patch-commit patch-remove plugin policies prune publish rb " +
+		"rebuild remove rm root run run-script server set setup stage store tag team un uninstall unlink unplug up " +
+		"update upgrade upgrade-interactive version versions why workspace workspaces x"
+	).split(" ")
+);
+
+const unquote = (token) => token.replace(/^(['"])(.*)\1$/, "$2");
 
 /**
- * The npm script a command runs, when it is `npm|pnpm|yarn run[-script]
- * [flags] <script>` or `npm test` / `npm t`, after any leading `env` and
- * `NAME=value` assignments. Anything else (npx, node, a pnpm/yarn shorthand,
- * a shell pipeline) returns null and is run as written. So does a command
- * aimed at another workspace package (`-w`, `--filter`, `--prefix`, ...).
- * @param {string} command
+ * The npm script one command runs, or null when it isn't a plain script run
+ * this can be sure about (then it runs as written). Understood: leading `env`
+ * and `NAME=value` assignments; `npm|pnpm|yarn run[-script] [flags] <script>`;
+ * `npm test` / `npm t`; and `pnpm <script>` / `yarn <script>` for names that
+ * aren't built-in commands (`pnpm test` and `yarn test` mean the test
+ * script). A command aimed at another workspace package (`-w`, `--filter`,
+ * `--prefix`, ...) or with an unknown flag before the name returns null.
+ * @param {string} command - a single command, no `&&` / `;` / `|`
  * @returns {string|null}
  */
-export function scriptName(command) {
+function scriptOf(command) {
 	let rest = String(command || "").trim();
 	const assignment = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/;
 	for (;;) {
@@ -30,25 +48,52 @@ export function scriptName(command) {
 		else if (assignment.test(rest)) rest = rest.replace(assignment, "");
 		else break;
 	}
-	// Only the first command of a chain or pipeline.
-	const tokens = rest.split(/\s*(?:&&|\|\||;|\|)\s*/)[0].split(/\s+/).filter(Boolean);
+	const tokens = rest.split(/\s+/).filter(Boolean).map(unquote);
 	const [tool, verb, ...args] = tokens;
-	if (!["npm", "pnpm", "yarn"].includes(tool)) return null;
+	if (!["npm", "pnpm", "yarn"].includes(tool) || !verb) return null;
 	if (tokens.some((token) => otherPackage.test(token))) return null;
-	if (tool === "npm" && (verb === "test" || verb === "t") ) return "test";
-	if (verb !== "run" && verb !== "run-script") return null;
+	if (verb === "test" || (tool === "npm" && verb === "t")) return "test";
+	if (verb !== "run" && verb !== "run-script") {
+		if (tool === "npm" || verb.startsWith("-") || builtins.has(verb)) return null;
+		return verb;
+	}
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === "--") return null;
-		if (args[i].startsWith("-")) {
-			if (takesValue.test(args[i])) i++;
+		if (takesValue.test(args[i])) {
+			i++;
 			continue;
 		}
+		if (noValue.test(args[i]) || /^--loglevel=/.test(args[i])) continue;
+		if (args[i].startsWith("-")) return null;
 		return args[i];
 	}
 	return null;
 }
 
-const truthy = (value) => ["1", "true", "yes"].includes(String(value || "").trim().toLowerCase());
+/**
+ * Every npm script a command line runs, one per command in a `&&` / `||` /
+ * `;` / `|` chain; commands that aren't plain script runs are left out.
+ * @param {string} command
+ * @returns {string[]}
+ */
+export function scriptNames(command) {
+	return String(command || "")
+		.split(/\s*(?:&&|\|\||;|\|)\s*/)
+		.map(scriptOf)
+		.filter(Boolean);
+}
+
+/**
+ * The first npm script a command line runs, or null.
+ * @param {string} command
+ * @returns {string|null}
+ */
+export function scriptName(command) {
+	return scriptNames(command)[0] ?? null;
+}
+
+// Matches the job `if:` in workflow-ci.yml, which skips on 1 or true.
+const truthy = (value) => ["1", "true"].includes(String(value || "").trim().toLowerCase());
 
 /**
  * @param {object} options
@@ -81,7 +126,12 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 	if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) {
 		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers must be a JSON list of browser names, got: ${browsers}` };
 	}
-	list = [...new Set(list.map((entry) => entry.trim()).filter(Boolean))];
+	// Deduplicated without regard to case: the names become job and artifact
+	// names, and two that differ only in case would collide.
+	const seen = new Set();
+	list = list
+		.map((entry) => entry.trim())
+		.filter((entry) => entry && !seen.has(entry.toLowerCase()) && seen.add(entry.toLowerCase()));
 	const bad = list.find((entry) => !/^[A-Za-z0-9._-]+$/.test(entry));
 	if (bad) {
 		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers entry "${bad}" may only use letters, digits, ".", "_" and "-" (it names the job and the artifact).` };
@@ -91,10 +141,10 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 	// package.json is read only from here on, so a skip never depends on it.
 	const readScripts = typeof scripts === "function" ? scripts : () => scripts;
 	const missing = (cmd) => {
-		const name = scriptName(cmd);
-		if (!name) return null;
+		const names = scriptNames(cmd);
+		if (names.length === 0) return null;
 		const found = readScripts();
-		return found && Object.hasOwn(found, name) ? null : name;
+		return names.find((name) => !(found && Object.hasOwn(found, name))) ?? null;
 	};
 	if (!String(command || "").trim()) return skipped("browser_coverage_command is empty; skipping the browser coverage legs.");
 	const missingLeg = missing(command);

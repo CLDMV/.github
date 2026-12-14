@@ -4,7 +4,7 @@
  * @module @cldmv/.github.actions.coverage.steps.browser-coverage-plan.test
  */
 
-import { plan, scriptName } from "./plan.mjs";
+import { plan, scriptName, scriptNames } from "./plan.mjs";
 
 let failures = 0;
 const ok = (name, cond, detail = "") => {
@@ -40,8 +40,14 @@ ok("--prefix: run as written", scriptName("npm --prefix web run cov") === null);
 ok("leading env is stripped", scriptName("env A=1 npm run cov") === "cov");
 ok("npm test / npm t", scriptName("npm test") === "test" && scriptName("npm t -- x") === "test");
 ok("run-script", scriptName("npm run-script cov") === "cov");
-ok("only the first command of a chain", scriptName("npm run a && npm run b") === "a");
-ok("a shorthand is run as written", scriptName("pnpm cov") === null && scriptName("yarn cov") === null);
+ok("every command of a chain", JSON.stringify(scriptNames("npm run a && npm run b; node x")) === '["a","b"]');
+ok("pnpm / yarn shorthand names a script", scriptName("pnpm cov") === "cov" && scriptName("yarn cov") === "cov");
+ok("pnpm / yarn test", scriptName("pnpm test") === "test" && scriptName("yarn test") === "test");
+ok("pnpm / yarn built-ins aren't scripts", scriptName("pnpm exec vitest") === null && scriptName("yarn dlx x") === null && scriptName("pnpm install") === null);
+ok("npm built-ins aren't scripts", scriptName("npm ci") === null && scriptName("npm exec x") === null);
+ok("an unknown flag before the name: run as written", scriptName("npm run --registry https://r.example cov") === null && scriptName("npm run --cache .npm cov") === null);
+ok("a quoted name is unquoted", scriptName('npm run "coverage:browser"') === "coverage:browser");
+ok("--loglevel=x before the name", scriptName("npm run --loglevel=warn cov") === "cov");
 
 console.log("plan");
 let r = run({});
@@ -90,6 +96,12 @@ r = run({ command: "npm run coverage:browser -w packages/web", scripts: {} });
 ok("workspace leg command runs as written", r.run === false && /"coverage:merge"/.test(r.warning || ""));
 r = run({ command: "npm run coverage:browser -w packages/web", scripts: {}, mergeCommand: "npm run coverage:merge -w packages/web" });
 ok("workspace commands both run as written", r.run);
+r = run({ browsers: '["chromium","Chromium"," chromium "]' });
+ok("deduplicated without regard to case", r.run && JSON.stringify(r.browsers) === '["chromium"]');
+r = run({ command: "npm run coverage:browser && npm run coverage:gone" });
+ok("a missing script later in a chain skips", !r.run && /"coverage:gone"/.test(r.notice || ""));
+r = run({ skipVariable: "yes" });
+ok("CLDMV_SKIP_BROWSER_COVERAGE=yes is not a switch (matches the job if)", r.run);
 r = run({ browsers: '[" "]' });
 ok("a list of blanks skips", !r.run && r.skipMerge && !r.error);
 r = run({ scripts: () => scripts });

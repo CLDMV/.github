@@ -439,9 +439,10 @@ jobs:
               env:
                   SUMMARY_PATH: ${{ inputs.coverage_summary_path }}
                   INDEX_PATH: ${{ inputs.coverage_index_path }}
-                  # An index from a run whose browser legs failed or went
-                  # missing is incomplete, so it isn't published (#696).
-                  BROWSER_INCOMPLETE: ${{ steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
+                  # An index from a run whose merge failed, or whose browser
+                  # legs failed or went missing, is incomplete, so it isn't
+                  # published (#696).
+                  BROWSER_INCOMPLETE: ${{ steps.merge.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
               run: |
                   mkdir -p "${RUNNER_TEMP}/summary"
                   if [ -f "$SUMMARY_PATH" ]; then
