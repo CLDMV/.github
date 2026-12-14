@@ -90,6 +90,7 @@ function listYamlFiles() {
  *
  * Returns array of: { file, line, uses, inputs: { name: line } }
  */
+const flowWith = []; // `with: { ... }` blocks the parser can't read
 function extractUsesBlocks(file) {
 	const lines = readFileSync(file, "utf8").split("\n");
 	const blocks = [];
@@ -108,7 +109,11 @@ function extractUsesBlocks(file) {
 			const nextIndent = next.match(/^(\s*)/)[1].length;
 			if (nextIndent < indent) break;
 			if (nextIndent === indent && next.trim().startsWith("- ")) break;
-			const wm = next.match(/^(\s*)with:\s*$/);
+			if (/^\s*with:\s*\{/.test(next) && next.match(/^(\s*)/)[1].length === indent) {
+				flowWith.push({ file, line: j + 1, uses });
+				break;
+			}
+			const wm = next.match(/^(\s*)with:\s*(?:#.*)?$/);
 			if (wm && wm[1].length === indent) {
 				// Parse inputs under with:. Their indent is the first child's
 				// (2 in action.yml files, 4 in this repo's workflows).
@@ -245,16 +250,21 @@ const ORIGIN_IS_SELF = ORIGIN_URL !== null && (ORIGIN_URL === SELF_URL || isSelf
 const REMOTE = ORIGIN_IS_SELF ? "origin" : SELF_URL;
 // Fetched commits land under this namespace and are deleted after the run,
 // so the checkout's own tags and branches are never touched.
-const SCRATCH_NS = "refs/validate-action-refs";
-const scratchRefs = [];
+// Each run gets its own namespace, so two runs sharing a .git (worktrees)
+// never drop each other's refs.
+const SCRATCH_NS = `refs/validate-action-refs/${process.pid}-${Date.now()}`;
 // A depth-1 fetch in a shallow clone adds the fetched commit to .git/shallow;
 // it's put back as it was at the end so later --deepen fetches aren't cut short.
 const SHALLOW_FILE = SHALLOW ? resolve(REPO_ROOT, tryGit(["rev-parse", "--git-path", "shallow"]) ?? ".git/shallow") : null;
 const SHALLOW_BEFORE = SHALLOW_FILE && existsSync(SHALLOW_FILE) ? readFileSync(SHALLOW_FILE, "utf8") : null;
-// Drop the scratch refs however the run ends (the fetched objects stay until
-// the next gc), and restore .git/shallow.
+// Drop this run's scratch refs however the run ends (the fetched objects stay
+// until the next gc), and restore .git/shallow. The refs are listed from git
+// rather than remembered, so one a fetch wrote just before an interrupt goes too.
 const dropScratchRefs = () => {
-	while (scratchRefs.length) tryGit(["update-ref", "-d", scratchRefs.pop()]);
+	if (!IN_GIT) return;
+	for (const name of (tryGit(["for-each-ref", "--format=%(refname)", SCRATCH_NS]) ?? "").split("\n").filter(Boolean)) {
+		tryGit(["update-ref", "-d", name]);
+	}
 	if (SHALLOW_BEFORE !== null && existsSync(SHALLOW_FILE) && readFileSync(SHALLOW_FILE, "utf8") !== SHALLOW_BEFORE) {
 		writeFileSync(SHALLOW_FILE, SHALLOW_BEFORE);
 	}
@@ -266,7 +276,8 @@ process.on("exit", dropScratchRefs);
 // running at that moment (runChild).
 for (const [signal, code] of [
 	["SIGINT", 130],
-	["SIGTERM", 143]
+	["SIGTERM", 143],
+	["SIGHUP", 129]
 ]) {
 	process.on(signal, () => process.exit(code));
 }
@@ -280,10 +291,9 @@ for (const [signal, code] of [
 function haveCommit(sha) {
 	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return { sha };
 	const scratch = `${SCRATCH_NS}/${sha}`;
-	const args = ["fetch", "-q", "--no-tags", "--no-write-fetch-head"];
+	const args = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"];
 	if (SHALLOW) args.push("--depth=1");
 	const res = runGit([...args, REMOTE, `+${sha}:${scratch}`]);
-	if (res.ok) scratchRefs.push(scratch);
 	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return { sha };
 	return /not our ref|couldn't find remote ref|no such remote ref|unadvertised object/i.test(res.err) ? { missing: true } : { error: true };
 }
@@ -364,7 +374,18 @@ for (const file of files) {
 
 		// Self-reference: the path must exist at the ref it names. Needs a
 		// git checkout to read other commits; skipped (with a notice) without.
-		if (ref.self && IN_GIT) {
+		// A path the working tree doesn't have either is a typo, not a pin
+		// question: missing-action covers actions; workflows get missing-workflow.
+		const inTree = ref.self && (ref.self.kind === "action" ? existsSync(ref.local) : existsSync(join(REPO_ROOT, ref.self.path)));
+		if (ref.self && !inTree && ref.self.kind === "workflow") {
+			findings.push({
+				kind: "missing-workflow",
+				file: rel,
+				line: block.line,
+				message: `\`uses: ${block.uses}\` references a reusable workflow that doesn't exist at ${ref.self.path}`
+			});
+		}
+		if (ref.self && inTree && IN_GIT) {
 			const { ref: at, path: target } = ref.self;
 			const resolved = resolveSelfRef(at);
 			if (resolved.error) {
@@ -419,7 +440,12 @@ for (const file of files) {
 			}
 			if (resolved.sha && SHA_RE.test(at) && commitHas(resolved.sha, ref.self)) {
 				const release = resolveSelfRef(RELEASE_TAG);
-				if (release.sha && commitHas(release.sha, ref.self)) {
+				// Only once v4's copy also takes every input this step passes;
+				// flipping earlier would drop an input from this repo's own runs.
+				const releaseInputs =
+					ref.self.kind === "action" && release.sha ? declaredInputsIn(actionTextAt(release.sha, ref.self) ?? "") : null;
+				const inputsOnRelease = !releaseInputs || Object.keys(block.inputs).every((name) => releaseInputs.has(name));
+				if (release.sha && commitHas(release.sha, ref.self) && inputsOnRelease) {
 					warnings.push({
 						kind: "pin-on-release-tag",
 						file: rel,
@@ -470,6 +496,15 @@ for (const file of files) {
 			}
 		}
 	}
+}
+
+for (const f of flowWith) {
+	findings.push({
+		kind: "parse",
+		file: f.file.replace(REPO_ROOT + "/", ""),
+		line: f.line,
+		message: `\`with:\` for \`uses: ${f.uses}\` is a flow mapping ({ ... }), which this validator can't read. Write it as a block`
+	});
 }
 
 // ---- report ----------------------------------------------------------------

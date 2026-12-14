@@ -29,7 +29,11 @@
 //   - Ctrl-C (to the whole process group) during a fetch or a version check
 //     stops the run with 130, no finding and no scratch refs left;
 //   - `with:` inputs are read at 2- and 4-space indents;
-//   - .git/shallow is put back after a fetch in a shallow clone;
+//   - .git/shallow is put back after a fetch in a shallow clone, and an
+//     interrupt right after a fetch still drops its scratch ref;
+//   - a pin passing an input v4's copy lacks isn't told to flip back;
+//   - a path that doesn't exist anywhere is reported as missing, not pinned;
+//   - `with: # comment` is read, and `with: { ... }` is a parse finding;
 //   - an input only the working-tree copy of an action declares warns;
 //   - without an origin remote, the fallback URL is used;
 //   - outside a git checkout the check is skipped with a notice.
@@ -367,6 +371,28 @@ console.log("Ctrl-C (sent to the whole process group):");
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
 
+{
+	// The real fetch runs (and writes its scratch ref), then Ctrl-C hits the
+	// group. The ref must still go, or a shallow clone's gc breaks once
+	// .git/shallow is put back.
+	const ci = tmp("ci-int");
+	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
+	const bin = tmp("bin");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(
+		bin,
+		"git",
+		`#!/bin/bash\nis_fetch=0\nfor a in "$@"; do [ "$a" = fetch ] && is_fetch=1; done\n${realGit} "$@"\nrc=$?\n[ $is_fetch = 1 ] && kill -INT 0 && sleep 5\nexit $rc\n`
+	);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	const r = run(ci, [`CLDMV/.github/.github/actions/old@${shaA}`], [], { PATH: `${bin}:${process.env.PATH}` }, ["setsid", "-w"]);
+	ok("an interrupt right after a fetch stops with 130", r.code === 130, r.out);
+	ok("and drops the ref that fetch wrote", git(ci, "for-each-ref", "refs/validate-action-refs") === "");
+	ok("so the clone's history still walks", spawnSync("git", ["-C", ci, "log", "--all", "--oneline"], { env: gitEnv }).status === 0);
+	fs.rmSync(bin, { recursive: true, force: true });
+	fs.rmSync(ci, { recursive: true, force: true });
+}
+
 console.log("origin URLs:");
 {
 	const isSelf = (url) => execFileSync(process.execPath, [script, "--is-self-url", url], { encoding: "utf8" }).trim() === "true";
@@ -390,6 +416,79 @@ console.log("origin URLs:");
 	]) {
 		ok(`${url} isn't`, !isSelf(url));
 	}
+}
+
+console.log("pins that still need their commit:");
+{
+	// Commit G gives `old` an input v4's copy doesn't have. A pin to G that
+	// passes it must not be told to flip back to @v4 yet.
+	const withInput = action("old").replace("runs:", "inputs:\n  extra:\n    description: new\nruns:");
+	write(upstream, ".github/actions/old/action.yml", withInput);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "G");
+	const shaG = git(upstream, "rev-parse", "HEAD");
+	write(full, ".github/actions/old/action.yml", withInput);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@${shaG}\n        with:\n          extra: yes\n`
+	);
+	const res = spawnSync(process.execPath, [script], {
+		encoding: "utf8",
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: full, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "" }
+	});
+	const out = `${res.stdout}\n${res.stderr}`;
+	ok("a pin passing an input v4's copy lacks passes", res.status === 0, out);
+	ok("without a flip-back warning", !/pin-on-release-tag/.test(out), out);
+	write(full, ".github/actions/old/action.yml", action("old"));
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("typos and unreadable with:");
+{
+	const r = run(full, [], ["CLDMV/.github/.github/workflows/no-such-reusable.yml@v4"]);
+	ok("a reusable workflow that doesn't exist anywhere is missing-workflow", r.code === 1 && /missing-workflow/.test(r.out), r.out);
+	ok("not pin advice", !/not-on-release-tag/.test(r.out), r.out);
+}
+{
+	const r = run(full, ["CLDMV/.github/.github/actions/no-such-action@v4"]);
+	ok(
+		"an action that doesn't exist anywhere is missing-action only",
+		r.code === 1 && /missing-action/.test(r.out) && !/not-on-release-tag/.test(r.out),
+		r.out
+	);
+}
+{
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@v4\n        with: # a note\n          bogus: no\n"
+	);
+	const res = spawnSync(process.execPath, [script], {
+		encoding: "utf8",
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: full, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "" }
+	});
+	ok(
+		"with: followed by a comment is still read",
+		res.status === 1 && /\[invalid-input\].*bogus/.test(res.stdout + res.stderr),
+		res.stdout + res.stderr
+	);
+}
+{
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@v4\n        with: { bogus: no }\n"
+	);
+	const res = spawnSync(process.execPath, [script], {
+		encoding: "utf8",
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: full, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "" }
+	});
+	ok(
+		"a flow-mapping with: is a parse finding",
+		res.status === 1 && /\[parse\].*flow mapping/.test(res.stdout + res.stderr),
+		res.stdout + res.stderr
+	);
 }
 
 console.log("no origin remote:");
