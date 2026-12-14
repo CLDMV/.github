@@ -47,6 +47,18 @@ export function checkMatrixSize(total, legs) {
 }
 
 /**
+ * A notice when max_parallel lets only part of the shard jobs run at once.
+ * @param {number} jobs - Shard jobs in the matrix.
+ * @param {string|number} maxParallel - The run's max_parallel (0 or empty = no cap).
+ * @returns {string} The notice, or "" when the cap doesn't hold the shards back.
+ */
+export function parallelNotice(jobs, maxParallel) {
+	const cap = Number(String(maxParallel ?? "").trim() || 0);
+	if (!Number.isInteger(cap) || cap <= 0 || cap >= jobs) return "";
+	return `max_parallel is ${cap}, so only ${cap} of the ${jobs} shard jobs run at once and the rest queue; raise max_parallel to get the speedup from sharding.`;
+}
+
+/**
  * The shard numbers a matrix fans out over.
  * @param {number} total
  * @returns {number[]} `[1, 2, …, total]`.

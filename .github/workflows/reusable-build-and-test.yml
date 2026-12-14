@@ -237,6 +237,7 @@ jobs:
                   mode: plan
                   total: ${{ inputs.test_shards }}
                   matrix: ${{ steps.set-matrix.outputs.matrix }}
+                  max-parallel: ${{ inputs.max_parallel }}
 
     build-and-test:
         name: "🏗️ Build & Test"

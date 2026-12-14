@@ -89,7 +89,7 @@ on:
                 required: false
                 type: number
                 default: 2
-                description: "Most Node matrix legs one CI run executes at once (default 2; with test_shards, each shard job counts).
+                description: "Most Node matrix legs one CI run executes at once (default 2; with test_shards or coverage_shards, each shard job counts, so raise it with them or the shards mostly queue).
                     Hosted job slots are shared by the whole org, so one heavy repo
                     shouldn't take them all (#583). 0 = no cap."
             package_manager:
@@ -1063,6 +1063,7 @@ jobs:
               with:
                   mode: plan
                   total: ${{ inputs.coverage_shards }}
+                  max-parallel: ${{ inputs.max_parallel }}
 
     # One job per coverage shard: the coverage job's own install and build,
     # then `coverage_command` with `--shard=k/n --blobs-dir=shard-blobs`. The
@@ -1076,6 +1077,10 @@ jobs:
         if: ${{ !cancelled() && needs.coverage-shards-plan.result == 'success' }}
         strategy:
             fail-fast: false
+            # Hosted job slots are shared by the whole org (#583), so the
+            # coverage shards follow max_parallel like the test shards do.
+            # 256 is GitHub's per-matrix job cap, so 0 means no cap.
+            max-parallel: ${{ inputs.max_parallel > 0 && inputs.max_parallel || 256 }}
             matrix:
                 # The fallback only keeps the expression valid when the plan
                 # didn't run; the job's `if:` skips it then.

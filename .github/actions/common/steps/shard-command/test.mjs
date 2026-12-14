@@ -6,6 +6,7 @@ import {
 	blobsDir,
 	browserExtra,
 	checkMatrixSize,
+	parallelNotice,
 	collectCommand,
 	lastCommand,
 	runCommand,
@@ -175,6 +176,12 @@ eq("lastCommand splits on && || ;", lastCommand("a; b || c && d e"), "d e");
 console.log("checkMatrixSize");
 eq("64 × 4 fits", (checkMatrixSize(64, 4), "ok"), "ok");
 throws("64 × 5 is over 256", () => checkMatrixSize(64, 5), /256/);
+
+console.log("parallelNotice");
+eq("no cap, no notice", parallelNotice(8, "0"), "");
+eq("empty cap, no notice", parallelNotice(8, ""), "");
+eq("a cap at or above the jobs, no notice", parallelNotice(8, 8), "");
+eq("a cap below the jobs gets a notice", /only 2 of the 24 shard jobs/.test(parallelNotice(24, "2")), true);
 
 console.log("browserExtra");
 eq("no legs, no flags", browserExtra("[]"), "");

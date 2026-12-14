@@ -114,6 +114,10 @@ ok("the plan job uses shard-command", plan.includes("shard-command@v4") && plan.
 ok("the shard jobs need the plan", /needs: \[coverage-shards-plan\]/.test(shards));
 ok("the shard jobs don't stop each other", /fail-fast: false/.test(shards));
 ok(
+	"the coverage shards follow max_parallel",
+	shards.includes("max-parallel: ${{ inputs.max_parallel > 0 && inputs.max_parallel || 256 }}")
+);
+ok(
 	"each shard uploads coverage-shard-<k> from shard-blobs",
 	shards.includes("name: coverage-shard-${{ matrix.shard }}") && shards.includes("path: shard-blobs")
 );

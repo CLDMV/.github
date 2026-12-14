@@ -7,7 +7,7 @@
 
 import { getInput, setOutputs } from "../../common/core.mjs";
 import { resolvePackageManager } from "../../../npm/utilities/detect-package-manager/resolve.mjs";
-import { checkMatrixSize, collectCommand, runCommand, shardCount, shardList } from "./shard.mjs";
+import { checkMatrixSize, collectCommand, parallelNotice, runCommand, shardCount, shardList } from "./shard.mjs";
 
 try {
 	const mode = getInput("mode", { required: true });
@@ -15,11 +15,15 @@ try {
 	if (mode === "plan") {
 		const total = shardCount(getInput("total"));
 		const matrix = getInput("matrix");
+		let legs = 1;
 		if (matrix) {
-			const legs = JSON.parse(matrix);
-			if (!Array.isArray(legs)) throw new TypeError(`matrix must be a JSON list, got '${matrix}'`);
-			checkMatrixSize(total, legs.length);
+			const list = JSON.parse(matrix);
+			if (!Array.isArray(list)) throw new TypeError(`matrix must be a JSON list, got '${matrix}'`);
+			legs = list.length;
+			checkMatrixSize(total, legs);
 		}
+		const notice = parallelNotice(total * legs, getInput("max-parallel"));
+		if (notice) console.log(`::notice title=Shards queue::${notice}`);
 		setOutputs({ total: String(total), list: JSON.stringify(shardList(total)), command: "" });
 	} else {
 		const pm = resolvePackageManager(getInput("package-manager", { default: "auto" }), ".");

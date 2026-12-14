@@ -12,6 +12,10 @@ inputs:
     description: "plan: the other matrix axis as a JSON list (the Node versions). The shard count times its length must stay within GitHub's 256-job matrix limit."
     required: false
     default: ""
+  max-parallel:
+    description: "plan: the run's max_parallel. A notice is printed when it is above 0 and below the shard jobs' count, since the shards then mostly queue."
+    required: false
+    default: ""
   shard:
     description: "This shard's number, 1..total (run)."
     required: false
