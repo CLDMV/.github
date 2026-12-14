@@ -92,6 +92,21 @@ on:
                 required: false
                 type: string
                 default: "npm run ci:coverage"
+            coverage_merge_command:
+                description: "Optional command run after `coverage_command` (and after the browser coverage legs' output is downloaded to `./coverage-browser-<browser>/`) and before the summary is read. A failure fails this job and marks the result as tests failing."
+                required: false
+                type: string
+                default: ""
+            browser_coverage_browsers:
+                description: "JSON list of the browser coverage legs the caller ran (workflow-ci.yml's `browser-coverage` job). When non-empty, their `coverage-browser-<browser>` artifacts are downloaded to `./coverage-browser-<browser>/` after `coverage_command`. Default `[]`."
+                required: false
+                type: string
+                default: "[]"
+            browser_coverage_result:
+                description: "The caller's `browser-coverage` job result. `failure` or `cancelled` fails this job and marks the result as tests failing; anything else (success, skipped, empty) is fine."
+                required: false
+                type: string
+                default: ""
             coverage_summary_path:
                 description: "Path to the coverage-summary.json produced by Jest / c8"
                 required: false
@@ -289,10 +304,41 @@ jobs:
 
             # ── 6. Tests + coverage ─────────────────────────────────────────────
             - name: Tests + coverage
+              id: tests
               shell: bash
               env:
                   PM: ${{ steps.pm.outputs.package-manager }}
                   CMD: ${{ inputs.coverage_command }}
+              run: |
+                  cmd="$CMD"
+                  if [ "$PM" != "npm" ]; then
+                    case "$cmd" in
+                      "npm "*) cmd="$PM ${cmd#npm }" ;;
+                      "npx "*) if [ "$PM" = "pnpm" ]; then cmd="pnpm dlx ${cmd#npx }"; fi ;;
+                    esac
+                  fi
+                  echo "▶ $cmd"
+                  eval "$cmd"
+
+            # ── 6b. Browser coverage legs + merge (#696) ────────────────────────
+            # The legs ran in the caller's `browser-coverage` job. A leg that
+            # failed before uploading leaves its folder missing; the download
+            # still takes the rest, and the result is marked failing below.
+            - name: Download browser coverage
+              if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: coverage-browser-*
+                  path: .
+
+            - name: Merge coverage
+              id: merge
+              if: ${{ !cancelled() && inputs.coverage_merge_command != '' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              shell: bash
+              env:
+                  PM: ${{ steps.pm.outputs.package-manager }}
+                  CMD: ${{ inputs.coverage_merge_command }}
               run: |
                   cmd="$CMD"
                   if [ "$PM" != "npm" ]; then
@@ -334,6 +380,14 @@ jobs:
                   # Kept long enough that "Re-run failed jobs" on a red publish
                   # job still finds it (#676).
                   retention-days: 7
+
+            # Last, so the summary and report above still upload.
+            - name: Fail on a failed browser coverage leg
+              if: ${{ !cancelled() && (inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled') }}
+              shell: bash
+              run: |
+                  echo "::error title=Browser coverage failed::A 🌐 Browser Coverage leg failed, so the merged coverage is incomplete. See that job's log."
+                  exit 1
 
     publish-pr-coverage:
         name: "PR Coverage Publish"

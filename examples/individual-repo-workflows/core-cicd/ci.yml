@@ -281,6 +281,15 @@ jobs:
             # A failure blocks the PR like a failed matrix leg. Leave unset to skip.
             # browser_test_command: "npm run test:browser"
             # browser_install_command: "npx playwright install --with-deps chromium-headless-shell"  # optional, runs before the build
+            # Browser coverage legs (opt-in): one 🌐 Browser Coverage job per browser,
+            # on the coverage events only. The coverage job waits for them,
+            # downloads each leg's browser_coverage_path to ./coverage-browser-<browser>/
+            # and runs coverage_merge_command before reading the summary.
+            # browser_coverage_browsers: '["chromium", "firefox", "webkit"]'
+            # browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
+            # browser_coverage_command: "npm run coverage:browser"  # COVERAGE_BROWSER is set; write to browser_coverage_path
+            # browser_coverage_path: "coverage-browser"
+            # coverage_merge_command: "npm run coverage:merge"
             # ── Lint & format (autofix gate) ──────────────────────────────────
             # The lint-format job applies safe fixes (prettier --write, eslint
             # --fix) and opens them as a pull request into the integration branch;
