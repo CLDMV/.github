@@ -158,7 +158,7 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 	const readScripts = typeof scripts === "function" ? scripts : () => scripts;
 	const context = {
 		packageManager,
-		npmrcMoves: /^\s*(?:workspaces?|prefix|include-workspace-root)\s*=/im.test(String(npmrc || ""))
+		npmrcMoves: /^\s*(?:workspaces?|prefix|include-workspace-root)\s*(?:\[\])?\s*=/im.test(String(npmrc || ""))
 	};
 	const missing = (cmd) => {
 		const names = scriptNames(cmd, context);

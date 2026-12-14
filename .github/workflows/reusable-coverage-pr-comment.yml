@@ -334,6 +334,19 @@ jobs:
                   path: .
                   merge-multiple: true
 
+            - name: Count the browser legs that arrived
+              id: browser-arrival
+              if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              shell: bash
+              env:
+                  BROWSERS: ${{ inputs.browser_coverage_browsers }}
+              run: |
+                  missing=""
+                  for browser in $(node -e 'for (const b of JSON.parse(process.env.BROWSERS)) console.log(b)'); do
+                    [ -d "coverage-browser-${browser}" ] || missing="${missing:+$missing }$browser"
+                  done
+                  echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
             - name: Merge coverage
               id: merge
               if: ${{ !cancelled() && inputs.coverage_merge_command != '' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
@@ -352,24 +365,19 @@ jobs:
                   echo "▶ $cmd"
                   eval "$cmd"
 
-            # Every leg must have arrived. Runs after the merge, so a partial
-            # upload from a failed leg is still merged into the report, but a
-            # missing leg never publishes as passing.
+            # Every leg must have arrived. The folders are counted before the
+            # merge (a merge may clean them up), and the job fails after it, so
+            # a partial upload from a failed leg is still merged into the
+            # report but a missing leg never publishes as passing.
             - name: Check every browser leg arrived
               id: browser-check
-              if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              if: ${{ !cancelled() && steps.browser-arrival.outputs.missing != '' }}
               shell: bash
               env:
-                  BROWSERS: ${{ inputs.browser_coverage_browsers }}
+                  MISSING: ${{ steps.browser-arrival.outputs.missing }}
               run: |
-                  missing=""
-                  for browser in $(node -e 'for (const b of JSON.parse(process.env.BROWSERS)) console.log(b)'); do
-                    [ -d "coverage-browser-${browser}" ] || missing="$missing $browser"
-                  done
-                  if [ -n "$missing" ]; then
-                    echo "::error title=Browser coverage missing::No coverage arrived from:${missing}. The merged coverage is incomplete."
-                    exit 1
-                  fi
+                  echo "::error title=Browser coverage missing::No coverage arrived from: ${MISSING}. The merged coverage is incomplete."
+                  exit 1
 
             # ── 7. Summary upload ────────────────────────────────────────────────
             # The publish job receives only the summary and validates it as

@@ -125,6 +125,8 @@ r = run({ command: "npm run vitest", mergeCommand: "npm run nyc", packageManager
 ok("yarn repo: npm run <bin> for both commands runs", r.run);
 r = run({ npmrc: "workspace=packages/web\n", scripts: {} });
 ok(".npmrc workspace=: npm commands run as written", r.run);
+r = run({ npmrc: "workspace[]=packages/browser\n", scripts: {} });
+ok(".npmrc workspace[]=: npm commands run as written", r.run);
 r = run({ npmrc: "registry=https://r.example\n", scripts: {} });
 ok("an unrelated .npmrc doesn't change the check", !r.run && /"coverage:browser"/.test(r.notice || ""));
 r = run({ command: "npm run coverage:browser && npm run coverage:gone" });
