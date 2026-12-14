@@ -264,6 +264,18 @@ ok("the shard jobs don't stop each other", /fail-fast: false/.test(sharded));
 		evaluate(cond, { needs: { "build-and-test-shard": { result: "failure" } } }) === false
 	);
 }
+{
+	const failedStep = check.slice(check.indexOf("- name: Fail when a shard job failed"));
+	const cond = failedStep.match(/^\s+if: \$\{\{ (.*) \}\}$/m)?.[1];
+	ok(
+		"the check job fails when a shard job failed, even with complete manifests",
+		evaluate(cond, { needs: { "build-and-test-shard": { result: "failure" } } }) === true
+	);
+	ok(
+		"the failed-shard guard doesn't fire when the shards passed",
+		evaluate(cond, { needs: { "build-and-test-shard": { result: "success" } } }) === false
+	);
+}
 ok(
 	"the shard matrix crosses Node versions with shards",
 	sharded.includes("node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix) }}") &&

@@ -416,6 +416,17 @@ jobs:
                   echo "▶ $CMD"
                   eval "$CMD"
 
+            # A shard can fail after its manifest went up (shard 1's build or
+            # package, a test command that exits non-zero without a failed
+            # file). The manifests can look complete then, so the shard jobs'
+            # own result counts too.
+            - name: Fail when a shard job failed
+              if: ${{ !cancelled() && needs.build-and-test-shard.result == 'failure' }}
+              shell: bash
+              run: |
+                  echo "::error title=Test shards::A 🏗️ Build & Test shard job failed. See the failed shard's log."
+                  exit 1
+
     validate-docs:
         name: "📖 Validate Docs Generation"
         # Single (non-matrix) run so a JSDoc type the doc tooling can't parse fails the PR here,

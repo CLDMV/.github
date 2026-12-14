@@ -137,12 +137,15 @@ export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR 
 
 /**
  * `--extra` flags for the browser coverage legs that ran: one
- * `coverage-browser-<browser>/coverage-final.json` per leg, nothing when none ran.
+ * `coverage-browser-<browser>/coverage-final.json` per leg whose map arrived
+ * (`exists`), nothing when none ran. A leg that didn't arrive is left out, so
+ * the merge still reports the rest; the coverage job fails on it separately.
  * @param {string} browsers - The JSON list the coverage job got (`[]` when the legs were skipped).
+ * @param {(file: string) => boolean} [exists] - Whether a leg's map is on disk.
  * @returns {string}
  * @throws {TypeError} On a list that isn't JSON names.
  */
-export function browserExtra(browsers) {
+export function browserExtra(browsers, exists = () => true) {
 	const text = String(browsers ?? "").trim() || "[]";
 	let list;
 	try {
@@ -153,7 +156,11 @@ export function browserExtra(browsers) {
 	if (!Array.isArray(list) || !list.every((b) => typeof b === "string" && /^[\w.-]+$/.test(b))) {
 		throw new TypeError(`browsers must be a JSON list of names, got '${text}'`);
 	}
-	return list.map((b) => `--extra coverage-browser-${b}/coverage-final.json`).join(" ");
+	return list
+		.map((b) => `coverage-browser-${b}/coverage-final.json`)
+		.filter((file) => exists(file))
+		.map((file) => `--extra ${file}`)
+		.join(" ");
 }
 
 /**
@@ -167,14 +174,14 @@ export function browserExtra(browsers) {
  * @returns {string}
  * @throws {TypeError} On an unknown mode.
  */
-export function collectCommand({ mode, command = "", pm, dir = DEFAULT_BLOBS_DIR, browsers = "[]" }) {
+export function collectCommand({ mode, command = "", pm, dir = DEFAULT_BLOBS_DIR, browsers = "[]", exists = () => true }) {
 	if (mode !== "check" && mode !== "merge") throw new TypeError(`mode must be check or merge, got '${mode}'`);
 	const folder = blobsDir(dir);
 	const given = String(command ?? "").trim();
 	if (given) {
 		let cmd = pmCommand(pm, given).replaceAll("{blobs_dir}", folder);
 		// Any case, like the workflow's contains() that lets the legs run for it.
-		if (/\{browser_extra\}/i.test(cmd)) cmd = cmd.replace(/\{browser_extra\}/gi, browserExtra(browsers)).replace(/\s+$/, "");
+		if (/\{browser_extra\}/i.test(cmd)) cmd = cmd.replace(/\{browser_extra\}/gi, browserExtra(browsers, exists)).replace(/\s+$/, "");
 		// `npx --no` keeps npx on the installed runner; pnpm's rewrite to `pnpm dlx` has no --no and would fetch a package.
 		if (pm === "pnpm") cmd = cmd.replace(/^pnpm dlx --no\s+/, "pnpm exec ");
 		return cmd;

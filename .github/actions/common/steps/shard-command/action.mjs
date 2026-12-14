@@ -5,6 +5,7 @@
  * @module @cldmv/.github.actions.common.steps.shard-command
  */
 
+import { existsSync } from "node:fs";
 import { getInput, setOutputs } from "../../common/core.mjs";
 import { resolvePackageManager } from "../../../npm/utilities/detect-package-manager/resolve.mjs";
 import { checkMatrixSize, collectCommand, parallelNotice, runCommand, shardCount, shardList } from "./shard.mjs";
@@ -33,7 +34,20 @@ try {
 			const index = Number(getInput("shard", { required: true }));
 			command = runCommand({ command: getInput("command"), pm, index, total, dir });
 		} else {
-			command = collectCommand({ mode, command: getInput("command"), pm, dir, browsers: getInput("browsers", { default: "[]" }) });
+			command = collectCommand({
+				mode,
+				command: getInput("command"),
+				pm,
+				dir,
+				browsers: getInput("browsers", { default: "[]" }),
+				exists: (file) => {
+					if (existsSync(file)) return true;
+					console.log(
+						`::warning title=Browser coverage missing::${file} didn't arrive, so the merge leaves it out; the coverage job fails on the missing leg.`
+					);
+					return false;
+				}
+			});
 		}
 		console.log(`Shard command (${mode}): ${command}`);
 		setOutputs({ command });

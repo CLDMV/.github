@@ -192,6 +192,22 @@ eq(
 	"--extra coverage-browser-chromium/coverage-final.json --extra coverage-browser-firefox/coverage-final.json"
 );
 throws("a malformed list is refused", () => browserExtra("chromium"), /JSON list/);
+eq(
+	"a leg whose map didn't arrive is left out",
+	browserExtra('["chromium","firefox"]', (f) => f.includes("chromium")),
+	"--extra coverage-browser-chromium/coverage-final.json"
+);
+eq(
+	"{browser_extra} with no maps on disk is empty",
+	collectCommand({
+		mode: "merge",
+		command: "npx --no vitest-runner merge {blobs_dir} {browser_extra}",
+		pm: "npm",
+		browsers: '["webkit"]',
+		exists: () => false
+	}),
+	"npx --no vitest-runner merge shard-blobs"
+);
 throws("a name with a space is refused", () => browserExtra('["a b"]'), /JSON list/);
 
 console.log("collectCommand");
