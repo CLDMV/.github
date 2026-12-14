@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.56.0 (December 2026)
+### Latest: v4.56.1 (December 2026)
 
-- **Shard long Node test and coverage runs** — set `test_shards` / `coverage_shards` and each Node version's tests, or the coverage run, split across that many jobs with `@cldmv/vitest-runner` 2.2.0's `--shard=k/n`. A `🧩 Test Shards` job fails on any failed or missing shard, and the coverage job merges the shards, so thresholds, the badge and the PR block come from the merged coverage. Off by default.
-- [View full v4.56.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md)
+- **The lint and format autofix works again** — since v4.50.1 (about eight days) the autofix on `next` / `hotfixes` found the fixes but never opened its `style/autofix` pull request, because the fix job reported `true` / `false` where the publish job expects `dirty` / `clean`. It now publishes, a file it isn't allowed to change (such as `package.json` or anything under `.github/`) is left out with a warning instead of blocking every other fix, and repos without the bot secrets skip it with a notice.
+- [View full v4.56.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.1.md)
 
 ### Recent Releases
 
+- **v4.56.0** (December 2026) — opt-in sharding of the Node test and coverage jobs with `@cldmv/vitest-runner` 2.2.0 ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md))
 - **v4.55.0** (December 2026) — browser coverage as one job per browser, merged into the coverage badge, and the stale sweep leaves `release: deferred` issues open ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.55.0.md))
 - **v4.54.0** (December 2026) — an optional Python test job in `workflow-ci.yml`, and `release: blocker` / `release: deferred` triage labels ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md))
 - **v4.53.0** (December 2026) — the coverage badge job accepts vitest-runner 2.0's version 2 coverage index, plus dev-dependency and docs-gem security patches ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md))
-- **v4.52.1** (December 2026) — a failed coverage badge job can be re-run on its own, and `mark-implemented-dev.yml` is documented as part of every v4 repo ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md))
 
 ## 📋 Quick Start
 
