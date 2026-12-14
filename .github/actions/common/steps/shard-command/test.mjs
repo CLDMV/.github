@@ -223,7 +223,7 @@ for (const command of [
 	throws(
 		`runCommand refuses ${JSON.stringify(command)}`,
 		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		/operator, a comment, a pipe, a here-document or a compound command/
+		/a group or compound command, or contains a here-document/
 	);
 }
 for (const command of [
@@ -265,9 +265,50 @@ for (const command of ["npm test | tee out.txt", "npm test |& cat", "npm test <<
 	throws(
 		`runCommand refuses ${JSON.stringify(command)}`,
 		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		/a pipe, a here-document/
+		/a group or compound command, or contains a here-document/
 	);
 }
+for (const command of ["npm ci && (cd pkg && npm test)", "(cd pkg; npm test 2>&1)", "cat <<EOF >x.txt\nhi\nEOF\nnpm test"]) {
+	throws(
+		`runCommand refuses ${JSON.stringify(command)}`,
+		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
+		/a group or compound command, or contains a here-document/
+	);
+}
+for (const command of [
+	"npm test 1>&2",
+	"npm test <&0",
+	"npm test 2>&-",
+	"npm test &>> out.txt",
+	'npm test -- --x="$(echo "a|b")"',
+	'npm test -- --grep="$(echo "a #b")"',
+	"A=$(echo 1) npm test",
+	"A=`echo 1` npm test",
+	'A="$(echo "x y")" npm test',
+	"env A=1 npm test",
+	"nice -n 10 npm test",
+	"timeout 600 npm test",
+	"nohup npm test",
+	"xvfb-run -a npm test",
+	"npm ci && (cd pkg && npm i) && npm test"
+]) {
+	eq(
+		`${JSON.stringify(command)} gets --`,
+		runCommand({ command, pm: "npm", index: 1, total: 2 }),
+		`${command}${command.includes(" -- ") ? "" : " --"} --shard=1/2 --blobs-dir=shard-blobs`
+	);
+}
+eq("an escaped > isn't a redirection", lastCommand("echo a\\>&npm test"), "npm test");
+eq(
+	"node with --pm npm isn't refused",
+	runCommand({ command: "node run.mjs --pm npm", pm: "npm", index: 1, total: 2 }),
+	"node run.mjs --pm npm --shard=1/2 --blobs-dir=shard-blobs"
+);
+throws(
+	"runCommand refuses npm behind env -u NAME",
+	() => runCommand({ command: "env -u HOME npm test", pm: "npm", index: 1, total: 2 }),
+	/can't tell whether they need --/
+);
 eq(
 	"runCommand allows placeholders in a compound command",
 	runCommand({ command: "(npm test -- --shard={shard} --blobs-dir={blobs_dir})", pm: "npm", index: 1, total: 2 }),
