@@ -42,7 +42,9 @@
 //     tag-only files are checked against the working tree;
 //   - composites reached through ./, workflows with workflow_dispatch as
 //     well as workflow_call, and list-form triggers count as run-from-commit;
-//   - a pinned copy's own @v4 references are checked against v4;
+//   - a pinned copy's own @v4 references (paths and inputs) and its own
+//     pins are checked;
+//   - another tag's inputs are checked against that tag's copies;
 //   - inputs to ./ reusable workflows, and inputs the working tree dropped
 //     from a reusable v4 still declares, are errors;
 //   - an input only the working-tree copy of an action declares warns;
@@ -795,6 +797,57 @@ for (const [name, on] of [
 	r = run(full, [`CLDMV/.github/.github/actions/outer-ok@${shaL}`]);
 	ok("a pin whose pinned copy only uses what v4 has passes", r.code === 0, r.out);
 	for (const dir of ["inner", "outer", "outer-ok"]) fs.rmSync(path.join(full, `.github/actions/${dir}`), { recursive: true, force: true });
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("round 10:");
+{
+	// v4's old-reusable takes no inputs. Commit M adds input z to it and a new
+	// reusable `outerwf` that calls old-reusable@v4 with z. A push workflow
+	// pins outerwf@M: the pinned copy's @v4 call gets v4's copy and is rejected.
+	const withZ =
+		"on:\n  workflow_call:\n    inputs:\n      z:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	const outer =
+		"on:\n  workflow_call:\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      z: hi\n";
+	const badPin = `on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/new@${shaA}\n`;
+	write(upstream, ".github/workflows/old-reusable.yml", withZ);
+	write(upstream, ".github/workflows/outerwf.yml", outer);
+	write(upstream, ".github/workflows/badpin.yml", badPin);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "M");
+	const shaM = git(upstream, "rev-parse", "HEAD");
+	write(full, ".github/workflows/old-reusable.yml", withZ);
+	write(full, ".github/workflows/outerwf.yml", outer);
+	write(full, ".github/workflows/badpin.yml", badPin.replace(shaA, shaB));
+	write(full, ".github/workflows/caller.yml", `on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/outerwf.yml@${shaM}\n`);
+	let r = runAsIs(full);
+	ok("a pinned copy passing an input v4's reusable lacks fails", r.code === 1 && /nested-input-not-on-release-tag.*z:/.test(r.out), r.out);
+	write(full, ".github/workflows/caller.yml", `on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/badpin.yml@${shaM}\n`);
+	r = runAsIs(full);
+	ok("a pinned copy pinning a commit without the path fails", r.code === 1 && /nested-bad-pin.*actions\/new/.test(r.out), r.out);
+	write(full, ".github/workflows/old-reusable.yml", reusable);
+	fs.rmSync(path.join(full, ".github/workflows/outerwf.yml"));
+	fs.rmSync(path.join(full, ".github/workflows/badpin.yml"));
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+{
+	// Another tag (v4.0.0) is checked against its own copy, like a pin.
+	const keepAction = action("old").replace("runs:", "inputs:\n  keep:\n    description: old\nruns:");
+	const keepWf =
+		"on:\n  workflow_call:\n    inputs:\n      a:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	write(upstream, ".github/actions/old/action.yml", keepAction);
+	write(upstream, ".github/workflows/old-reusable.yml", keepWf);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "N");
+	git(upstream, "tag", "--no-sign", "-a", "-m", "v4.0.0", "v4.0.0");
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4.0.0\n    with:\n      a: hi\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@v4.0.0\n        with:\n          keep: yes\n"
+	);
+	const r = runAsIs(full);
+	ok("inputs another tag's copies declare pass even if the working tree dropped them", r.code === 0 && !/invalid-input/.test(r.out), r.out);
+	git(upstream, "tag", "-d", "v4.0.0");
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
 

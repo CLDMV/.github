@@ -502,8 +502,11 @@ function triggersIn(text) {
  * A pinned (or other non-v4) target runs from its own commit, but its own
  * `uses: CLDMV/.github/...@v4` lines still come from the v4 tag, just like a
  * `./` target's. Return the problems with those lines, read from the copy at
- * `commit`, following further pins (not @v4 targets, which are consistent
- * with v4) up to a few levels.
+ * `commit`: { kind, fatal, text }. An inner @v4 target v4 doesn't have, an
+ * input v4's copy doesn't declare (fatal for a reusable workflow, a warning
+ * for an action), and an inner pin that doesn't resolve or lacks the path.
+ * Further pins are followed (not @v4 targets, which are consistent with v4)
+ * up to a few levels.
  */
 function nestedProblems(commit, self, release, seen = new Set(), depth = 0) {
 	const key = `${commit}:${self.path}`;
@@ -515,12 +518,35 @@ function nestedProblems(commit, self, release, seen = new Set(), depth = 0) {
 	for (const block of extractUsesBlocks(self.path, false, text)) {
 		const inner = resolveRef(block.uses);
 		if (!inner?.self) continue;
+		const where = `${block.uses} (${self.path} L${block.line})`;
 		if (inner.self.ref === RELEASE_TAG) {
-			if (release.sha && !commitHas(release.sha, inner.self)) problems.push(`${block.uses} (${self.path} L${block.line})`);
+			if (!release.sha) continue;
+			if (!commitHas(release.sha, inner.self)) {
+				problems.push({ kind: "nested-not-on-release-tag", fatal: true, text: `${where}, which isn't on ${RELEASE_TAG} yet` });
+				continue;
+			}
+			const declared = inputsAt(release.sha, inner.self);
+			for (const name of Object.keys(block.inputs)) {
+				if (declared.has(name)) continue;
+				const workflow = inner.self.kind === "workflow";
+				problems.push({
+					kind: "nested-input-not-on-release-tag",
+					fatal: workflow,
+					text: `${where} with \`${name}:\`, which ${RELEASE_TAG}'s copy doesn't declare${workflow ? ' (GitHub rejects the call, "Invalid input")' : " (ignored there)"}`
+				});
+			}
 			continue;
 		}
 		const pinned = resolveSelfRef(inner.self.ref);
-		if (pinned.sha && commitHas(pinned.sha, inner.self)) problems.push(...nestedProblems(pinned.sha, inner.self, release, seen, depth + 1));
+		if (pinned.sha && commitHas(pinned.sha, inner.self)) {
+			problems.push(...nestedProblems(pinned.sha, inner.self, release, seen, depth + 1));
+		} else if (pinned.sha || pinned.missing) {
+			problems.push({
+				kind: "nested-bad-pin",
+				fatal: true,
+				text: `${where}, which ${pinned.missing ? "doesn't exist" : `doesn't have ${inner.self.path}`}`
+			});
+		}
 	}
 	return problems;
 }
@@ -676,7 +702,7 @@ for (const file of files) {
 					if (atRef.has(name)) {
 						// Still on the ref but dropped from the working tree: once a
 						// release moves the ref, GitHub rejects the call.
-						if (workflow && !pinned && !inTreeInputs.has(name)) {
+						if (workflow && at === RELEASE_TAG && !inTreeInputs.has(name)) {
 							findings.push({
 								kind: "invalid-input",
 								file: rel,
@@ -689,7 +715,7 @@ for (const file of files) {
 					if (!inTreeInputs.has(name)) {
 						// Declared nowhere: a typo. Actions get invalid-input from the
 						// working-tree check below, except pins, which skip it.
-						if (workflow || pinned) {
+						if (workflow || at !== RELEASE_TAG) {
 							findings.push({
 								kind: "invalid-input",
 								file: rel,
@@ -716,16 +742,16 @@ for (const file of files) {
 				}
 				// A pin's inputs were checked against the pinned copy above, so the
 				// working-tree check below would only contradict it.
-				if (pinned) block.inputsChecked = true;
+				if (at !== RELEASE_TAG) block.inputsChecked = true;
 			}
 			if (resolved.sha && at !== RELEASE_TAG && fromCommit && commitHas(resolved.sha, ref.self)) {
 				const release = resolveSelfRef(RELEASE_TAG);
 				for (const problem of nestedProblems(resolved.sha, ref.self, release)) {
-					findings.push({
-						kind: "nested-not-on-release-tag",
+					(problem.fatal ? findings : warnings).push({
+						kind: problem.kind,
 						file: rel,
 						line: block.line,
-						message: `\`uses: ${block.uses}\` — the pinned copy references ${problem}, which isn't on ${RELEASE_TAG} yet, so this repo's own runs fail at job setup there too. Pin that reference in the pinned commit as well. See ${PIN_NOTE}`
+						message: `\`uses: ${block.uses}\` — the pinned copy references ${problem.text}, so this repo's own runs ${problem.fatal ? "fail there too" : "ignore it there"}. Pin that reference in the pinned commit as well. See ${PIN_NOTE}`
 					});
 				}
 			}
