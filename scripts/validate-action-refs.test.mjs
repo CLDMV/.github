@@ -40,6 +40,9 @@
 //   - the pin rule covers only files this repo's own runs take from the
 //     pushed commit (push workflows and what they reach through ./);
 //     tag-only files are checked against the working tree;
+//   - composites reached through ./, workflows with workflow_dispatch as
+//     well as workflow_call, and list-form triggers count as run-from-commit;
+//   - a pinned copy's own @v4 references are checked against v4;
 //   - inputs to ./ reusable workflows, and inputs the working tree dropped
 //     from a reusable v4 still declares, are errors;
 //   - an input only the working-tree copy of an action declares warns;
@@ -730,6 +733,68 @@ console.log("which files the pin rule covers:");
 		r.out
 	);
 	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaA);
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("more run-from-commit paths:");
+{
+	// A composite reached through ./ from a push workflow runs from the
+	// pushed commit, so its @v4 references are checked against v4.
+	write(
+		full,
+		".github/actions/mid/action.yml",
+		"name: mid\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/new@v4\n"
+	);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/mid\n"
+	);
+	const r = runAsIs(full);
+	ok("a composite reached through ./ is held to v4", r.code === 1 && /actions\/mid\/action\.yml.*not-on-release-tag/.test(r.out), r.out);
+	fs.rmSync(path.join(full, ".github/actions/mid"), { recursive: true, force: true });
+}
+for (const [name, on] of [
+	["workflow_call plus workflow_dispatch", "on:\n  workflow_call:\n  workflow_dispatch:\n"],
+	["list-form on:", "on:\n  - push\n"],
+	["inline list on:", "on: [workflow_call, push]\n"]
+]) {
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`${on}jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/new@v4\n`
+	);
+	const r = runAsIs(full);
+	ok(`a workflow with ${name} is held to v4`, r.code === 1 && /not-on-release-tag/.test(r.out), r.out);
+}
+{
+	// A pinned action whose pinned copy uses another new action @v4: the
+	// pinned copy runs from its commit, but its @v4 line comes from the tag.
+	write(upstream, ".github/actions/inner/action.yml", action("inner"));
+	write(
+		upstream,
+		".github/actions/outer/action.yml",
+		"name: outer\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/inner@v4\n"
+	);
+	write(
+		upstream,
+		".github/actions/outer-ok/action.yml",
+		"name: outer-ok\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/old@v4\n"
+	);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "L");
+	const shaL = git(upstream, "rev-parse", "HEAD");
+	for (const dir of ["inner", "outer", "outer-ok"])
+		write(full, `.github/actions/${dir}/action.yml`, fs.readFileSync(path.join(upstream, `.github/actions/${dir}/action.yml`), "utf8"));
+	let r = run(full, [`CLDMV/.github/.github/actions/outer@${shaL}`]);
+	ok(
+		"a pin whose pinned copy uses a new action @v4 fails",
+		r.code === 1 && /nested-not-on-release-tag.*actions\/inner@v4/.test(r.out),
+		r.out
+	);
+	r = run(full, [`CLDMV/.github/.github/actions/outer-ok@${shaL}`]);
+	ok("a pin whose pinned copy only uses what v4 has passes", r.code === 0, r.out);
+	for (const dir of ["inner", "outer", "outer-ok"]) fs.rmSync(path.join(full, `.github/actions/${dir}`), { recursive: true, force: true });
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
 

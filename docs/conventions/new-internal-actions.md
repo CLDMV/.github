@@ -12,7 +12,7 @@ This only affects files this repo's own runs take from the pushed commit: every 
 
 ## Pin, then flip
 
-1. **Pin.** In the change that adds the action, reference it by a `next` commit SHA that already has it:
+1. **Pin.** In the change that adds the action, reference it by a `next` commit SHA that already has it. If the pinned file itself references another new action `@v4`, pin that one too, inside the pinned commit:
 
    ```yaml
    uses: CLDMV/.github/.github/actions/common/steps/my-new-action@<40-char next sha> # pinned until the next release, then @v4
@@ -34,7 +34,8 @@ This only affects files this repo's own runs take from the pushed commit: every 
 - `unknown-ref` (error): a ref that isn't a tag, branch or commit in this repo.
 - `input-not-on-ref` (warning): an input passed to an action `@v4` that the working-tree copy declares but `v4`'s copy doesn't. This repo's own runs ignore it until the release; pin a commit that has it if they need it.
 - `input-not-at-ref` (error): the same for a SHA pin or another ref, where no release will fix it, and for any reusable workflow, since GitHub rejects a call that passes an undeclared input ("Invalid input"). Pin a commit whose copy declares it.
-- `invalid-input` (error): an input no copy declares (a typo). For a SHA pin and for reusable workflows it's checked against the copy at the ref, since that's the one that runs.
+- `invalid-input` (error): an input the copy that runs doesn't declare. That's the copy at the ref for a SHA pin and for a reusable workflow called `@v4` from a file in the first group above; the working-tree copy for `./` calls and for `@v4` calls from other files. It also covers an input `v4`'s copy of a reusable workflow still declares but the working tree dropped, since the call fails once a release moves `v4`.
+- `nested-not-on-release-tag` (error): a pinned action or reusable workflow whose own pinned copy references something `@v4` that `v4` doesn't have yet. The pinned copy runs from its commit, but its `@v4` references still come from the tag, so pin those in the pinned commit too.
 - `fetch-failed` (error, once per ref): the validator couldn't read the ref from `origin` (or from GitHub when `origin` isn't CLDMV/.github, such as a fork), so it couldn't check anything at that ref. Re-run it.
 
 The validator fetches what it needs into a scratch ref namespace and deletes it at the end of the run (Ctrl-C, SIGTERM and a closed terminal included), so it never moves your local tags or branches. It only fetches at depth 1 in a clone that's already shallow, and afterwards takes the commits it fetched back out of `.git/shallow`, unless something else in the clone now reaches them.

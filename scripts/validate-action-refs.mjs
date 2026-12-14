@@ -101,8 +101,8 @@ function listYamlFiles() {
  * Returns array of: { file, line, uses, inputs: { name: line } }
  */
 const flowWith = []; // `with: { ... }` blocks the parser can't read
-function extractUsesBlocks(file, record = true) {
-	const lines = readFileSync(file, "utf8").split("\n");
+function extractUsesBlocks(file, record = true, text = readFileSync(file, "utf8")) {
+	const lines = text.split("\n");
 	const blocks = [];
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
@@ -291,6 +291,7 @@ function restoreShallow() {
 	if (!drop.size) return;
 	const lockPath = `${SHALLOW_FILE}.lock`;
 	let lock;
+	let renamed = false;
 	try {
 		lock = openSync(lockPath, "wx");
 	} catch {
@@ -307,9 +308,11 @@ function restoreShallow() {
 		closeSync(lock);
 		lock = undefined;
 		renameSync(lockPath, SHALLOW_FILE);
+		renamed = true;
 	} finally {
 		if (lock !== undefined) closeSync(lock);
-		if (existsSync(lockPath)) rmSync(lockPath, { force: true });
+		// Once renamed, the lock path is free again and may be another git's lock.
+		if (!renamed && existsSync(lockPath)) rmSync(lockPath, { force: true });
 	}
 }
 // Drop this run's scratch refs however the run ends (the fetched objects stay
@@ -480,7 +483,8 @@ function triggersIn(text) {
 		const indent = line.match(/^(\s*)/)[1].length;
 		if (indent === 0) break;
 		if (keyIndent === -1) keyIndent = indent;
-		const m = line.match(/^\s*([a-z_]+)\s*:/);
+		// `push:` (block form) or `- push` (list form).
+		const m = line.match(/^\s*([a-z_]+)\s*:/) ?? line.match(/^\s*-\s*([a-z_]+)\s*(?:#.*)?$/);
 		if (m && indent === keyIndent) names.add(m[1]);
 	}
 	return names;
@@ -494,6 +498,33 @@ function triggersIn(text) {
  * file is only ever loaded from a tag together with what it calls, so its
  * @v4 references are checked against the working tree, which becomes v4.
  */
+/**
+ * A pinned (or other non-v4) target runs from its own commit, but its own
+ * `uses: CLDMV/.github/...@v4` lines still come from the v4 tag, just like a
+ * `./` target's. Return the problems with those lines, read from the copy at
+ * `commit`, following further pins (not @v4 targets, which are consistent
+ * with v4) up to a few levels.
+ */
+function nestedProblems(commit, self, release, seen = new Set(), depth = 0) {
+	const key = `${commit}:${self.path}`;
+	if (depth > 4 || seen.has(key)) return [];
+	seen.add(key);
+	const text = self.kind === "action" ? actionTextAt(commit, self) : tryGit(["show", `${commit}:${self.path}`]);
+	if (text === null) return [];
+	const problems = [];
+	for (const block of extractUsesBlocks(self.path, false, text)) {
+		const inner = resolveRef(block.uses);
+		if (!inner?.self) continue;
+		if (inner.self.ref === RELEASE_TAG) {
+			if (release.sha && !commitHas(release.sha, inner.self)) problems.push(`${block.uses} (${self.path} L${block.line})`);
+			continue;
+		}
+		const pinned = resolveSelfRef(inner.self.ref);
+		if (pinned.sha && commitHas(pinned.sha, inner.self)) problems.push(...nestedProblems(pinned.sha, inner.self, release, seen, depth + 1));
+	}
+	return problems;
+}
+
 const RUNS_FROM_COMMIT = new Set();
 {
 	const queue = files.filter((file) => {
@@ -686,6 +717,17 @@ for (const file of files) {
 				// A pin's inputs were checked against the pinned copy above, so the
 				// working-tree check below would only contradict it.
 				if (pinned) block.inputsChecked = true;
+			}
+			if (resolved.sha && at !== RELEASE_TAG && fromCommit && commitHas(resolved.sha, ref.self)) {
+				const release = resolveSelfRef(RELEASE_TAG);
+				for (const problem of nestedProblems(resolved.sha, ref.self, release)) {
+					findings.push({
+						kind: "nested-not-on-release-tag",
+						file: rel,
+						line: block.line,
+						message: `\`uses: ${block.uses}\` — the pinned copy references ${problem}, which isn't on ${RELEASE_TAG} yet, so this repo's own runs fail at job setup there too. Pin that reference in the pinned commit as well. See ${PIN_NOTE}`
+					});
+				}
 			}
 			if (resolved.sha && SHA_RE.test(at) && commitHas(resolved.sha, ref.self)) {
 				const release = resolveSelfRef(RELEASE_TAG);
