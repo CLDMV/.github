@@ -34,6 +34,9 @@
 //   - a pin passing an input v4's copy lacks isn't told to flip back;
 //   - a path that doesn't exist anywhere is reported as missing, not pinned;
 //   - `with: # comment` is read, and `with: { ... }` is a parse finding;
+//   - an input the ref's copy lacks is an error for a pinned action and for
+//     any reusable workflow, and holds back the flip-back warning;
+//   - a commit something else reaches keeps its .git/shallow entry;
 //   - an input only the working-tree copy of an action declares warns;
 //   - without an origin remote, the fallback URL is used;
 //   - outside a git checkout the check is skipped with a notice.
@@ -77,7 +80,25 @@ const write = (root, rel, text) => {
 const action = (name) =>
 	`name: ${name}\ndescription: fixture\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n`;
 const reusable = "on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
-const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `validate-action-refs-${name}-`));
+// Every fixture dir goes on this list and is removed at exit, even when a
+// git call throws partway through.
+const fixtureDirs = [];
+process.on("exit", () => {
+	for (const dir of fixtureDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+const tmp = (name) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `validate-action-refs-${name}-`));
+	fixtureDirs.push(dir);
+	return dir;
+};
+/** Run the validator against `repo` as it stands (caller.yml written by the row). */
+const runAsIs = (repo, env = {}) => {
+	const res = spawnSync(process.execPath, [script], {
+		encoding: "utf8",
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: repo, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "", ...env }
+	});
+	return { code: res.status, out: `${res.stdout}\n${res.stderr}` };
+};
 
 // Upstream: commit A has actions/old + workflows/old-reusable.yml and is
 // tagged v4 (annotated, like the release pipeline's). Commit B adds
@@ -442,6 +463,81 @@ console.log("pins that still need their commit:");
 	ok("without a flip-back warning", !/pin-on-release-tag/.test(out), out);
 	write(full, ".github/actions/old/action.yml", action("old"));
 	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("inputs at the ref:");
+{
+	// An action pinned to a commit whose copy doesn't declare the input: no
+	// release fixes that, so it's an error.
+	const withInput = action("old").replace("runs:", "inputs:\n  extra:\n    description: new\nruns:");
+	write(full, ".github/actions/old/action.yml", withInput);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@${shaB}\n        with:\n          extra: yes\n`
+	);
+	const r = runAsIs(full);
+	ok("an input a pinned action's copy lacks is an error", r.code === 1 && /\[input-not-at-ref\].*extra/.test(r.out), r.out);
+	write(full, ".github/actions/old/action.yml", action("old"));
+}
+{
+	// A reusable workflow called @v4 with an input only the working tree
+	// declares: GitHub rejects the call, so it's an error.
+	const withInput =
+		"on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	write(full, ".github/workflows/old-reusable.yml", withInput);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      x: hi\n"
+	);
+	let r = runAsIs(full);
+	ok("an input v4's reusable workflow lacks is an error", r.code === 1 && /\[input-not-at-ref\].*x:.*Invalid input/.test(r.out), r.out);
+	// Commit H gives the reusable that input; a pin to H passing it isn't
+	// told to flip back, and a pin to H passing nothing is.
+	write(upstream, ".github/workflows/old-reusable.yml", withInput);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "H");
+	const shaH = git(upstream, "rev-parse", "HEAD");
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@${shaH}\n    with:\n      x: hi\n`
+	);
+	r = runAsIs(full);
+	ok("a reusable pinned to a commit that takes the input passes", r.code === 0, r.out);
+	ok("without a flip-back warning while v4 lacks the input", !/pin-on-release-tag/.test(r.out), r.out);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@${shaH}\n`
+	);
+	r = runAsIs(full);
+	ok("the same pin with no inputs is told to flip back", r.code === 0 && /pin-on-release-tag/.test(r.out), r.out);
+	write(full, ".github/workflows/old-reusable.yml", reusable);
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log(".git/shallow when something else reaches the fetched commit:");
+{
+	// Another git process tags the commit this run fetched while it runs. That
+	// commit's shallow entry must stay, or the tag points at a commit with no
+	// parents and no entry, and log/gc break.
+	const ci = tmp("ci-race");
+	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
+	const bin = tmp("bin");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(
+		bin,
+		"git",
+		`#!/bin/bash\n${realGit} "$@"\nrc=$?\nfor a in "$@"; do\n  case "$a" in\n    +*:refs/validate-action-refs/*) sha="\${a#+}"; sha="\${sha%%:*}"; ${realGit} -C "${ci}" update-ref refs/tags/other "$sha" ;;\n  esac\ndone\nexit $rc\n`
+	);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	const r = run(ci, [`CLDMV/.github/.github/actions/old@${shaA}`], [], { PATH: `${bin}:${process.env.PATH}` });
+	ok("the run passes", r.code === 0, r.out);
+	ok("the other process's tag is there", git(ci, "rev-parse", "refs/tags/other") === shaA);
+	ok("its commit keeps its shallow entry", fs.readFileSync(path.join(ci, ".git", "shallow"), "utf8").includes(shaA));
+	ok("and the clone's history still walks", spawnSync("git", ["-C", ci, "log", "--all", "--oneline"], { env: gitEnv }).status === 0);
 }
 
 console.log("typos and unreadable with:");

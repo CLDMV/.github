@@ -38,7 +38,7 @@
  * @module @cldmv/.github.scripts.validate-action-refs
  */
 
-import { readFileSync, existsSync, appendFileSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync, appendFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -73,6 +73,7 @@ function runChild(cmd, args, opts = {}) {
 	const res = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...opts });
 	if (res.signal === "SIGINT") process.exit(130);
 	if (res.signal === "SIGTERM") process.exit(143);
+	if (res.signal === "SIGHUP") process.exit(129);
 	return { ok: res.status === 0, out: (res.stdout ?? "").trim(), err: res.stderr ?? "" };
 }
 
@@ -256,18 +257,59 @@ const SCRATCH_NS = `refs/validate-action-refs/${process.pid}-${Date.now()}`;
 // A depth-1 fetch in a shallow clone adds the fetched commit to .git/shallow;
 // it's put back as it was at the end so later --deepen fetches aren't cut short.
 const SHALLOW_FILE = SHALLOW ? resolve(REPO_ROOT, tryGit(["rev-parse", "--git-path", "shallow"]) ?? ".git/shallow") : null;
-const SHALLOW_BEFORE = SHALLOW_FILE && existsSync(SHALLOW_FILE) ? readFileSync(SHALLOW_FILE, "utf8") : null;
+const shallowLines = () => (existsSync(SHALLOW_FILE) ? readFileSync(SHALLOW_FILE, "utf8").split("\n").filter(Boolean) : []);
+const SHALLOW_BEFORE = SHALLOW_FILE ? new Set(shallowLines()) : null;
+const fetchedShas = new Set(); // commits this run fetched at depth 1
+const listScratchRefs = () => (tryGit(["for-each-ref", "--format=%(refname)", SCRATCH_NS]) ?? "").split("\n").filter(Boolean);
+/**
+ * Take this run's own entries back out of .git/shallow: commits it fetched
+ * that weren't listed before and that no ref or HEAD reaches (another git
+ * process may have fetched the same commit meanwhile; its entry stays then).
+ * Done under shallow.lock, the way git writes the file; skipped if git holds it.
+ */
+function restoreShallow() {
+	const ours = [...fetchedShas].filter((sha) => !SHALLOW_BEFORE.has(sha));
+	if (!ours.length) return;
+	const lockPath = `${SHALLOW_FILE}.lock`;
+	let lock;
+	try {
+		lock = openSync(lockPath, "wx");
+	} catch {
+		return;
+	}
+	try {
+		const drop = new Set(
+			ours.filter(
+				(sha) =>
+					(tryGit(["for-each-ref", "--contains", sha, "--format=%(refname)"]) ?? "x") === "" &&
+					tryGit(["merge-base", "--is-ancestor", sha, "HEAD"]) === null
+			)
+		);
+		if (!drop.size) return;
+		writeSync(
+			lock,
+			shallowLines()
+				.filter((line) => !drop.has(line))
+				.map((line) => `${line}\n`)
+				.join("")
+		);
+		closeSync(lock);
+		lock = undefined;
+		renameSync(lockPath, SHALLOW_FILE);
+	} finally {
+		if (lock !== undefined) closeSync(lock);
+		if (existsSync(lockPath)) rmSync(lockPath, { force: true });
+	}
+}
 // Drop this run's scratch refs however the run ends (the fetched objects stay
-// until the next gc), and restore .git/shallow. The refs are listed from git
-// rather than remembered, so one a fetch wrote just before an interrupt goes too.
+// until the next gc), then take its entries back out of .git/shallow. The refs
+// are listed from git rather than remembered, so one a fetch wrote just before
+// an interrupt goes too. If any can't be deleted, .git/shallow is left alone:
+// a ref to a depth-1 commit with no shallow entry would break log and gc.
 const dropScratchRefs = () => {
 	if (!IN_GIT) return;
-	for (const name of (tryGit(["for-each-ref", "--format=%(refname)", SCRATCH_NS]) ?? "").split("\n").filter(Boolean)) {
-		tryGit(["update-ref", "-d", name]);
-	}
-	if (SHALLOW_BEFORE !== null && existsSync(SHALLOW_FILE) && readFileSync(SHALLOW_FILE, "utf8") !== SHALLOW_BEFORE) {
-		writeFileSync(SHALLOW_FILE, SHALLOW_BEFORE);
-	}
+	for (const name of listScratchRefs()) tryGit(["update-ref", "-d", name]);
+	if (SHALLOW_FILE && !listScratchRefs().length) restoreShallow();
 };
 process.on("exit", dropScratchRefs);
 // Without these, a signal kills node before the exit handler runs. With them
@@ -292,7 +334,10 @@ function haveCommit(sha) {
 	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return { sha };
 	const scratch = `${SCRATCH_NS}/${sha}`;
 	const args = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"];
-	if (SHALLOW) args.push("--depth=1");
+	if (SHALLOW) {
+		args.push("--depth=1");
+		fetchedShas.add(sha);
+	}
 	const res = runGit([...args, REMOTE, `+${sha}:${scratch}`]);
 	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return { sha };
 	return /not our ref|couldn't find remote ref|no such remote ref|unadvertised object/i.test(res.err) ? { missing: true } : { error: true };
@@ -332,6 +377,45 @@ function resolveSelfRef(ref) {
 	}
 	resolvedRefs.set(ref, result);
 	return result;
+}
+
+/**
+ * The `on.workflow_call.inputs` names in a reusable workflow's text, or null
+ * when it has no `workflow_call:` trigger.
+ */
+function workflowInputsIn(text) {
+	const lines = text.split("\n");
+	const indentOf = (line) => line.match(/^(\s*)/)[1].length;
+	const meaningful = (line) => line.trim() !== "" && !line.trim().startsWith("#");
+	const start = lines.findIndex((line) => /^\s*workflow_call:\s*(?:#.*)?$/.test(line));
+	if (start === -1) return null;
+	const names = new Set();
+	const callIndent = indentOf(lines[start]);
+	let keyIndent = -1;
+	for (let i = start + 1; i < lines.length; i++) {
+		if (!meaningful(lines[i])) continue;
+		const indent = indentOf(lines[i]);
+		if (indent <= callIndent) break;
+		if (keyIndent === -1) keyIndent = indent;
+		if (indent !== keyIndent || !/^\s*inputs:\s*(?:#.*)?$/.test(lines[i])) continue;
+		let nameIndent = -1;
+		for (let j = i + 1; j < lines.length; j++) {
+			if (!meaningful(lines[j])) continue;
+			const inner = indentOf(lines[j]);
+			if (inner <= indent) break;
+			if (nameIndent === -1) nameIndent = inner;
+			const m = lines[j].match(/^\s*([a-zA-Z0-9_-]+)\s*:/);
+			if (m && inner === nameIndent) names.add(m[1]);
+		}
+		break;
+	}
+	return names;
+}
+
+/** The input names the referenced action or reusable workflow declares at `commit` (empty if it can't be read). */
+function inputsAt(commit, self) {
+	if (self.kind === "action") return declaredInputsIn(actionTextAt(commit, self) ?? "");
+	return workflowInputsIn(tryGit(["show", `${commit}:${self.path}`]) ?? "") ?? new Set();
 }
 
 /** The referenced action's action.yml text at `commit`, or null. */
@@ -418,32 +502,35 @@ for (const file of files) {
 				}
 				findings.push({ kind, file: rel, line: block.line, message });
 			} else {
-				// The ref's copy of an action is what this repo's own runs get,
-				// so an input only the working-tree copy declares is ignored
-				// there (GitHub warns "Unexpected input") until the release.
-				if (ref.self.kind === "action") {
-					const atRef = declaredInputsIn(actionTextAt(resolved.sha, ref.self) ?? "");
-					for (const [name, inpLine] of Object.entries(block.inputs)) {
-						if (!atRef.has(name) && existsSync(ref.local) && declaredInputs(ref.local).has(name)) {
-							warnings.push({
-								kind: "input-not-on-ref",
-								file: rel,
-								line: inpLine,
-								message:
-									at === RELEASE_TAG
-										? `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the action, so this repo's own runs ignore it until a release moves ${at}. Pin a commit that has it if those runs need it. See ${PIN_NOTE}`
-										: `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by the action at ${SHA_RE.test(at) ? at.slice(0, 12) : at}, so runs that use that copy ignore it. See ${PIN_NOTE}`
-							});
-						}
+				// The ref's copy is what runs get. An input only the working tree
+				// declares is ignored by an action (GitHub warns "Unexpected
+				// input") and rejected by a reusable workflow ("Invalid input"),
+				// which fails the run. A @v4 action gets a warning (the release
+				// fixes it); a pin, or any reusable workflow, gets an error.
+				const atRef = inputsAt(resolved.sha, ref.self);
+				const localText = ref.self.kind === "action" ? null : readFileSync(join(REPO_ROOT, ref.self.path), "utf8");
+				const inTreeInputs = ref.self.kind === "action" ? declaredInputs(ref.local) : (workflowInputsIn(localText) ?? new Set());
+				const shown = SHA_RE.test(at) ? at.slice(0, 12) : at;
+				for (const [name, inpLine] of Object.entries(block.inputs)) {
+					if (atRef.has(name) || !inTreeInputs?.has(name)) continue;
+					const fatal = ref.self.kind === "workflow" || at !== RELEASE_TAG;
+					const what = ref.self.kind === "workflow" ? "reusable workflow" : "action";
+					let message;
+					if (ref.self.kind === "workflow") {
+						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't an input of the ${what} at ${shown}, so GitHub rejects the call ("Invalid input"). ${at === RELEASE_TAG ? `Pin a next commit SHA that has it until a release moves ${at}.` : "Pin a commit that has it."} See ${PIN_NOTE}`;
+					} else if (fatal) {
+						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by the ${what} at ${shown}, so every run that uses that copy ignores it. Pin a commit that has it. See ${PIN_NOTE}`;
+					} else {
+						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the ${what}, so this repo's own runs ignore it until a release moves ${at}. Pin a next commit SHA that has it if those runs need it. See ${PIN_NOTE}`;
 					}
+					(fatal ? findings : warnings).push({ kind: fatal ? "input-not-at-ref" : "input-not-on-ref", file: rel, line: inpLine, message });
 				}
 			}
 			if (resolved.sha && SHA_RE.test(at) && commitHas(resolved.sha, ref.self)) {
 				const release = resolveSelfRef(RELEASE_TAG);
 				// Only once v4's copy also takes every input this step passes;
 				// flipping earlier would drop an input from this repo's own runs.
-				const releaseInputs =
-					ref.self.kind === "action" && release.sha ? declaredInputsIn(actionTextAt(release.sha, ref.self) ?? "") : null;
+				const releaseInputs = release.sha ? inputsAt(release.sha, ref.self) : null;
 				const inputsOnRelease = !releaseInputs || Object.keys(block.inputs).every((name) => releaseInputs.has(name));
 				if (release.sha && commitHas(release.sha, ref.self) && inputsOnRelease) {
 					warnings.push({
@@ -497,6 +584,9 @@ for (const file of files) {
 		}
 	}
 }
+
+// Let a SIGINT/SIGTERM that arrived during the last file run its handler.
+await new Promise((done) => setImmediate(done));
 
 for (const f of flowWith) {
 	findings.push({
