@@ -20,7 +20,10 @@
  *    action inside them comes from the v4 tag, so a new action referenced
  *    `@v4` fails at job setup until a release moves v4 (#705). A commit-SHA
  *    pin is checked the same way, and gets a warning once the v4 tag has
- *    the path too, so it's switched back to `@v4`. See
+ *    the path too, so it's switched back to `@v4`. Refs are read from
+ *    origin (GitHub without one) into a scratch ref namespace that's deleted
+ *    after the run; local tags and branches are never moved, and fetches
+ *    are depth 1 only in a clone that's shallow already. See
  *    docs/conventions/new-internal-actions.md.
  *
  * Designed to run as a step in local-ci.yml. Exits 1 on any finding; writes
@@ -207,49 +210,67 @@ const tryGit = (args) => {
 
 const IN_GIT = tryGit(["rev-parse", "--is-inside-work-tree"]) === "true";
 const HAS_ORIGIN = IN_GIT && tryGit(["remote", "get-url", "origin"]) !== null;
-const SELF_URL = `https://github.com/${SELF_REPO}.git`;
+const SHALLOW = IN_GIT && tryGit(["rev-parse", "--is-shallow-repository"]) === "true";
+// Where refs are read from: origin, or GitHub when there's no origin remote.
+// VALIDATE_ACTION_REFS_SELF_URL overrides the GitHub URL (the tests use it).
+const REMOTE = HAS_ORIGIN ? "origin" : process.env.VALIDATE_ACTION_REFS_SELF_URL || `https://github.com/${SELF_REPO}.git`;
+// Fetched commits land under this namespace and are deleted after the run,
+// so the checkout's own tags and branches are never touched.
+const SCRATCH_NS = "refs/validate-action-refs";
+const scratchRefs = [];
+
+/** Make sure `sha` is in this checkout, fetching it from REMOTE (depth 1 only in a clone that's shallow already). */
+function haveCommit(sha) {
+	if (tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null) return true;
+	const scratch = `${SCRATCH_NS}/${sha}`;
+	const args = ["fetch", "-q", "--no-tags", "--no-write-fetch-head"];
+	if (SHALLOW) args.push("--depth=1");
+	if (tryGit([...args, REMOTE, `+${sha}:${scratch}`]) !== null) scratchRefs.push(scratch);
+	return tryGit(["cat-file", "-e", `${sha}^{commit}`]) !== null;
+}
+
+/** Look a tag or branch name up on REMOTE: { sha } | { missing } | { error }. */
+function remoteRef(ref) {
+	const out = tryGit(["ls-remote", REMOTE, `refs/tags/${ref}`, `refs/tags/${ref}^{}`, `refs/heads/${ref}`]);
+	if (out === null) return { error: true };
+	const refs = new Map(
+		out
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => line.split("\t").reverse())
+	);
+	const sha = refs.get(`refs/tags/${ref}^{}`) ?? refs.get(`refs/tags/${ref}`) ?? refs.get(`refs/heads/${ref}`);
+	return sha ? { sha } : { missing: true };
+}
 
 const resolvedRefs = new Map();
-/** Look `ref` up in this checkout: a commit SHA, a tag, or an origin branch. */
-function localCommit(ref) {
-	if (SHA_RE.test(ref)) return tryGit(["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
-	return (
-		tryGit(["rev-parse", "-q", "--verify", `refs/tags/${ref}^{commit}`]) ??
-		tryGit(["rev-parse", "-q", "--verify", `refs/remotes/origin/${ref}^{commit}`])
-	);
-}
-/** Fetch `ref` from `remote` (a remote name or URL) at depth 1, into the refs localCommit reads. */
-function fetchRef(remote, ref) {
-	if (SHA_RE.test(ref)) {
-		tryGit(["fetch", "-q", "--no-tags", "--depth=1", remote, ref]);
-		return;
-	}
-	if (tryGit(["fetch", "-q", "--no-tags", "--force", "--depth=1", remote, `+refs/tags/${ref}:refs/tags/${ref}`]) === null) {
-		tryGit(["fetch", "-q", "--no-tags", "--force", "--depth=1", remote, `+refs/heads/${ref}:refs/remotes/origin/${ref}`]);
-	}
-}
 /**
- * Resolve a self-reference's `@ref` to a commit in this checkout. With an
- * origin remote it fetches first (CI checks out one commit with no tags, and
- * a local v4 tag can be stale). Without one it uses what's local and only
- * fetches from GitHub when the ref isn't there. Returns the commit SHA, or
- * null when the ref doesn't exist.
+ * Resolve a self-reference's `@ref` to a commit in this checkout:
+ * { sha } when found, { missing } when the ref doesn't exist, { error } when
+ * REMOTE couldn't be read. Names are always read from REMOTE (CI checks out
+ * one commit with no tags, and a local v4 tag can be stale), except without
+ * an origin remote, where a local tag or branch wins.
  */
 function resolveSelfRef(ref) {
 	if (resolvedRefs.has(ref)) return resolvedRefs.get(ref);
-	let sha;
-	if (HAS_ORIGIN) {
-		fetchRef("origin", ref);
-		sha = localCommit(ref);
+	let result;
+	if (SHA_RE.test(ref)) {
+		if (haveCommit(ref)) result = { sha: ref };
+		else result = tryGit(["ls-remote", REMOTE, "HEAD"]) === null ? { error: true } : { missing: true };
 	} else {
-		sha = localCommit(ref);
-		if (!sha) {
-			fetchRef(SELF_URL, ref);
-			sha = localCommit(ref);
+		const local = HAS_ORIGIN
+			? null
+			: (tryGit(["rev-parse", "-q", "--verify", `refs/tags/${ref}^{commit}`]) ??
+				tryGit(["rev-parse", "-q", "--verify", `refs/heads/${ref}^{commit}`]));
+		if (local) result = { sha: local };
+		else {
+			const remote = remoteRef(ref);
+			if (!remote.sha) result = remote;
+			else result = haveCommit(remote.sha) ? { sha: remote.sha } : { error: true };
 		}
 	}
-	resolvedRefs.set(ref, sha);
-	return sha;
+	resolvedRefs.set(ref, result);
+	return result;
 }
 
 /** Does `commit` hold the referenced action (action.yml / action.yaml) or workflow file? */
@@ -262,6 +283,7 @@ function commitHas(commit, self) {
 
 const findings = [];
 const warnings = [];
+const fetchFailed = new Set();
 const files = listYamlFiles();
 const remoteCache = new Map();
 
@@ -282,27 +304,39 @@ for (const file of files) {
 		// git checkout to read other commits; skipped (with a notice) without.
 		if (ref.self && IN_GIT) {
 			const { ref: at, path: target } = ref.self;
-			const commit = resolveSelfRef(at);
-			if (!commit) {
+			const resolved = resolveSelfRef(at);
+			if (resolved.error) {
+				// One finding per ref, not per line: every @v4 line would fail the same way.
+				if (!fetchFailed.has(at)) {
+					fetchFailed.add(at);
+					findings.push({
+						kind: "fetch-failed",
+						file: rel,
+						line: block.line,
+						message: `couldn't read ${at} from ${REMOTE}, so self-references at ${at} weren't checked. Re-run once it's reachable`
+					});
+				}
+			} else if (resolved.missing) {
 				findings.push({
 					kind: "unknown-ref",
 					file: rel,
 					line: block.line,
 					message: `\`uses: ${block.uses}\` names ${at}, which isn't a tag, branch or commit in ${SELF_REPO}`
 				});
-			} else if (!commitHas(commit, ref.self)) {
-				const pinned = SHA_RE.test(at);
-				findings.push({
-					kind: pinned ? "not-at-pinned-ref" : "not-on-release-tag",
-					file: rel,
-					line: block.line,
-					message: pinned
-						? `\`uses: ${block.uses}\` — ${target} isn't in commit ${at.slice(0, 12)}. Pin a commit that has it. See ${PIN_NOTE}`
-						: `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet, so this repo's own runs fail at job setup until a release moves ${at}. Pin it to a next commit SHA that has it, and switch back to @${at} after the release. See ${PIN_NOTE}`
-				});
+			} else if (!commitHas(resolved.sha, ref.self)) {
+				let kind = "not-at-ref";
+				let message = `\`uses: ${block.uses}\` — ${target} isn't at ${at}`;
+				if (SHA_RE.test(at)) {
+					kind = "not-at-pinned-ref";
+					message = `\`uses: ${block.uses}\` — ${target} isn't in commit ${at.slice(0, 12)}. Pin a commit that has it. See ${PIN_NOTE}`;
+				} else if (/^v\d+$/.test(at)) {
+					kind = "not-on-release-tag";
+					message = `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet, so this repo's own runs fail at job setup until a release moves ${at}. Pin it to a next commit SHA that has it, and switch back to @${at} after the release. See ${PIN_NOTE}`;
+				}
+				findings.push({ kind, file: rel, line: block.line, message });
 			} else if (SHA_RE.test(at)) {
 				const release = resolveSelfRef(RELEASE_TAG);
-				if (release && commitHas(release, ref.self)) {
+				if (release.sha && commitHas(release.sha, ref.self)) {
 					warnings.push({
 						kind: "pin-on-release-tag",
 						file: rel,
@@ -354,6 +388,9 @@ for (const file of files) {
 		}
 	}
 }
+
+// Drop the scratch refs; the fetched objects stay until the next gc.
+for (const scratch of scratchRefs) tryGit(["update-ref", "-d", scratch]);
 
 // ---- report ----------------------------------------------------------------
 

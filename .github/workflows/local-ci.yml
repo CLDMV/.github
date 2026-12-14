@@ -331,7 +331,7 @@ jobs:
               if: always()
               continue-on-error: true
               shell: bash
-              # Custom validator (scripts/validate-action-refs.mjs) catches two
+              # Custom validator (scripts/validate-action-refs.mjs) catches three
               # classes of bug that actionlint and YAML parse miss:
               #   1. Invalid input names passed to local composite actions
               #      (e.g. passing `ref:` to a wrapper that only accepts
@@ -346,7 +346,11 @@ jobs:
               #      flip back to @v4). docs/conventions/new-internal-actions.md
               # Each finding is emitted as `::error file=...,line=...::` AND
               # appended to $GITHUB_STEP_SUMMARY by the script itself.
+              # `set +e`: GitHub runs bash with -e, which would stop at a failing
+              # validator before `count` is written, and the summary would read
+              # the missing count as "skipped" rather than a failure.
               run: |
+                  set +e
                   node scripts/validate-action-refs.mjs
                   rc=$?
                   echo "count=$rc" >> "$GITHUB_OUTPUT"
@@ -410,20 +414,28 @@ jobs:
                   ACTIONLINT_COUNT: ${{ steps.actionlint.outputs.count }}
                   ACTIONREFS_COUNT: ${{ steps.actionrefs.outputs.count }}
                   STALEREFS_COUNT: ${{ steps.stalerefs.outputs.count }}
+                  NODE_OUTCOME: ${{ steps.node.outcome }}
+                  YAML_OUTCOME: ${{ steps.yaml.outcome }}
+                  ACTIONLINT_OUTCOME: ${{ steps.actionlint.outcome }}
+                  ACTIONREFS_OUTCOME: ${{ steps.actionrefs.outcome }}
+                  STALEREFS_OUTCOME: ${{ steps.stalerefs.outcome }}
               # Render the overall pass/fail table at the top of $GITHUB_STEP_SUMMARY
               # and fail the job if any check failed. A "?" means the step never
-              # produced an output — usually because checkout/setup failed.
+              # produced an output — usually because checkout/setup failed. A
+              # step that failed without writing its count is a failure, not a
+              # skip ("err").
               run: |
                   node="$NODE_COUNT"
                   yaml="$YAML_COUNT"
                   al="$ACTIONLINT_COUNT"
                   ar="$ACTIONREFS_COUNT"
                   stale="$STALEREFS_COUNT"
-                  node="${node:-?}"
-                  yaml="${yaml:-?}"
-                  al="${al:-?}"
-                  ar="${ar:-?}"
-                  stale="${stale:-?}"
+                  count_or() { if [ -n "$1" ]; then echo "$1"; elif [ "$2" = failure ]; then echo err; else echo "?"; fi; }
+                  node=$(count_or "$node" "$NODE_OUTCOME")
+                  yaml=$(count_or "$yaml" "$YAML_OUTCOME")
+                  al=$(count_or "$al" "$ACTIONLINT_OUTCOME")
+                  ar=$(count_or "$ar" "$ACTIONREFS_OUTCOME")
+                  stale=$(count_or "$stale" "$STALEREFS_OUTCOME")
                   total_failed=0
                   for n in "$node" "$yaml" "$al" "$ar" "$stale"; do
                       case "$n" in
@@ -435,6 +447,7 @@ jobs:
                       case "$1" in
                           "0") echo "✅ pass";;
                           "?") echo "⚠️ skipped (prior step failed)";;
+                          "err") echo "❌ fail (step errored)";;
                           *) echo "❌ fail ($1)";;
                       esac
                   }
@@ -453,7 +466,7 @@ jobs:
                       echo "| Node syntax (\`node --check\`) | $(status_for "$node") |"
                       echo "| YAML parse | $(status_for "$yaml") |"
                       echo "| actionlint | $(status_for "$al") |"
-                      echo "| Action refs (inputs + remote versions) | $(status_for "$ar") |"
+                      echo "| Action refs (inputs, remote versions, self-references) | $(status_for "$ar") |"
                       echo "| Stale internal @v2/@v3 refs | $(status_for "$stale") |"
                   } >> "$GITHUB_STEP_SUMMARY"
                   if [ "$total_failed" -gt 0 ]; then
