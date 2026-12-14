@@ -160,6 +160,9 @@ ok("a failed plan fails coverage", evaluate(withValue(badge, "browser_coverage_r
 ctx = planned({}, "cancelled", "skipped");
 ok("a cancelled plan fails coverage", evaluate(withValue(badge, "browser_coverage_result"), ctx) === "failure");
 ok("a cancelled plan fails coverage (pr-comment)", evaluate(withValue(comment, "browser_coverage_result"), ctx) === "failure");
+ok("a cancelled plan drops the merge command", evaluate(withValue(badge, "coverage_merge_command"), ctx) === "");
+ctx = planned({}, "failure", "skipped");
+ok("a failed plan drops the merge command", evaluate(withValue(comment, "coverage_merge_command"), ctx) === "");
 ctx = planned({ run: "true", browsers: '["chromium"]', skip_merge: "false" }, "success", "failure");
 ok("a failed leg fails coverage", evaluate(withValue(comment, "browser_coverage_result"), ctx) === "failure");
 

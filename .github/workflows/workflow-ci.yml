@@ -1184,7 +1184,7 @@ jobs:
             # does without browser coverage. A failed or cancelled plan (a
             # malformed list, a lost runner) fails coverage the same way a
             # failed leg does.
-            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result == 'skipped')) && inputs.coverage_merge_command || '' }}
+            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result != 'success')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
             browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
             skip_type_check: ${{ inputs.skip_type_check }}
@@ -1299,7 +1299,7 @@ jobs:
             # does without browser coverage. A failed or cancelled plan (a
             # malformed list, a lost runner) fails coverage the same way a
             # failed leg does.
-            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result == 'skipped')) && inputs.coverage_merge_command || '' }}
+            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result != 'success')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
             browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}

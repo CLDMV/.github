@@ -489,7 +489,7 @@ jobs:
               if: ${{ !cancelled() && (inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled') }}
               shell: bash
               run: |
-                  echo "::error title=Browser coverage failed::A 🌐 Browser Coverage leg failed, so the merged coverage is incomplete. See that job's log."
+                  echo "::error title=Browser coverage failed::The 🌐 Browser Coverage Plan or a 🌐 Browser Coverage leg failed or was cancelled, so the merged coverage is incomplete. See the failed job's log."
                   exit 1
 
     publish-badge:
