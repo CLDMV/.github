@@ -18,27 +18,38 @@ const noValue = /^(?:-s|--silent|-q|--quiet|--if-present|--ignore-scripts|--no-b
 const takesValue = /^(?:--loglevel)$/;
 
 const unquote = (token) => token.replace(/^(['"])(.*)\1$/, "$2");
+// A script name this check can be sure of: no shell expansion, globbing or
+// quoting left in it.
+const plainName = /^[A-Za-z0-9@:._/+-]+$/;
+// Anything that makes a command line more than one simple command (chains,
+// pipes, background jobs, newlines, subshells, groups, command substitution).
+const compound = /[\n\r;&|(){}`]|\$\(/;
 
 /**
- * The npm script one command runs, when the command can only mean "run that
- * script" and fails outright if it's missing. Those forms are `npm run[-script]
- * [flags] <script>`, `npm test` / `npm t`, `pnpm run[-script] [flags]
- * <script>` and `pnpm test`, after any leading `env` and `NAME=value`
- * assignments. Everything else returns null and runs as written. That
- * includes `pnpm <x>`, `yarn <x>` and `yarn run <x>`, which fall back to a
- * package binary when there's no script, a command aimed at another workspace
- * package (`-w`, `-ws`, `--filter`, `--prefix`, ...), and an unknown flag
- * before the name.
- * @param {string} command - a single command, no `&&` / `;` / `|`
+ * The npm script a single, plain command runs, when it can only mean "run
+ * that script" and fails outright if the script is missing:
+ * `npm run[-script] [flags] <script>`, `npm test` / `npm t`,
+ * `pnpm run[-script] [flags] <script>` or `pnpm test`, after any leading
+ * `env` and `NAME=value` assignments. Everything else returns null and runs
+ * as written: pnpm / yarn shorthands and `yarn run` (they fall back to a
+ * package binary), a command aimed at another workspace package (`-w`,
+ * `-ws`, `--filter`, `--prefix`, ... or an `npm_config_*` assignment), an
+ * unknown flag before the name, and a name with any shell expansion in it.
+ * @param {string} command - a single command
  * @returns {string|null}
  */
 function scriptOf(command) {
 	let rest = String(command || "").trim();
-	const assignment = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/;
+	const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(?:"[^"]*"|'[^']*'|\S*)\s+/;
 	for (;;) {
-		if (/^env\s+/.test(rest)) rest = rest.replace(/^env\s+/, "");
-		else if (assignment.test(rest)) rest = rest.replace(assignment, "");
-		else break;
+		if (/^env\s+/.test(rest)) {
+			rest = rest.replace(/^env\s+/, "");
+			continue;
+		}
+		const match = rest.match(assignment);
+		if (!match) break;
+		if (/^npm_config_/i.test(match[1])) return null;
+		rest = rest.slice(match[0].length);
 	}
 	const tokens = rest.split(/\s+/).filter(Boolean).map(unquote);
 	const [tool, verb, ...args] = tokens;
@@ -54,27 +65,25 @@ function scriptOf(command) {
 		}
 		if (noValue.test(args[i]) || /^--loglevel=/.test(args[i])) continue;
 		if (args[i].startsWith("-")) return null;
-		return args[i];
+		return plainName.test(args[i]) ? args[i] : null;
 	}
 	return null;
 }
 
 /**
- * Every npm script a command line runs, one per command in a `&&` / `||` /
- * `;` / `|` chain; commands that aren't plain script runs are left out. A
- * `cd` / `pushd` / `popd` moves later commands to another package.json, so
- * nothing from that point on is checked.
+ * The npm script a command line runs, as a list of at most one: only a
+ * single plain command is checked. A compound command line (chains, pipes,
+ * newlines, subshells, groups, command substitution) returns [] and runs as
+ * written, because a `cd` or a subshell anywhere in it can move the script
+ * to another package.json.
  * @param {string} command
  * @returns {string[]}
  */
 export function scriptNames(command) {
-	const names = [];
-	for (const part of String(command || "").split(/\s*(?:&&|\|\||;|\|)\s*/)) {
-		if (/^(?:cd|pushd|popd)(?:\s|$)/.test(part.trim())) break;
-		const name = scriptOf(part);
-		if (name) names.push(name);
-	}
-	return names;
+	const text = String(command || "");
+	if (compound.test(text)) return [];
+	const name = scriptOf(text);
+	return name ? [name] : [];
 }
 
 /**

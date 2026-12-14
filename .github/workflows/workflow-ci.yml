@@ -139,7 +139,7 @@ on:
                 required: false
                 type: string
                 default: ""
-                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or naming an npm script the root package.json doesn't have (`npm|pnpm|yarn run <script>`, `npm test`, `pnpm|yarn <script>`, checked for every command in a `&&` chain), skips the legs (a pass; a command aimed at another workspace package with -w, --filter or --prefix, or with an unknown flag before the name, runs as written), and the coverage job runs as it does without browser coverage."
+                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or a single plain `npm run <script>`, `npm test`, `pnpm run <script>` or `pnpm test` naming a script the root package.json doesn't have, skips the legs (a pass). Anything else runs as written: chains, newlines and subshells, pnpm/yarn shorthands and `yarn run`, workspace flags (-w, -ws, --filter, --prefix) or `npm_config_*` assignments, an unknown flag before the name, and a name with shell expansion in it, and the coverage job runs as it does without browser coverage."
             skip_browser_coverage:
                 required: false
                 type: boolean
