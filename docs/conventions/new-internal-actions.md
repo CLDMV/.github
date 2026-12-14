@@ -29,7 +29,8 @@ GitHub downloads every action a job names when the job starts, even when the ste
 - `pin-on-release-tag` (warning): a SHA pin whose path is on `v4` now. Flip it back to `@v4`.
 - `not-at-ref` (error): a reference to another tag or branch (`@next`, `@v4.55.0`) that doesn't have the path.
 - `unknown-ref` (error): a ref that isn't a tag, branch or commit in this repo.
-- `fetch-failed` (error, once per ref): the validator couldn't read the ref from `origin` (or GitHub, without an `origin` remote), so it couldn't check anything at that ref. Re-run it.
+- `input-not-on-ref` (warning): an input the working-tree copy of an action declares but the ref's copy doesn't. This repo's own runs ignore it until the release; pin a commit that has it if they need it.
+- `fetch-failed` (error, once per ref): the validator couldn't read the ref from `origin` (or from GitHub when `origin` isn't CLDMV/.github, such as a fork), so it couldn't check anything at that ref. Re-run it.
 
 The validator fetches what it needs into a scratch ref namespace and deletes it afterwards, so it never moves your local tags or branches, and it only fetches at depth 1 in a clone that's already shallow.
 

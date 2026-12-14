@@ -24,6 +24,8 @@
 //   - a depth-1, no-tags clone (CI's checkout) gets the same answers;
 //   - a full clone stays full, and its tags and refs are untouched;
 //   - an unreachable origin fails once, not once per line;
+//   - an origin that isn't CLDMV/.github (a fork) is ignored;
+//   - an input only the working-tree copy of an action declares warns;
 //   - without an origin remote, the fallback URL is used;
 //   - outside a git checkout the check is skipped with a notice.
 
@@ -102,12 +104,13 @@ const run = (repo, stepUses = [], jobUses = [], env = {}) => {
 	write(repo, ".github/workflows/caller.yml", text);
 	const res = spawnSync(process.execPath, [script], {
 		encoding: "utf8",
-		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: repo, GITHUB_STEP_SUMMARY: "", ...env }
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: repo, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "", ...env }
 	});
 	return { code: res.status, out: `${res.stdout}\n${res.stderr}` };
 };
 
-// Full clone: origin = upstream, like a developer's checkout.
+// Full clone: origin = upstream (standing in for CLDMV/.github through
+// VALIDATE_ACTION_REFS_SELF_URL), like a developer's checkout.
 const full = tmp("full");
 git(full, "clone", "-q", upstreamUrl, ".");
 
@@ -176,6 +179,21 @@ console.log("checkout state:");
 	ok("no scratch refs are left", git(full, "for-each-ref", "refs/validate-action-refs") === "");
 }
 {
+	// A commit the full clone doesn't have yet, so a real fetch happens.
+	write(upstream, ".github/actions/later/action.yml", action("later"));
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "C");
+	const shaC = git(upstream, "rev-parse", "HEAD");
+	write(full, ".github/actions/later/action.yml", action("later"));
+	const r = run(full, [`CLDMV/.github/.github/actions/later@${shaC}`]);
+	ok("a pin to a commit the clone lacks is fetched and passes", r.code === 0, r.out);
+	ok("the full clone is still full after that fetch", git(full, "rev-parse", "--is-shallow-repository") === "false");
+	ok("no scratch refs are left after it", git(full, "for-each-ref", "refs/validate-action-refs") === "");
+	ok("v4 hasn't moved", git(full, "rev-parse", "v4^{commit}") === shaA);
+	fs.rmSync(path.join(full, ".github/actions/later"), { recursive: true, force: true });
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+{
 	// Origin's v4 moves to B; the clone's own v4 tag is still A.
 	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaB);
 	const r = run(full, ["CLDMV/.github/.github/actions/new@v4"]);
@@ -195,6 +213,8 @@ console.log("CI checkout (depth 1, no tags):");
 	ok("a path the v4 tag has passes", r.code === 0, r.out);
 	r = run(ci, [`CLDMV/.github/.github/actions/old@${shaA}`]);
 	ok("a pin to an older commit resolves and warns", r.code === 0 && /pin-on-release-tag/.test(r.out), r.out);
+	ok("no scratch refs are left", git(ci, "for-each-ref", "refs/validate-action-refs") === "");
+	ok("still shallow", git(ci, "rev-parse", "--is-shallow-repository") === "true");
 	fs.rmSync(ci, { recursive: true, force: true });
 }
 
@@ -202,12 +222,50 @@ console.log("unreachable origin:");
 {
 	const cut = tmp("cut");
 	git(cut, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
-	git(cut, "remote", "set-url", "origin", path.join(cut, "does-not-exist"));
-	const r = run(cut, ["CLDMV/.github/.github/actions/old@v4", "CLDMV/.github/.github/actions/new@v4"]);
+	const gone = path.join(cut, "does-not-exist");
+	git(cut, "remote", "set-url", "origin", gone);
+	const r = run(cut, ["CLDMV/.github/.github/actions/old@v4", "CLDMV/.github/.github/actions/new@v4"], [], {
+		VALIDATE_ACTION_REFS_SELF_URL: gone
+	});
 	const errors = r.out.match(/::error .*/g) || [];
 	ok("fails", r.code === 1, r.out);
 	ok("with one fetch-failed finding for the ref", errors.length === 1 && /fetch-failed/.test(errors[0]), r.out);
 	fs.rmSync(cut, { recursive: true, force: true });
+}
+
+console.log("origin isn't CLDMV/.github:");
+{
+	// A fork whose own v4 already points at B. Its v4 doesn't count: refs come
+	// from the real repo (upstream here), where v4 is still A.
+	const fork = tmp("fork");
+	git(fork, "clone", "-q", upstreamUrl, ".");
+	git(fork, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaB);
+	const mine = tmp("mine");
+	git(mine, "clone", "-q", "--depth=1", "--no-tags", `file://${fork}`, ".");
+	const r = run(mine, ["CLDMV/.github/.github/actions/new@v4"]);
+	ok("reads v4 from CLDMV/.github, not the fork", r.code === 1 && /not-on-release-tag/.test(r.out), r.out);
+	fs.rmSync(mine, { recursive: true, force: true });
+	fs.rmSync(fork, { recursive: true, force: true });
+}
+
+console.log("inputs:");
+{
+	// The working tree adds an input to an action v4 already has.
+	const withInput = action("old").replace("runs:", "inputs:\n  extra:\n    description: new\nruns:");
+	write(full, ".github/actions/old/action.yml", withInput);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@v4\n        with:\n          extra: yes\n"
+	);
+	const res = spawnSync(process.execPath, [script], {
+		encoding: "utf8",
+		env: { ...gitEnv, VALIDATE_ACTION_REFS_ROOT: full, VALIDATE_ACTION_REFS_SELF_URL: upstreamUrl, GITHUB_STEP_SUMMARY: "" }
+	});
+	const out = `${res.stdout}\n${res.stderr}`;
+	ok("an input v4's copy doesn't declare passes", res.status === 0, out);
+	ok("with an input-not-on-ref warning", /::warning .*\[input-not-on-ref\].*extra/.test(out), out);
+	write(full, ".github/actions/old/action.yml", action("old"));
 }
 
 console.log("no origin remote:");

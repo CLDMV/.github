@@ -326,7 +326,7 @@ jobs:
                       exit 1
                   fi
 
-            - name: Validate action refs (input names + remote versions)
+            - name: Validate action refs (input names, remote versions, self-references)
               id: actionrefs
               if: always()
               continue-on-error: true

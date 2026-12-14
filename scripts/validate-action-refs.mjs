@@ -2,7 +2,7 @@
 /**
  * @fileoverview Validator for GitHub Actions workflow / action references.
  *
- * Catches two classes of bug that `actionlint` and pure YAML parsing miss:
+ * Catches three classes of bug that `actionlint` and pure YAML parsing miss:
  *
  * 1. **Invalid local action inputs** — when a workflow or composite action
  *    uses another local action (under .github/actions/) and passes an input
@@ -144,7 +144,12 @@ function resolveRef(uses, _) {
 /** Parse an action.yml's declared input names. Returns Set<string>. */
 function declaredInputs(actionYmlPath) {
 	if (!existsSync(actionYmlPath)) return null;
-	const lines = readFileSync(actionYmlPath, "utf8").split("\n");
+	return declaredInputsIn(readFileSync(actionYmlPath, "utf8"));
+}
+
+/** Parse the declared input names out of action.yml text. Returns Set<string>. */
+function declaredInputsIn(text) {
+	const lines = text.split("\n");
 	const inputs = new Set();
 	let inInputs = false;
 	let inputsIndent = -1;
@@ -209,15 +214,31 @@ const tryGit = (args) => {
 };
 
 const IN_GIT = tryGit(["rev-parse", "--is-inside-work-tree"]) === "true";
-const HAS_ORIGIN = IN_GIT && tryGit(["remote", "get-url", "origin"]) !== null;
 const SHALLOW = IN_GIT && tryGit(["rev-parse", "--is-shallow-repository"]) === "true";
-// Where refs are read from: origin, or GitHub when there's no origin remote.
-// VALIDATE_ACTION_REFS_SELF_URL overrides the GitHub URL (the tests use it).
-const REMOTE = HAS_ORIGIN ? "origin" : process.env.VALIDATE_ACTION_REFS_SELF_URL || `https://github.com/${SELF_REPO}.git`;
+// Where refs are read from: origin when it is CLDMV/.github (https or ssh),
+// else GitHub, so a fork's or mirror's stale tags never count.
+// VALIDATE_ACTION_REFS_SELF_URL overrides the GitHub URL (the tests use it);
+// an origin with exactly that URL counts as CLDMV/.github too.
+const SELF_URL = process.env.VALIDATE_ACTION_REFS_SELF_URL || `https://github.com/${SELF_REPO}.git`;
+const ORIGIN_URL = IN_GIT ? tryGit(["remote", "get-url", "origin"]) : null;
+const ORIGIN_IS_SELF = ORIGIN_URL !== null && (ORIGIN_URL === SELF_URL || /(^|[/:])cldmv\/\.github(\.git)?\/?$/i.test(ORIGIN_URL));
+const REMOTE = ORIGIN_IS_SELF ? "origin" : SELF_URL;
 // Fetched commits land under this namespace and are deleted after the run,
 // so the checkout's own tags and branches are never touched.
 const SCRATCH_NS = "refs/validate-action-refs";
 const scratchRefs = [];
+// Drop the scratch refs however the run ends (the fetched objects stay until
+// the next gc).
+const dropScratchRefs = () => {
+	while (scratchRefs.length) tryGit(["update-ref", "-d", scratchRefs.pop()]);
+};
+process.on("exit", dropScratchRefs);
+for (const [signal, code] of [
+	["SIGINT", 130],
+	["SIGTERM", 143]
+]) {
+	process.on(signal, () => process.exit(code));
+}
 
 /** Make sure `sha` is in this checkout, fetching it from REMOTE (depth 1 only in a clone that's shallow already). */
 function haveCommit(sha) {
@@ -247,9 +268,9 @@ const resolvedRefs = new Map();
 /**
  * Resolve a self-reference's `@ref` to a commit in this checkout:
  * { sha } when found, { missing } when the ref doesn't exist, { error } when
- * REMOTE couldn't be read. Names are always read from REMOTE (CI checks out
- * one commit with no tags, and a local v4 tag can be stale), except without
- * an origin remote, where a local tag or branch wins.
+ * REMOTE couldn't be read. Tag and branch names are always read from REMOTE,
+ * never from local tags (CI checks out one commit with no tags, and a local
+ * v4 tag can be stale).
  */
 function resolveSelfRef(ref) {
 	if (resolvedRefs.has(ref)) return resolvedRefs.get(ref);
@@ -258,19 +279,21 @@ function resolveSelfRef(ref) {
 		if (haveCommit(ref)) result = { sha: ref };
 		else result = tryGit(["ls-remote", REMOTE, "HEAD"]) === null ? { error: true } : { missing: true };
 	} else {
-		const local = HAS_ORIGIN
-			? null
-			: (tryGit(["rev-parse", "-q", "--verify", `refs/tags/${ref}^{commit}`]) ??
-				tryGit(["rev-parse", "-q", "--verify", `refs/heads/${ref}^{commit}`]));
-		if (local) result = { sha: local };
-		else {
-			const remote = remoteRef(ref);
-			if (!remote.sha) result = remote;
-			else result = haveCommit(remote.sha) ? { sha: remote.sha } : { error: true };
-		}
+		const remote = remoteRef(ref);
+		if (!remote.sha) result = remote;
+		else result = haveCommit(remote.sha) ? { sha: remote.sha } : { error: true };
 	}
 	resolvedRefs.set(ref, result);
 	return result;
+}
+
+/** The referenced action's action.yml text at `commit`, or null. */
+function actionTextAt(commit, self) {
+	for (const name of ["action.yml", "action.yaml"]) {
+		const text = tryGit(["show", `${commit}:${self.path}/${name}`]);
+		if (text !== null) return text;
+	}
+	return null;
 }
 
 /** Does `commit` hold the referenced action (action.yml / action.yaml) or workflow file? */
@@ -334,7 +357,25 @@ for (const file of files) {
 					message = `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet, so this repo's own runs fail at job setup until a release moves ${at}. Pin it to a next commit SHA that has it, and switch back to @${at} after the release. See ${PIN_NOTE}`;
 				}
 				findings.push({ kind, file: rel, line: block.line, message });
-			} else if (SHA_RE.test(at)) {
+			} else {
+				// The ref's copy of an action is what this repo's own runs get,
+				// so an input only the working-tree copy declares is ignored
+				// there (GitHub warns "Unexpected input") until the release.
+				if (ref.self.kind === "action") {
+					const atRef = declaredInputsIn(actionTextAt(resolved.sha, ref.self) ?? "");
+					for (const [name, inpLine] of Object.entries(block.inputs)) {
+						if (!atRef.has(name) && existsSync(ref.local) && declaredInputs(ref.local).has(name)) {
+							warnings.push({
+								kind: "input-not-on-ref",
+								file: rel,
+								line: inpLine,
+								message: `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the action, so this repo's own runs ignore it until a release moves ${at}. Pin a commit that has it if those runs need it. See ${PIN_NOTE}`
+							});
+						}
+					}
+				}
+			}
+			if (resolved.sha && SHA_RE.test(at) && commitHas(resolved.sha, ref.self)) {
 				const release = resolveSelfRef(RELEASE_TAG);
 				if (release.sha && commitHas(release.sha, ref.self)) {
 					warnings.push({
@@ -388,9 +429,6 @@ for (const file of files) {
 		}
 	}
 }
-
-// Drop the scratch refs; the fetched objects stay until the next gc.
-for (const scratch of scratchRefs) tryGit(["update-ref", "-d", scratch]);
 
 // ---- report ----------------------------------------------------------------
 
