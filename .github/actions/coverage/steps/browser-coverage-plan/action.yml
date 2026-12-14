@@ -17,6 +17,10 @@ inputs:
     description: "skip_browser_coverage as given (true/false)."
     required: false
     default: "false"
+  package_manager:
+    description: "workflow-ci.yml's package_manager input (auto, npm, yarn or pnpm), resolved the same way the legs resolve it."
+    required: false
+    default: "auto"
   skip_variable:
     description: "The repo's CLDMV_SKIP_BROWSER_COVERAGE Actions variable (1/true skips)."
     required: false

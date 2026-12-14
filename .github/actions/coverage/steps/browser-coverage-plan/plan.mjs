@@ -38,7 +38,7 @@ const compound = /[\n\r;&|(){}`]|\$\(/;
  * @param {string} command - a single command
  * @returns {string|null}
  */
-function scriptOf(command) {
+function scriptOf(command, context = {}) {
 	let rest = String(command || "").trim();
 	const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(?:"[^"]*"|'[^']*'|\S*)\s+/;
 	for (;;) {
@@ -54,6 +54,10 @@ function scriptOf(command) {
 	const tokens = rest.split(/\s+/).filter(Boolean).map(unquote);
 	const [tool, verb, ...args] = tokens;
 	if (!["npm", "pnpm"].includes(tool) || !verb) return null;
+	// CI runs a leading `npm` through the repo's package manager; under yarn
+	// that is `yarn run`, which falls back to a package binary. A root .npmrc
+	// can also move npm to another package (workspace / workspaces / prefix).
+	if (tool === "npm" && (context.packageManager === "yarn" || context.npmrcMoves)) return null;
 	if (tokens.some((token) => otherPackage.test(token))) return null;
 	if (verb === "test" || (tool === "npm" && verb === "t")) return "test";
 	if (verb !== "run" && verb !== "run-script") return null;
@@ -65,7 +69,12 @@ function scriptOf(command) {
 		}
 		if (noValue.test(args[i]) || /^--loglevel=/.test(args[i])) continue;
 		if (args[i].startsWith("-")) return null;
-		return plainName.test(args[i]) ? args[i] : null;
+		const name = args[i];
+		// A /regex/ selector (pnpm) and the names npm and pnpm can run with no
+		// script (start falls back to `node server.js`, restart to stop and
+		// start, env prints the environment) can't be checked against scripts.
+		if (!plainName.test(name) || /^\/.*\/$/.test(name) || ["start", "restart", "stop", "env"].includes(name)) return null;
+		return name;
 	}
 	return null;
 }
@@ -79,10 +88,10 @@ function scriptOf(command) {
  * @param {string} command
  * @returns {string[]}
  */
-export function scriptNames(command) {
+export function scriptNames(command, context = {}) {
 	const text = String(command || "");
 	if (compound.test(text)) return [];
-	const name = scriptOf(text);
+	const name = scriptOf(text, context);
 	return name ? [name] : [];
 }
 
@@ -91,8 +100,8 @@ export function scriptNames(command) {
  * @param {string} command
  * @returns {string|null}
  */
-export function scriptName(command) {
-	return scriptNames(command)[0] ?? null;
+export function scriptName(command, context = {}) {
+	return scriptNames(command, context)[0] ?? null;
 }
 
 // Matches the job `if:` in workflow-ci.yml, which skips on 1 or true.
@@ -105,10 +114,12 @@ const truthy = (value) => ["1", "true"].includes(String(value || "").trim().toLo
  * @param {string} options.mergeCommand - coverage_merge_command
  * @param {string|boolean} options.skip - skip_browser_coverage
  * @param {string} options.skipVariable - CLDMV_SKIP_BROWSER_COVERAGE
- * @param {Record<string,string>|null} options.scripts - package.json scripts, null when there is no package.json
+ * @param {Record<string,string>|null|(() => Record<string,string>|null)} options.scripts - package.json scripts (or a function returning them), null when there is no package.json
+ * @param {string} [options.packageManager] - the resolved package manager (npm, pnpm or yarn)
+ * @param {string} [options.npmrc] - the root .npmrc contents, if any
  * @returns {{run: boolean, browsers: string[], skipMerge: boolean, notice?: string, warning?: string, error?: string}}
  */
-export function plan({ browsers, command, mergeCommand, skip, skipVariable, scripts }) {
+export function plan({ browsers, command, mergeCommand, skip, skipVariable, scripts, packageManager = "npm", npmrc = "" }) {
 	const skipped = (message, level = "notice") => ({ run: false, browsers: [], skipMerge: true, [level]: message });
 	const raw = String(browsers || "").trim();
 
@@ -145,11 +156,18 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 
 	// package.json is read only from here on, so a skip never depends on it.
 	const readScripts = typeof scripts === "function" ? scripts : () => scripts;
+	const context = {
+		packageManager,
+		npmrcMoves: /^\s*(?:workspaces?|prefix|include-workspace-root)\s*=/im.test(String(npmrc || ""))
+	};
 	const missing = (cmd) => {
-		const names = scriptNames(cmd);
+		const names = scriptNames(cmd, context);
 		if (names.length === 0) return null;
 		const found = readScripts();
-		return names.find((name) => !(found && Object.hasOwn(found, name))) ?? null;
+		// No package.json (or a package.yaml / package.json5 manifest): the
+		// scripts are unknown, so the command runs as written.
+		if (!found) return null;
+		return names.find((name) => !Object.hasOwn(found, name)) ?? null;
 	};
 	if (!String(command || "").trim()) return skipped("browser_coverage_command is empty; skipping the browser coverage legs.");
 	const missingLeg = missing(command);

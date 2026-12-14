@@ -49,6 +49,12 @@ ok("command substitution runs as written", scriptNames("npm run $(echo cov)").le
 ok("a shell variable in the name runs as written", scriptName("npm run coverage:$COVERAGE_BROWSER") === null && scriptName("npm run coverage:${COVERAGE_BROWSER}") === null);
 ok("a glob in the name runs as written", scriptName("npm run cov:*") === null);
 ok("a shell variable in an assignment is fine", scriptName("ENGINES=$COVERAGE_BROWSER npm run cov") === "cov");
+ok("a /regex/ selector runs as written", scriptName("pnpm run /cov:browser/") === null);
+ok("start / restart / stop / env run as written", ["start", "restart", "stop", "env"].every((n) => scriptName(`npm run ${n}`) === null));
+ok("npm under yarn runs as written", scriptName("npm run vitest", { packageManager: "yarn" }) === null);
+ok("pnpm run under yarn is still checked", scriptName("pnpm run cov", { packageManager: "yarn" }) === "cov");
+ok("npm under pnpm is still checked", scriptName("npm run cov", { packageManager: "pnpm" }) === "cov");
+ok("an .npmrc that moves npm: run as written", scriptName("npm run cov", { npmrcMoves: true }) === null);
 ok("npm_config_* assignments run as written", scriptName("npm_config_workspace=web npm run cov") === null && scriptName("NPM_CONFIG_PREFIX=web npm test") === null);
 ok("pnpm / yarn shorthands can run a binary: run as written", scriptName("pnpm vitest run") === null && scriptName("yarn playwright test") === null);
 ok("yarn run can run a binary: run as written", scriptName("yarn run vitest --coverage") === null);
@@ -90,7 +96,7 @@ ok("empty command: skipped", !r.run && r.skipMerge && /browser_coverage_command 
 r = run({ command: "npm run coverage:nope" });
 ok("missing leg script: skipped", !r.run && r.skipMerge && /"coverage:nope"/.test(r.notice || ""));
 r = run({ scripts: null });
-ok("no package.json: npm-script command skipped", !r.run && r.skipMerge);
+ok("no package.json: scripts unknown, the command runs as written", r.run);
 r = run({ command: "npx vitest --browser $COVERAGE_BROWSER", scripts: null, mergeCommand: "node tools/merge.mjs" });
 ok("non-script commands run as written", r.run);
 r = run({ mergeCommand: "" });
@@ -113,6 +119,14 @@ r = run({ command: "pnpm vitest run --browser.name=$COVERAGE_BROWSER", scripts: 
 ok("a pnpm binary command with no matching script runs", r.run);
 r = run({ command: "cd packages/web && npm run coverage:browser", scripts: {}, mergeCommand: "node merge.mjs" });
 ok("a cd'd command isn't checked against the root package.json", r.run);
+r = run({ command: "npm run vitest", packageManager: "yarn", scripts: {} });
+ok("yarn repo: npm run <bin> runs (yarn falls back to the binary)", r.run);
+r = run({ command: "npm run vitest", mergeCommand: "npm run nyc", packageManager: "yarn", scripts: {} });
+ok("yarn repo: npm run <bin> for both commands runs", r.run);
+r = run({ npmrc: "workspace=packages/web\n", scripts: {} });
+ok(".npmrc workspace=: npm commands run as written", r.run);
+r = run({ npmrc: "registry=https://r.example\n", scripts: {} });
+ok("an unrelated .npmrc doesn't change the check", !r.run && /"coverage:browser"/.test(r.notice || ""));
 r = run({ command: "npm run coverage:browser && npm run coverage:gone" });
 ok("a chain isn't checked, so it runs (and fails loudly if broken)", r.run);
 r = run({ command: "npm run coverage:$COVERAGE_BROWSER", scripts: { "coverage:chromium": "x", "coverage:merge": "y" } });

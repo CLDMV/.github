@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { getInput, setOutputs } from "../../../common/common/core.mjs";
+import { resolvePackageManager } from "../../../npm/utilities/detect-package-manager/resolve.mjs";
 import { plan } from "./plan.mjs";
 
 // Read only when the plan reaches a script check, so a skip switch never
@@ -28,7 +29,11 @@ const result = plan({
 	mergeCommand: getInput("merge_command"),
 	skip: getInput("skip", { default: "false" }),
 	skipVariable: getInput("skip_variable"),
-	scripts: readScripts
+	scripts: readScripts,
+	// Resolved the same way the legs and the coverage job resolve it, since
+	// they rewrite a leading `npm` to it.
+	packageManager: resolvePackageManager(getInput("package_manager", { default: "auto" })),
+	npmrc: existsSync(".npmrc") ? readFileSync(".npmrc", "utf8") : ""
 });
 
 if (result.error) {

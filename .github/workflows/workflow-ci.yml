@@ -139,7 +139,7 @@ on:
                 required: false
                 type: string
                 default: ""
-                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or a single plain `npm run <script>`, `npm test`, `pnpm run <script>` or `pnpm test` naming a script the root package.json doesn't have, skips the legs (a pass). Anything else runs as written: chains, newlines and subshells, pnpm/yarn shorthands and `yarn run`, workspace flags (-w, -ws, --filter, --prefix) or `npm_config_*` assignments, an unknown flag before the name, and a name with shell expansion in it, and the coverage job runs as it does without browser coverage."
+                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or a single plain `npm run <script>`, `npm test`, `pnpm run <script>` or `pnpm test` naming a script the root package.json doesn't have, skips the legs (a pass). Anything else runs as written: chains, newlines and subshells, pnpm/yarn shorthands and `yarn run`, workspace flags (-w, -ws, --filter, --prefix) or `npm_config_*` assignments, an unknown flag before the name, a name with shell expansion in it, pnpm /regex/ selectors, start/restart/stop/env, and npm commands in a yarn repo or under an .npmrc that moves npm, and the coverage job runs as it does without browser coverage."
             skip_browser_coverage:
                 required: false
                 type: boolean
@@ -807,13 +807,18 @@ jobs:
             browsers: ${{ steps.plan.outputs.browsers }}
             skip_merge: ${{ steps.plan.outputs.skip_merge }}
         steps:
-            # Only package.json is needed, to see whether the commands name
-            # scripts the repo has.
+            # Only what the script check reads: package.json, the files that
+            # decide the package manager, and .npmrc.
             - name: Checkout package.json
               uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
               with:
                   persist-credentials: "false"
-                  sparse-checkout: package.json
+                  sparse-checkout: |
+                      /package.json
+                      /pnpm-lock.yaml
+                      /pnpm-workspace.yaml
+                      /yarn.lock
+                      /.npmrc
                   sparse-checkout-cone-mode: "false"
 
             - name: Plan browser coverage
@@ -823,6 +828,7 @@ jobs:
                   browsers: ${{ inputs.browser_coverage_browsers }}
                   command: ${{ inputs.browser_coverage_command }}
                   merge_command: ${{ inputs.coverage_merge_command }}
+                  package_manager: ${{ inputs.package_manager }}
                   skip: ${{ inputs.skip_browser_coverage }}
                   skip_variable: ${{ vars.CLDMV_SKIP_BROWSER_COVERAGE }}
 
