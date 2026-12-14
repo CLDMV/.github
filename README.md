@@ -4,18 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.55.0 (December 2026)
+### Latest: v4.56.0 (December 2026)
 
-- **Browser coverage, one job per browser** — list browsers in `browser_coverage_browsers` and each gets its own coverage job; the coverage job waits for them and runs `coverage_merge_command` so the badge and PR block show the merged result. It skips itself, and coverage runs as before, with `skip_browser_coverage`, `CLDMV_SKIP_BROWSER_COVERAGE` or no command to run. Off by default.
-- **Deferred issues stay open** — the stale sweep skips issues labelled `release: deferred`, like `pinned`.
-- [View full v4.55.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.55.0.md)
+- **Shard long Node test and coverage runs** — set `test_shards` / `coverage_shards` and each Node version's tests, or the coverage run, split across that many jobs with `@cldmv/vitest-runner` 2.2.0's `--shard=k/n`. A `🧩 Test Shards` job fails on any failed or missing shard, and the coverage job merges the shards, so thresholds, the badge and the PR block come from the merged coverage. Off by default.
+- [View full v4.56.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md)
 
 ### Recent Releases
 
+- **v4.55.0** (December 2026) — browser coverage as one job per browser, merged into the coverage badge, and the stale sweep leaves `release: deferred` issues open ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.55.0.md))
 - **v4.54.0** (December 2026) — an optional Python test job in `workflow-ci.yml`, and `release: blocker` / `release: deferred` triage labels ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md))
 - **v4.53.0** (December 2026) — the coverage badge job accepts vitest-runner 2.0's version 2 coverage index, plus dev-dependency and docs-gem security patches ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md))
 - **v4.52.1** (December 2026) — a failed coverage badge job can be re-run on its own, and `mark-implemented-dev.yml` is documented as part of every v4 repo ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.1.md))
-- **v4.52.0** (December 2026) — a read-only CLA check for fork pull requests, and `pull_request_target` workflows skip forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.52.0.md))
 
 ## 📋 Quick Start
 
