@@ -88,8 +88,27 @@ export function blobsDir(dir) {
  * @returns {string}
  */
 export function lastCommand(cmd) {
-	const parts = String(cmd).split(/&&|\|\||;/);
-	return parts[parts.length - 1].trim();
+	// A backslash-newline joins lines; a newline ends a command, like ; does.
+	const parts = String(cmd)
+		.split("\\\n")
+		.join("")
+		.split(/&&|\|\||;|\n/);
+	let last = "";
+	for (let k = parts.length - 1; k >= 0 && !last; k--) last = trimShell(parts[k]);
+	return last;
+}
+
+/**
+ * Trims the whitespace bash splits words on (space and tab) from both ends.
+ * @param {string} text
+ * @returns {string}
+ */
+function trimShell(text) {
+	let a = 0;
+	let b = text.length;
+	while (a < b && (text[a] === " " || text[a] === "\t")) a++;
+	while (b > a && (text[b - 1] === " " || text[b - 1] === "\t")) b--;
+	return text.slice(a, b);
 }
 
 /**
@@ -97,7 +116,7 @@ export function lastCommand(cmd) {
  * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads
  * arguments before a `--` as its own config, so a script only sees the shard
  * flags after one. Only a plain `npm` after plain assignments is recognised:
- * `$'…'` values, `$(…)` / `${…}` values with spaces, and a quoted or escaped
+ * `$'…'` values containing `\\'`, `$(…)` / `${…}` values with spaces, and a quoted or escaped
  * `npm` word are read as not npm, so the flags go without `--`.
  * @param {string} cmd
  * @returns {boolean}
@@ -107,8 +126,8 @@ export function runsThroughNpm(cmd) {
 	// group over the assignments backtracks exponentially on some inputs.
 	const text = String(cmd);
 	const name = /[A-Za-z_][A-Za-z0-9_]*=/y;
-	// What bash splits words on (newline also ends a command).
-	const isSpace = (ch) => ch === " " || ch === "\t" || ch === "\n";
+	// What bash splits words on; newlines are command breaks, handled by lastCommand.
+	const isSpace = (ch) => ch === " " || ch === "\t";
 	let i = 0;
 	for (;;) {
 		name.lastIndex = i;

@@ -194,7 +194,21 @@ eq("runsThroughNpm: escaped quotes outside quotes don't open a quoted piece", ru
 eq("runsThroughNpm: no escapes inside single quotes", runsThroughNpm("A='a\\' npm test"), true);
 eq("runsThroughNpm: a carriage return doesn't split words", runsThroughNpm("A=1\rnpm test"), false);
 eq("runsThroughNpm: npm followed by a carriage return isn't npm", runsThroughNpm("A=1 npm\r"), false);
-eq("runsThroughNpm: a newline ends the assignment's command", runsThroughNpm("A=1\nnpm test"), true);
+eq("lastCommand: a newline ends a command", lastCommand("npm ci\nnode x"), "node x");
+eq("lastCommand: a trailing newline is skipped", lastCommand("node x\nnpm test\n"), "npm test");
+eq("lastCommand: a backslash-newline joins lines", lastCommand("A=1 \\\nnpm test"), "A=1 npm test");
+eq("lastCommand: a carriage return isn't trimmed", lastCommand("npm\r"), "npm\r");
+eq(
+	"npm ci then node on the next line gets no --",
+	runCommand({ command: "npm ci\nnode x", pm: "npm", index: 1, total: 2 }),
+	"npm ci\nnode x --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq(
+	"node then npm test on the next line gets --",
+	runCommand({ command: "node x\nnpm test", pm: "npm", index: 1, total: 2 }),
+	"node x\nnpm test -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq("runsThroughNpm: a newline isn't a word break", runsThroughNpm("npm\ntest"), false);
 eq("runsThroughNpm: a non-breaking space doesn't split words", runsThroughNpm("A=1\u00a0npm test"), false);
 eq("runsThroughNpm: npm followed by a non-breaking space isn't npm", runsThroughNpm("npm\u00a0test"), false);
 eq("runsThroughNpm: a quoted value with a space, then text", runsThroughNpm('A="x y"z npm test'), true);
