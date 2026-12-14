@@ -43,7 +43,7 @@
 //   - composites reached through ./, workflows with workflow_dispatch as
 //     well as workflow_call, and list-form triggers count as run-from-commit;
 //   - a pinned copy's own @v4 references (paths and inputs) and its own
-//     pins are checked;
+//     pins are checked, and an unreadable inner pin is fetch-failed;
 //   - another tag's inputs are checked against that tag's copies;
 //   - inputs to ./ reusable workflows, and inputs the working tree dropped
 //     from a reusable v4 still declares, are errors;
@@ -848,6 +848,38 @@ console.log("round 10:");
 	const r = runAsIs(full);
 	ok("inputs another tag's copies declare pass even if the working tree dropped them", r.code === 0 && !/invalid-input/.test(r.out), r.out);
 	git(upstream, "tag", "-d", "v4.0.0");
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+{
+	// The pinned copy of `outer` pins new@B, and B can't be fetched. That must
+	// fail as fetch-failed, not pass with nothing checked.
+	write(
+		upstream,
+		".github/actions/outer/action.yml",
+		`name: outer\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/new@${shaB}\n`
+	);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "O");
+	const shaO = git(upstream, "rev-parse", "HEAD");
+	const ci = tmp("ci-nested-fetch");
+	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
+	// The working-tree copy uses new@v4, so only the pinned copy names B.
+	write(
+		ci,
+		".github/actions/outer/action.yml",
+		"name: outer\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/new@v4\n"
+	);
+	const bin = tmp("bin");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(
+		bin,
+		"git",
+		`#!/bin/bash\nfor a in "$@"; do\n  case "$a" in +${shaB}:*) echo "fatal: unable to access: Could not resolve host" >&2; exit 128 ;; esac\ndone\nexec ${realGit} "$@"\n`
+	);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	const r = run(ci, [`CLDMV/.github/.github/actions/outer@${shaO}`], [], { PATH: `${bin}:${process.env.PATH}` });
+	ok("an unreadable pin inside a pinned copy is fetch-failed", r.code === 1 && /\[fetch-failed\].*outer/.test(r.out), r.out);
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
 

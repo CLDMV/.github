@@ -540,6 +540,17 @@ function nestedProblems(commit, self, release, seen = new Set(), depth = 0) {
 		const pinned = resolveSelfRef(inner.self.ref);
 		if (pinned.sha && commitHas(pinned.sha, inner.self)) {
 			problems.push(...nestedProblems(pinned.sha, inner.self, release, seen, depth + 1));
+		} else if (pinned.error) {
+			// Unreadable: nothing past this pin could be checked, so it fails
+			// like any other unreadable ref (once per ref).
+			if (!fetchFailed.has(inner.self.ref)) {
+				fetchFailed.add(inner.self.ref);
+				problems.push({
+					kind: "fetch-failed",
+					fatal: true,
+					text: `${where}, whose ref couldn't be read from ${REMOTE}, so nothing at it was checked`
+				});
+			}
 		} else if (pinned.sha || pinned.missing) {
 			problems.push({
 				kind: "nested-bad-pin",
