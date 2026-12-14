@@ -301,7 +301,9 @@ jobs:
             # split each Node leg's tests and the coverage run across several
             # jobs. Each shard runs its command with --shard=k/n
             # --blobs-dir=shard-blobs appended (or fills in {shard} and
-            # {blobs_dir}). A 🧩 Test Shards job per Node version fails on any
+            # {blobs_dir}; a command ending in an operator, a comment, a
+            # pipe, a here-document or a compound command is refused, so use
+            # the placeholders there). A 🧩 Test Shards job per Node version fails on any
             # failed or missing shard, and the coverage job merges the coverage
             # shards (thresholds apply to the merged coverage only). Every
             # shard is a hosted job, so mind the org-wide runner pool.

@@ -84,29 +84,51 @@ export function blobsDir(dir) {
 
 /**
  * Reads a command line the way bash splits it into commands: `&&`, `||`, `;`,
- * `|`, `&` and newlines end a command outside quotes, a backslash-newline joins
- * lines (an escaped backslash before a newline doesn't), and `#` at the start
- * of a word starts a comment. One linear pass.
+ * `|`, `|&`, `&` and newlines end a command outside quotes and outside `$(…)`,
+ * `$((…))`, `${…}` and backticks. The `&` and `|` of a redirection (`2>&1`,
+ * `&>`, `>|`) don't. A backslash-newline joins lines (an escaped backslash
+ * before a newline doesn't), and an unescaped `#` at the start of a word
+ * starts a comment. One linear pass.
  * @param {string} cmd
- * @returns {{ last: string, operator: boolean, comment: boolean }} The last
- *   non-empty command; whether an operator follows it (`npm test &&`); whether
- *   the text ends inside a comment, where appended flags would be ignored.
+ * @returns {{ last: string, operator: boolean, comment: boolean, pipe: boolean, heredoc: boolean }}
+ *   The last non-empty command; whether an operator follows it (`npm test &&`);
+ *   whether the text ends inside a comment, where appended flags would be
+ *   ignored; whether the last command is fed by a pipe (`npm test | tee x`);
+ *   whether a here-document (`<<`) appears.
  */
 function scanCommands(cmd) {
 	const text = String(cmd);
 	let segment = "";
+	let escaped = false;
 	let last = "";
 	let quote = "";
+	let depth = 0;
+	let backtick = false;
 	let comment = false;
 	let operator = false;
-	const end = (isOperator) => {
+	let pipe = false;
+	let afterPipe = false;
+	let heredoc = false;
+	// The segment's last character, kept apart: indexing a string built with
+	// += makes V8 flatten it on every read, which turns the scan quadratic.
+	let prev = "";
+	const add = (chars, isEscaped = false) => {
+		segment += chars;
+		prev = chars[chars.length - 1];
+		escaped = isEscaped;
+	};
+	const end = (isOperator, isPipe = false) => {
 		const trimmed = trimShell(segment);
 		if (trimmed) {
 			last = trimmed;
 			operator = false;
+			pipe = afterPipe;
 		}
 		if (isOperator) operator = true;
+		afterPipe = isPipe;
 		segment = "";
+		prev = "";
+		escaped = false;
 	};
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
@@ -115,35 +137,68 @@ function scanCommands(cmd) {
 			comment = false;
 		}
 		if (quote === "'") {
-			segment += ch;
+			add(ch);
 			if (ch === "'") quote = "";
 			continue;
 		}
 		if (ch === "\\") {
 			if (text[i + 1] === "\n") i++;
 			else {
-				segment += ch + (text[i + 1] ?? "");
+				add(ch + (text[i + 1] ?? ""), true);
 				i++;
 			}
 			continue;
 		}
 		if (quote === '"') {
-			segment += ch;
+			add(ch);
 			if (ch === '"') quote = "";
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
-			segment += ch;
-		} else if (ch === "#" && (segment === "" || segment.endsWith(" ") || segment.endsWith("\t"))) comment = true;
+			add(ch);
+		} else if (ch === "`") {
+			backtick = !backtick;
+			add(ch);
+		} else if (ch === "$" && (text[i + 1] === "(" || text[i + 1] === "{")) {
+			depth++;
+			add(ch + text[i + 1]);
+			i++;
+		} else if (depth > 0 && (ch === "(" || ch === "{")) {
+			depth++;
+			add(ch);
+		} else if (depth > 0 && (ch === ")" || ch === "}")) {
+			depth--;
+			add(ch);
+		} else if (depth > 0 || backtick) add(ch);
+		else if (ch === "#" && (prev === "" || ((prev === " " || prev === "\t") && !escaped))) comment = true;
 		else if (ch === "\n") end(false);
-		else if (ch === ";" || ch === "&" || ch === "|") {
-			if ((ch === "&" || ch === "|") && text[i + 1] === ch) i++;
+		else if (ch === "<" && text[i + 1] === "<") {
+			// <<< is a here-string, on one line; << starts a here-document.
+			if (text[i + 2] === "<") {
+				add("<<<");
+				i += 2;
+			} else {
+				heredoc = true;
+				add("<<");
+				i++;
+			}
+		} else if (ch === "&" && (prev === ">" || prev === "<" || text[i + 1] === ">")) add(ch);
+		else if (ch === "|" && prev === ">") add(ch);
+		else if (ch === "&" && text[i + 1] === "&") {
+			i++;
 			end(true);
-		} else segment += ch;
+		} else if (ch === "|" && text[i + 1] === "|") {
+			i++;
+			end(true);
+		} else if (ch === "|") {
+			if (text[i + 1] === "&") i++;
+			end(true, true);
+		} else if (ch === ";" || ch === "&") end(true);
+		else add(ch);
 	}
 	end(false);
-	return { last, operator, comment };
+	return { last, operator, comment, pipe, heredoc };
 }
 
 /**
@@ -173,7 +228,8 @@ function trimShell(text) {
  * Whether a command runs through npm, past any leading `NAME=value`
  * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads
  * arguments before a `--` as its own config, so a script only sees the shard
- * flags after one. Only a plain `npm` after plain assignments is recognised:
+ * flags after one. `!`, `time`, `exec` and `command` in front are skipped.
+ * Only a plain `npm` after plain assignments is recognised:
  * `$'…'` values containing `\\'`, `$(…)` / `${…}` values with spaces, and a quoted or escaped
  * `npm` word are read as not npm, so the flags go without `--`.
  * @param {string} cmd
@@ -186,8 +242,25 @@ export function runsThroughNpm(cmd) {
 	const name = /[A-Za-z_][A-Za-z0-9_]*=/y;
 	// What bash splits words on; newlines are command breaks, handled by lastCommand.
 	const isSpace = (ch) => ch === " " || ch === "\t";
+	// `!`, `time [-p]`, `exec` and `command` run the next word as the command.
+	const skipWrappers = (at) => {
+		for (let moved = true; moved;) {
+			moved = false;
+			for (const word of ["!", "time -p", "time", "exec", "command"]) {
+				const next = at + word.length;
+				if (text.startsWith(word, at) && next < text.length && isSpace(text[next])) {
+					at = next;
+					while (at < text.length && isSpace(text[at])) at++;
+					moved = true;
+					break;
+				}
+			}
+		}
+		return at;
+	};
 	let i = 0;
 	for (;;) {
+		i = skipWrappers(i);
 		name.lastIndex = i;
 		if (!name.test(text)) break;
 		i = name.lastIndex;
@@ -255,11 +328,11 @@ export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR 
 	}
 	if (hasShard) return cmd.replaceAll("{shard}", shard).replaceAll("{blobs_dir}", folder);
 	const args = `--shard=${shard} --blobs-dir=${folder}`;
-	const { last, operator, comment } = scanCommands(cmd);
+	const { last, operator, comment, pipe, heredoc } = scanCommands(cmd);
 	const first = last.split(/[ \t]/, 1)[0];
-	if (operator || comment || ["fi", "done", "esac", "}", ")"].includes(first) || /^[({]/.test(last) || last.endsWith(")")) {
+	if (operator || comment || pipe || heredoc || ["fi", "done", "esac", "}", ")"].includes(first) || /^[({]/.test(last)) {
 		throw new TypeError(
-			"the shard flags are appended to the command, but it ends in an operator, a comment or a compound command; put {shard} and {blobs_dir} where they belong instead"
+			"the shard flags are appended to the command, but it ends in an operator, a comment, a pipe, a here-document or a compound command; put {shard} and {blobs_dir} where they belong instead"
 		);
 	}
 	return runsThroughNpm(last) && !/\s--(\s|$)/.test(last) ? `${cmd} -- ${args}` : `${cmd} ${args}`;

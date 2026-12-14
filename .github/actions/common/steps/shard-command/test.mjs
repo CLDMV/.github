@@ -201,6 +201,7 @@ eq("lastCommand: a newline inside double quotes isn't a break", lastCommand('A="
 eq("lastCommand: a newline inside single quotes isn't a break", lastCommand("A='x\ny' npm test"), "A='x\ny' npm test");
 eq("lastCommand: an escaped backslash before a newline isn't a continuation", lastCommand("echo a\\\\\nnpm test"), "npm test");
 eq("lastCommand: a pipe ends a command", lastCommand("npm test | tee out"), "tee out");
+eq("lastCommand: a redirect isn't a pipe", lastCommand("npm test >| out"), "npm test >| out");
 eq("lastCommand: a comment line is skipped", lastCommand("npm ci\n# then\nnpm test"), "npm test");
 eq("lastCommand: # inside a word isn't a comment", lastCommand("npm test --grep=a#b"), "npm test --grep=a#b");
 eq(
@@ -222,7 +223,49 @@ for (const command of [
 	throws(
 		`runCommand refuses ${JSON.stringify(command)}`,
 		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		/operator, a comment or a compound command/
+		/operator, a comment, a pipe, a here-document or a compound command/
+	);
+}
+for (const command of [
+	"npm test 2>&1",
+	"npm test >&2",
+	"npm test &> out.txt",
+	"npm test >| out.txt",
+	"NODE_ENV=test npm test 2>&1",
+	"cd . && npm test 2>&1",
+	"npm run test:$(echo x)",
+	"npm test -- --seed=$(echo 1)",
+	"npm test -- --x=$((1+1))",
+	"npm test -- --x=$(cat a | head -1)",
+	"npm test -- --x=`echo a;b`",
+	"npm test -- --x=${A:-b}",
+	"! npm test",
+	"time npm test",
+	"exec npm test",
+	"A=1 command npm test"
+]) {
+	eq(
+		`${JSON.stringify(command)} gets --`,
+		runCommand({ command, pm: "npm", index: 1, total: 2 }),
+		`${command}${command.includes(" -- ") ? "" : " --"} --shard=1/2 --blobs-dir=shard-blobs`
+	);
+}
+eq(
+	"runner $(echo --x) gets the flags",
+	runCommand({ command: "runner $(echo --x)", pm: "npm", index: 1, total: 2 }),
+	"runner $(echo --x) --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq("lastCommand: an escaped space before # isn't a comment", lastCommand("npm test \\ #x"), "npm test \\ #x");
+eq(
+	"a here-string isn't a here-document",
+	runCommand({ command: "npm test <<< x", pm: "npm", index: 1, total: 2 }),
+	"npm test <<< x -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+for (const command of ["npm test | tee out.txt", "npm test |& cat", "npm test <<EOF\nhi\nEOF"]) {
+	throws(
+		`runCommand refuses ${JSON.stringify(command)}`,
+		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
+		/a pipe, a here-document/
 	);
 }
 eq(
