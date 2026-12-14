@@ -298,6 +298,30 @@ ok(
 	[unsharded, sharded, check].every((t) => evaluate(jobIf(t), bt({ run_build_and_test: false, test_shards: 3 })) === false)
 );
 
+console.log("build-and-test composite");
+{
+	const composite = fs.readFileSync(path.join(here, "..", "actions", "npm", "jobs", "build-and-test", "action.yml"), "utf8");
+	const stepCond = (id) => composite.slice(composite.indexOf(`id: ${id}\n`)).match(/^\s+if: (.*)$/m)?.[1];
+	const restore = stepCond("build-cache");
+	const save = composite.slice(composite.indexOf("- name: Save build cache")).match(/^\s+if: (.*)$/m)?.[1];
+	const c = (shard) => ({ inputs: { "build-cache-paths": "dist", shard }, steps: { "build-cache": { outputs: { save: "true" } } } });
+	ok(
+		"every shard restores the build cache, so every shard sees the same tree",
+		["", "1", "2", "5"].every(
+			(k) =>
+				evaluate(restore.replace(/inputs\.build-cache-paths/g, "inputs.buildcachepaths"), {
+					...c(k),
+					inputs: { buildcachepaths: "dist", shard: k }
+				}) === true
+		)
+	);
+	ok(
+		"only an unsharded job or shard 1 saves the build cache",
+		evaluate(save, c("")) === true && evaluate(save, c("1")) === true && evaluate(save, c("2")) === false
+	);
+	ok("the build cache restore still comes before the tests", composite.indexOf("id: build-cache\n") < composite.indexOf("id: pre-tests"));
+}
+
 console.log("coverage reusables");
 for (const [name, text] of [
 	["reusable-coverage-badge", badgeReusable],

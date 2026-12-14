@@ -201,7 +201,10 @@ runs:
     # build, save right after it. A no-op when build-cache-paths is empty.
     - name: Restore build cache
       id: build-cache
-      if: inputs.build-cache-paths != '' && (inputs.shard == '' || inputs.shard == '1')
+      # Every shard restores it, so every shard's tests see the same tree
+      # (vitest-runner's check needs one file list); only shard 1 builds and
+      # saves it.
+      if: inputs.build-cache-paths != ''
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: restore
@@ -257,7 +260,7 @@ runs:
         environment: production
 
     - name: Save build cache
-      if: steps.build-cache.outputs.save == 'true'
+      if: steps.build-cache.outputs.save == 'true' && (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: save
