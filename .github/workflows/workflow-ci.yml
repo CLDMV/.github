@@ -139,7 +139,7 @@ on:
                 required: false
                 type: string
                 default: ""
-                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or an `npm|pnpm|yarn run <script>` naming a script package.json doesn't have, skips the legs (a pass), and the coverage job runs as it does without browser coverage."
+                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or an `npm|pnpm|yarn run <script>` (or `npm test`) naming a script the root package.json doesn't have, skips the legs (a pass; a command aimed at another workspace package with -w, --filter or --prefix runs as written), and the coverage job runs as it does without browser coverage."
             skip_browser_coverage:
                 required: false
                 type: boolean
@@ -765,7 +765,10 @@ jobs:
     # Browser coverage plan (#696). Runs only where a coverage job runs (the
     # coverage-badge and coverage-pr-comment conditions below) and only when
     # `browser_coverage_browsers` is set, so ordinary feature PRs and repos
-    # without browser coverage never start it. It decides, from the inputs,
+    # without browser coverage never start it. The skips the inputs already
+    # settle (no command, skip_browser_coverage, CLDMV_SKIP_BROWSER_COVERAGE)
+    # keep it from starting at all, so coverage never waits on it for them.
+    # Otherwise it decides, from the inputs,
     # CLDMV_SKIP_BROWSER_COVERAGE and the repo's package.json scripts, whether
     # the legs run (see actions/coverage/steps/browser-coverage-plan). A skip
     # is a pass: the legs are skipped and the coverage jobs run as before.
@@ -776,6 +779,11 @@ jobs:
             !cancelled() &&
             inputs.browser_coverage_browsers != '' &&
             inputs.browser_coverage_browsers != '[]' &&
+            inputs.browser_coverage_command != '' &&
+            !(inputs.skip_browser_coverage == true ||
+            inputs.skip_browser_coverage == 'true') &&
+            !(vars.CLDMV_SKIP_BROWSER_COVERAGE == '1' ||
+            vars.CLDMV_SKIP_BROWSER_COVERAGE == 'true') &&
             needs.sync-gate.outputs.is_master_sync != 'true' &&
             needs.paths-gate.outputs.docs_only != 'true' &&
             needs.paths-gate.outputs.no_node != 'true' &&
@@ -1149,11 +1157,12 @@ jobs:
             coverage_command: ${{ inputs.coverage_command }}
             # The browser coverage legs (#696) run in this workflow; the
             # reusable downloads their artifacts and fails on a failed leg.
-            # When the plan skipped them, the merge command is dropped too, so
-            # coverage runs exactly as it does without browser coverage. A
-            # failed plan (a malformed list) fails coverage the same way a
-            # failed leg does.
-            coverage_merge_command: ${{ needs.browser-coverage-plan.outputs.skip_merge != 'true' && inputs.coverage_merge_command || '' }}
+            # When browser coverage was asked for but skipped (by the plan, or
+            # by the plan job not starting because a skip was already known),
+            # the merge command is dropped too, so coverage runs exactly as it
+            # does without browser coverage. A failed plan (a malformed list)
+            # fails coverage the same way a failed leg does.
+            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result == 'skipped')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
             browser_coverage_result: ${{ needs.browser-coverage-plan.result == 'failure' && 'failure' || needs.browser-coverage.result }}
             skip_type_check: ${{ inputs.skip_type_check }}
@@ -1262,11 +1271,12 @@ jobs:
             coverage_command: ${{ inputs.coverage_command }}
             # The browser coverage legs (#696) run in this workflow; the
             # reusable downloads their artifacts and fails on a failed leg.
-            # When the plan skipped them, the merge command is dropped too, so
-            # coverage runs exactly as it does without browser coverage. A
-            # failed plan (a malformed list) fails coverage the same way a
-            # failed leg does.
-            coverage_merge_command: ${{ needs.browser-coverage-plan.outputs.skip_merge != 'true' && inputs.coverage_merge_command || '' }}
+            # When browser coverage was asked for but skipped (by the plan, or
+            # by the plan job not starting because a skip was already known),
+            # the merge command is dropped too, so coverage runs exactly as it
+            # does without browser coverage. A failed plan (a malformed list)
+            # fails coverage the same way a failed leg does.
+            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result == 'skipped')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
             browser_coverage_result: ${{ needs.browser-coverage-plan.result == 'failure' && 'failure' || needs.browser-coverage.result }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}

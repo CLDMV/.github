@@ -6,19 +6,46 @@
  * @module @cldmv/.github.actions.coverage.steps.browser-coverage-plan.plan
  */
 
+// Flags that point the package manager at another package. The script then
+// lives in that package's package.json, not the root one, so the command is
+// run as written instead of checked here.
+const otherPackage = /^(?:-w|--workspace(?:=.*)?|--workspaces|--filter(?:=.*)?|-F|-C|--prefix(?:=.*)?|--dir(?:=.*)?|--cwd(?:=.*)?|-r|--recursive)$/;
+// Flags that take a separate value, so the token after them isn't the script.
+const takesValue = /^(?:-w|--workspace|--filter|-F|-C|--prefix|--dir|--cwd|--loglevel)$/;
+
 /**
- * The npm script a command runs, if it is a plain `npm|pnpm|yarn run <script>`
- * after any leading `NAME=value` environment assignments. Anything else
- * (npx, node, a shell pipeline) returns null and is run as written.
+ * The npm script a command runs, when it is `npm|pnpm|yarn run[-script]
+ * [flags] <script>` or `npm test` / `npm t`, after any leading `env` and
+ * `NAME=value` assignments. Anything else (npx, node, a pnpm/yarn shorthand,
+ * a shell pipeline) returns null and is run as written. So does a command
+ * aimed at another workspace package (`-w`, `--filter`, `--prefix`, ...).
  * @param {string} command
  * @returns {string|null}
  */
 export function scriptName(command) {
 	let rest = String(command || "").trim();
 	const assignment = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/;
-	while (assignment.test(rest)) rest = rest.replace(assignment, "");
-	const match = rest.match(/^(?:npm|pnpm|yarn) run(?:-script)? ([^\s;&|]+)/);
-	return match ? match[1] : null;
+	for (;;) {
+		if (/^env\s+/.test(rest)) rest = rest.replace(/^env\s+/, "");
+		else if (assignment.test(rest)) rest = rest.replace(assignment, "");
+		else break;
+	}
+	// Only the first command of a chain or pipeline.
+	const tokens = rest.split(/\s*(?:&&|\|\||;|\|)\s*/)[0].split(/\s+/).filter(Boolean);
+	const [tool, verb, ...args] = tokens;
+	if (!["npm", "pnpm", "yarn"].includes(tool)) return null;
+	if (tokens.some((token) => otherPackage.test(token))) return null;
+	if (tool === "npm" && (verb === "test" || verb === "t") ) return "test";
+	if (verb !== "run" && verb !== "run-script") return null;
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === "--") return null;
+		if (args[i].startsWith("-")) {
+			if (takesValue.test(args[i])) i++;
+			continue;
+		}
+		return args[i];
+	}
+	return null;
 }
 
 const truthy = (value) => ["1", "true", "yes"].includes(String(value || "").trim().toLowerCase());
@@ -35,10 +62,19 @@ const truthy = (value) => ["1", "true", "yes"].includes(String(value || "").trim
  */
 export function plan({ browsers, command, mergeCommand, skip, skipVariable, scripts }) {
 	const skipped = (message, level = "notice") => ({ run: false, browsers: [], skipMerge: true, [level]: message });
+	const raw = String(browsers || "").trim();
+
+	// Browser coverage never asked for: the merge command, if any, still runs
+	// on its own.
+	if (raw === "" || /^\[\s*\]$/.test(raw)) return { run: false, browsers: [], skipMerge: false };
+
+	// The switches win over everything else, a malformed list included.
+	if (truthy(skip)) return skipped("skip_browser_coverage is set; skipping the browser coverage legs.");
+	if (truthy(skipVariable)) return skipped("CLDMV_SKIP_BROWSER_COVERAGE is set; skipping the browser coverage legs.");
 
 	let list;
 	try {
-		list = JSON.parse(String(browsers || "").trim() || "[]");
+		list = JSON.parse(raw);
 	} catch {
 		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers is not valid JSON: ${browsers}` };
 	}
@@ -50,16 +86,15 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 	if (bad) {
 		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers entry "${bad}" may only use letters, digits, ".", "_" and "-" (it names the job and the artifact).` };
 	}
-	// An empty list means browser coverage was never asked for: the merge
-	// command, if any, still runs on its own.
-	if (list.length === 0) return { run: false, browsers: [], skipMerge: false };
+	if (list.length === 0) return skipped("browser_coverage_browsers lists no browsers; skipping the browser coverage legs.");
 
-	if (truthy(skip)) return skipped("skip_browser_coverage is set; skipping the browser coverage legs.");
-	if (truthy(skipVariable)) return skipped("CLDMV_SKIP_BROWSER_COVERAGE is set; skipping the browser coverage legs.");
-
+	// package.json is read only from here on, so a skip never depends on it.
+	const readScripts = typeof scripts === "function" ? scripts : () => scripts;
 	const missing = (cmd) => {
 		const name = scriptName(cmd);
-		return name && !(scripts && Object.hasOwn(scripts, name)) ? name : null;
+		if (!name) return null;
+		const found = readScripts();
+		return found && Object.hasOwn(found, name) ? null : name;
 	};
 	if (!String(command || "").trim()) return skipped("browser_coverage_command is empty; skipping the browser coverage legs.");
 	const missingLeg = missing(command);

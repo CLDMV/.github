@@ -9,10 +9,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { getInput, setOutputs } from "../../../common/common/core.mjs";
 import { plan } from "./plan.mjs";
 
-let scripts = null;
-if (existsSync("package.json")) {
+// Read only when the plan reaches a script check, so a skip switch never
+// depends on package.json. A package.json that can't be parsed fails the
+// step there.
+function readScripts() {
+	if (!existsSync("package.json")) return null;
 	try {
-		scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts || {};
+		return JSON.parse(readFileSync("package.json", "utf8")).scripts || {};
 	} catch (error) {
 		console.log(`::error title=Browser coverage plan::package.json could not be parsed: ${error.message}`);
 		process.exit(1);
@@ -25,7 +28,7 @@ const result = plan({
 	mergeCommand: getInput("merge_command"),
 	skip: getInput("skip", { default: "false" }),
 	skipVariable: getInput("skip_variable"),
-	scripts
+	scripts: readScripts
 });
 
 if (result.error) {

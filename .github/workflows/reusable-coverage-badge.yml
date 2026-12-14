@@ -439,6 +439,9 @@ jobs:
               env:
                   SUMMARY_PATH: ${{ inputs.coverage_summary_path }}
                   INDEX_PATH: ${{ inputs.coverage_index_path }}
+                  # An index from a run whose browser legs failed or went
+                  # missing is incomplete, so it isn't published (#696).
+                  BROWSER_INCOMPLETE: ${{ steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
               run: |
                   mkdir -p "${RUNNER_TEMP}/summary"
                   if [ -f "$SUMMARY_PATH" ]; then
@@ -446,7 +449,9 @@ jobs:
                   else
                     echo "::notice::No coverage summary at $SUMMARY_PATH — the publish job will publish without data."
                   fi
-                  if [ -f "$INDEX_PATH" ]; then
+                  if [ "$BROWSER_INCOMPLETE" = "true" ]; then
+                    echo "::notice::Browser coverage is incomplete; the coverage index is not published for this run."
+                  elif [ -f "$INDEX_PATH" ]; then
                     cp "$INDEX_PATH" "${RUNNER_TEMP}/summary/coverage-index.json"
                   fi
 

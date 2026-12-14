@@ -62,9 +62,12 @@ const push = (inputs, needs = {}) => ({
 		enable_coverage_pr_comment: true,
 		default_branch: "master",
 		browser_coverage_browsers: "[]",
+		browser_coverage_command: "",
 		coverage_merge_command: "",
+		skip_browser_coverage: false,
 		...inputs
 	},
+	vars: {},
 	github: { event_name: "push", ref: "refs/heads/next", head_ref: "", repository: "CLDMV/x", event: {} },
 	needs: {
 		"sync-gate": { outputs: { is_master_sync: "false" } },
@@ -113,8 +116,24 @@ for (const [name, text] of [
 }
 
 console.log("browsers set");
-ctx = push({ browser_coverage_browsers: '["chromium"]', coverage_merge_command: "npm run m" });
+const wanted = { browser_coverage_browsers: '["chromium"]', browser_coverage_command: "npm run b", coverage_merge_command: "npm run m" };
+ctx = push(wanted);
 ok("the plan runs on a next push", evaluate(jobIf(plan), ctx) === true);
+
+console.log("skips the inputs already settle: the plan doesn't start, coverage runs as before");
+for (const [name, c] of [
+	["empty command", push({ ...wanted, browser_coverage_command: "" })],
+	["skip_browser_coverage: true", push({ ...wanted, skip_browser_coverage: true })],
+	["skip_browser_coverage: 'true'", push({ ...wanted, skip_browser_coverage: "true" })],
+	["CLDMV_SKIP_BROWSER_COVERAGE=1", { ...push(wanted), vars: { CLDMV_SKIP_BROWSER_COVERAGE: "1" } }],
+	["CLDMV_SKIP_BROWSER_COVERAGE=true", { ...push(wanted), vars: { CLDMV_SKIP_BROWSER_COVERAGE: "true" } }]
+]) {
+	ok(`${name}: the plan doesn't run`, evaluate(jobIf(plan), c) === false);
+	ok(`${name}: coverage still runs`, evaluate(jobIf(badge), c) === true);
+	ok(`${name}: the merge command is dropped`, evaluate(withValue(badge, "coverage_merge_command"), c) === "");
+	ok(`${name}: no browsers`, evaluate(withValue(comment, "browser_coverage_browsers"), c) === "[]");
+	ok(`${name}: not a failure`, evaluate(withValue(comment, "browser_coverage_result"), c) === "skipped");
+}
 ok(
 	"the plan doesn't run on a feature push",
 	evaluate(jobIf(plan), { ...ctx, github: { ...ctx.github, ref: "refs/heads/feat/x" } }) === false
@@ -140,6 +159,40 @@ ctx = planned({}, "failure", "skipped");
 ok("a failed plan fails coverage", evaluate(withValue(badge, "browser_coverage_result"), ctx) === "failure");
 ctx = planned({ run: "true", browsers: '["chromium"]', skip_merge: "false" }, "success", "failure");
 ok("a failed leg fails coverage", evaluate(withValue(comment, "browser_coverage_result"), ctx) === "failure");
+
+console.log("the plan runs exactly where a coverage job runs");
+{
+	let mismatches = 0;
+	for (const event of ["push", "pull_request"])
+		for (const ref of ["refs/heads/next", "refs/heads/hotfixes", "refs/heads/master", "refs/heads/feat/x", "refs/pull/1/merge"])
+			for (const headRef of ["", "next", "hotfixes", "feat/x"])
+				for (const fork of [false, true])
+					for (const badgeOn of [true, false, "true", "false"])
+						for (const commentOn of [true, false])
+							for (const gate of [
+								{},
+								{ "paths-gate": { outputs: { docs_only: "true", no_node: "false" } } },
+								{ "sync-gate": { outputs: { is_master_sync: "true" } } },
+								{ "commit-gate": { outputs: { should_skip: "true" } } }
+							]) {
+								const c = push({ ...wanted, enable_coverage_badge: badgeOn, enable_coverage_pr_comment: commentOn }, gate);
+								c.github = {
+									event_name: event,
+									ref,
+									head_ref: headRef,
+									repository: "CLDMV/x",
+									event: { pull_request: { head: { repo: { full_name: fork ? "someone/x" : "CLDMV/x" } } } }
+								};
+								const planRuns = evaluate(jobIf(plan), c);
+								const coverageRuns = evaluate(jobIf(badge), c) || evaluate(jobIf(comment), c);
+								if (planRuns !== coverageRuns) mismatches++;
+							}
+	ok(
+		"plan if == (coverage-badge if || coverage-pr-comment if) across events, refs and gates",
+		mismatches === 0,
+		`${mismatches} mismatch(es)`
+	);
+}
 
 if (failures) {
 	console.error(`\n${failures} failure(s)`);

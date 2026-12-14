@@ -31,6 +31,17 @@ ok("after env assignments", scriptName("A=1 B='x y' npm run cov -- --flag") === 
 ok("pnpm and yarn", scriptName("pnpm run a") === "a" && scriptName("yarn run b") === "b");
 ok("npx is not a script", scriptName("npx playwright test") === null);
 ok("empty is not a script", scriptName("") === null);
+ok("flags before the script name are skipped", scriptName("npm run -s cov") === "cov" && scriptName("npm run --silent cov") === "cov");
+ok("a flag with a value before the name", scriptName("npm run --loglevel warn cov") === "cov");
+ok("workspace flags: run as written", scriptName("npm run cov -w packages/web") === null);
+ok("--workspace=: run as written", scriptName("npm run --workspace=web cov") === null);
+ok("pnpm --filter: run as written", scriptName("pnpm run --filter web cov") === null);
+ok("--prefix: run as written", scriptName("npm --prefix web run cov") === null);
+ok("leading env is stripped", scriptName("env A=1 npm run cov") === "cov");
+ok("npm test / npm t", scriptName("npm test") === "test" && scriptName("npm t -- x") === "test");
+ok("run-script", scriptName("npm run-script cov") === "cov");
+ok("only the first command of a chain", scriptName("npm run a && npm run b") === "a");
+ok("a shorthand is run as written", scriptName("pnpm cov") === null && scriptName("yarn cov") === null);
 
 console.log("plan");
 let r = run({});
@@ -69,6 +80,20 @@ r = run({ mergeCommand: "" });
 ok("no merge command: skipped with a warning", !r.run && r.skipMerge && /coverage_merge_command is empty/.test(r.warning || ""));
 r = run({ mergeCommand: "npm run coverage:missing" });
 ok("missing merge script: skipped with a warning", !r.run && r.skipMerge && /"coverage:missing"/.test(r.warning || ""));
+r = run({ skip: "true", browsers: "not json" });
+ok("skip input wins over a malformed list", !r.run && r.skipMerge && !r.error);
+r = run({ skipVariable: "1", scripts: () => { throw new Error("package.json read"); } });
+ok("a skip never reads package.json", !r.run && r.skipMerge && !r.error);
+r = run({ command: "npm run -s coverage:browser" });
+ok("flagged leg command with a real script runs", r.run);
+r = run({ command: "npm run coverage:browser -w packages/web", scripts: {} });
+ok("workspace leg command runs as written", r.run === false && /"coverage:merge"/.test(r.warning || ""));
+r = run({ command: "npm run coverage:browser -w packages/web", scripts: {}, mergeCommand: "npm run coverage:merge -w packages/web" });
+ok("workspace commands both run as written", r.run);
+r = run({ browsers: '[" "]' });
+ok("a list of blanks skips", !r.run && r.skipMerge && !r.error);
+r = run({ scripts: () => scripts });
+ok("scripts may be read lazily", r.run);
 r = run({ command: "npm run toString" });
 ok("inherited object keys are not scripts", !r.run);
 
