@@ -1181,11 +1181,12 @@ jobs:
             # When browser coverage was asked for but skipped (by the plan, or
             # by the plan job not starting because a skip was already known),
             # the merge command is dropped too, so coverage runs exactly as it
-            # does without browser coverage. A failed plan (a malformed list)
-            # fails coverage the same way a failed leg does.
+            # does without browser coverage. A failed or cancelled plan (a
+            # malformed list, a lost runner) fails coverage the same way a
+            # failed leg does.
             coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result == 'skipped')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
-            browser_coverage_result: ${{ needs.browser-coverage-plan.result == 'failure' && 'failure' || needs.browser-coverage.result }}
+            browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
             skip_type_check: ${{ inputs.skip_type_check }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}
             badges_branch: ${{ inputs.badges_branch }}
@@ -1295,11 +1296,12 @@ jobs:
             # When browser coverage was asked for but skipped (by the plan, or
             # by the plan job not starting because a skip was already known),
             # the merge command is dropped too, so coverage runs exactly as it
-            # does without browser coverage. A failed plan (a malformed list)
-            # fails coverage the same way a failed leg does.
+            # does without browser coverage. A failed or cancelled plan (a
+            # malformed list, a lost runner) fails coverage the same way a
+            # failed leg does.
             coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result == 'skipped')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
-            browser_coverage_result: ${{ needs.browser-coverage-plan.result == 'failure' && 'failure' || needs.browser-coverage.result }}
+            browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}
             skip_type_check: ${{ inputs.skip_type_check }}
             debug: ${{ inputs.debug }}

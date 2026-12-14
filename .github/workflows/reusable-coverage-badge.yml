@@ -236,7 +236,7 @@ jobs:
         permissions:
             contents: read
         outputs:
-            tests-failed: ${{ steps.tests.outcome == 'failure' || steps.merge.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
+            tests-failed: ${{ steps.tests.outcome == 'failure' || steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
         steps:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
@@ -381,6 +381,7 @@ jobs:
             # matched or many. A leg that failed before uploading leaves its
             # folder missing; the check after the merge fails the job for it.
             - name: Download browser coverage
+              id: browser-download
               if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
@@ -450,7 +451,7 @@ jobs:
                   # An index from a run whose merge failed, or whose browser
                   # legs failed or went missing, is incomplete, so it isn't
                   # published (#696).
-                  BROWSER_INCOMPLETE: ${{ steps.merge.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
+                  BROWSER_INCOMPLETE: ${{ steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
               run: |
                   mkdir -p "${RUNNER_TEMP}/summary"
                   if [ -f "$SUMMARY_PATH" ]; then

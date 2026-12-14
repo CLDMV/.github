@@ -327,6 +327,7 @@ jobs:
             # matched or many. A leg that failed before uploading leaves its
             # folder missing; the check after the merge fails the job for it.
             - name: Download browser coverage
+              id: browser-download
               if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
