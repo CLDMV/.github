@@ -96,6 +96,21 @@ on:
                 default: false
 
             # ── Coverage badge options ──────────────────────────────────────────
+            coverage_merge_command:
+                description: "Optional command run after `coverage_command` (and after the browser coverage legs' output is downloaded to `./coverage-browser-<browser>/`) and before the summary is read. A failure fails this job and marks the result as tests failing."
+                required: false
+                type: string
+                default: ""
+            browser_coverage_browsers:
+                description: "JSON list of the browser coverage legs the caller ran (workflow-ci.yml's `browser-coverage` job). When non-empty, their `coverage-browser-<browser>` artifacts are downloaded to `./coverage-browser-<browser>/` after `coverage_command`. Default `[]`."
+                required: false
+                type: string
+                default: "[]"
+            browser_coverage_result:
+                description: "The caller's `browser-coverage` job result. `failure` or `cancelled` fails this job and marks the result as tests failing; anything else (success, skipped, empty) is fine."
+                required: false
+                type: string
+                default: ""
             coverage_summary_path:
                 description: "Repo-relative path to the coverage-summary.json produced by Jest / c8"
                 required: false
@@ -221,7 +236,7 @@ jobs:
         permissions:
             contents: read
         outputs:
-            tests-failed: ${{ steps.tests.outcome == 'failure' }}
+            tests-failed: ${{ steps.tests.outcome == 'failure' || steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
         steps:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
@@ -359,6 +374,66 @@ jobs:
                   echo "▶ $cmd"
                   eval "$cmd"
 
+            # ── 6b. Browser coverage legs + merge (#696) ────────────────────────
+            # The legs ran in the caller's `browser-coverage` job. Each
+            # artifact carries its own `coverage-browser-<browser>/` folder, so
+            # merging them into `.` puts every leg in its own folder whether one
+            # matched or many. A leg that failed before uploading leaves its
+            # folder missing; the check after the merge fails the job for it.
+            - name: Download browser coverage
+              id: browser-download
+              if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: coverage-browser-*
+                  path: .
+                  merge-multiple: true
+
+            - name: Count the browser legs that arrived
+              id: browser-arrival
+              if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              shell: bash
+              env:
+                  BROWSERS: ${{ inputs.browser_coverage_browsers }}
+              run: |
+                  missing=""
+                  for browser in $(node -e 'for (const b of JSON.parse(process.env.BROWSERS)) console.log(b)'); do
+                    [ -d "coverage-browser-${browser}" ] || missing="${missing:+$missing }$browser"
+                  done
+                  echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
+            - name: Merge coverage
+              id: merge
+              if: ${{ !cancelled() && inputs.coverage_merge_command != '' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              shell: bash
+              env:
+                  PM: ${{ steps.pm.outputs.package-manager }}
+                  CMD: ${{ inputs.coverage_merge_command }}
+              run: |
+                  cmd="$CMD"
+                  if [ "$PM" != "npm" ]; then
+                    case "$cmd" in
+                      "npm "*) cmd="$PM ${cmd#npm }" ;;
+                      "npx "*) if [ "$PM" = "pnpm" ]; then cmd="pnpm dlx ${cmd#npx }"; fi ;;
+                    esac
+                  fi
+                  echo "▶ $cmd"
+                  eval "$cmd"
+
+            # Every leg must have arrived. The folders are counted before the
+            # merge (a merge may clean them up), and the job fails after it, so
+            # a partial upload from a failed leg is still merged into the
+            # report but a missing leg never publishes as passing.
+            - name: Check every browser leg arrived
+              id: browser-check
+              if: ${{ !cancelled() && steps.browser-arrival.outputs.missing != '' }}
+              shell: bash
+              env:
+                  MISSING: ${{ steps.browser-arrival.outputs.missing }}
+              run: |
+                  echo "::error title=Browser coverage missing::No coverage arrived from: ${MISSING}. The merged coverage is incomplete."
+                  exit 1
+
             # ── 7. Summary upload ────────────────────────────────────────────────
             # The publish job receives only the summary (and the coverage index
             # when the run produced one) and validates it as data — no repo code
@@ -373,6 +448,10 @@ jobs:
               env:
                   SUMMARY_PATH: ${{ inputs.coverage_summary_path }}
                   INDEX_PATH: ${{ inputs.coverage_index_path }}
+                  # An index from a run whose merge failed, or whose browser
+                  # legs failed or went missing, is incomplete, so it isn't
+                  # published (#696).
+                  BROWSER_INCOMPLETE: ${{ steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
               run: |
                   mkdir -p "${RUNNER_TEMP}/summary"
                   if [ -f "$SUMMARY_PATH" ]; then
@@ -380,7 +459,9 @@ jobs:
                   else
                     echo "::notice::No coverage summary at $SUMMARY_PATH — the publish job will publish without data."
                   fi
-                  if [ -f "$INDEX_PATH" ]; then
+                  if [ "$BROWSER_INCOMPLETE" = "true" ]; then
+                    echo "::notice::Browser coverage is incomplete; the coverage index is not published for this run."
+                  elif [ -f "$INDEX_PATH" ]; then
                     cp "$INDEX_PATH" "${RUNNER_TEMP}/summary/coverage-index.json"
                   fi
 
@@ -402,6 +483,14 @@ jobs:
               with:
                   name: coverage
                   path: coverage/
+
+            # Last, so the summary and report above still upload.
+            - name: Fail on a failed browser coverage leg
+              if: ${{ !cancelled() && (inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled') }}
+              shell: bash
+              run: |
+                  echo "::error title=Browser coverage failed::The 🌐 Browser Coverage Plan or a 🌐 Browser Coverage leg failed or was cancelled, so the merged coverage is incomplete. See the failed job's log."
+                  exit 1
 
     publish-badge:
         name: "📊 Publish Coverage Badge"
