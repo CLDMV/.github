@@ -40,10 +40,12 @@ function evaluate(expression, context) {
 	return Function(
 		"cancelled",
 		"always",
+		"contains",
 		`return (${js});`
 	)(
 		() => false,
-		() => true
+		() => true,
+		(haystack, needle) => String(haystack).toLowerCase().includes(String(needle).toLowerCase())
 	);
 }
 
@@ -203,6 +205,31 @@ console.log("the plan runs exactly where a coverage job runs");
 		mismatches === 0,
 		`${mismatches} mismatch(es)`
 	);
+}
+
+console.log("browser plan: {browser_extra} in the shard merge reads the legs");
+{
+	const browserPlan = job(ci, "browser-coverage-plan");
+	const mergeFor = (inputs) => evaluate(browserPlan.match(/^ {18}merge_command: \$\{\{ (.*) \}\}$/m)?.[1], push(inputs));
+	ok("unsharded: the plan gets coverage_merge_command", mergeFor({ coverage_merge_command: "npm run m" }) === "npm run m");
+	ok(
+		"unsharded: {browser_extra} alone doesn't count",
+		mergeFor({ shard_merge_command: "npx --no vitest-runner merge {blobs_dir} {browser_extra}" }) === ""
+	);
+	ok(
+		"sharded: a shard merge with {browser_extra} counts as the reader",
+		mergeFor({ coverage_shards: 2, shard_merge_command: "npx --no vitest-runner merge {blobs_dir} {browser_extra}" }) ===
+			"npx --no vitest-runner merge {blobs_dir} {browser_extra}"
+	);
+	ok(
+		"sharded: a shard merge without {browser_extra} doesn't count",
+		mergeFor({ coverage_shards: 2, shard_merge_command: "npx --no vitest-runner merge {blobs_dir}" }) === ""
+	);
+	ok(
+		"sharded: coverage_merge_command still wins when set",
+		mergeFor({ coverage_shards: 2, coverage_merge_command: "npm run m", shard_merge_command: "x {browser_extra}" }) === "npm run m"
+	);
+	ok("default: nothing", mergeFor({}) === "");
 }
 
 console.log("reusable-build-and-test.yml");

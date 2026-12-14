@@ -308,7 +308,7 @@ jobs:
             # test_shards: 4
             # coverage_shards: 4
             # shard_check_command: ""  # default: vitest-runner check shard-blobs
-            # shard_merge_command: "npx vitest-runner merge {blobs_dir} {browser_extra}"  # default: vitest-runner merge shard-blobs; {browser_extra} adds the browser legs that ran
+            # shard_merge_command: "npx --no vitest-runner merge {blobs_dir} {browser_extra}"  # default: vitest-runner merge shard-blobs; {browser_extra} adds the browser legs that ran (then leave coverage_merge_command empty)
             # ── Lint & format (autofix gate) ──────────────────────────────────
             # The lint-format job applies safe fixes (prettier --write, eslint
             # --fix) and opens them as a pull request into the integration branch;

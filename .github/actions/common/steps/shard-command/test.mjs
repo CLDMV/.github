@@ -138,6 +138,12 @@ throws(
 	/both/
 );
 
+eq(
+	"a quoted env value still gets -- for npm",
+	runCommand({ command: "FOO=\"a b\" BAR='c d' npm test", pm: "npm", index: 1, total: 2 }),
+	"FOO=\"a b\" BAR='c d' npm test -- --shard=1/2 --blobs-dir=shard-blobs"
+);
+
 console.log("browserExtra");
 eq("no legs, no flags", browserExtra("[]"), "");
 eq("empty is no legs", browserExtra(""), "");

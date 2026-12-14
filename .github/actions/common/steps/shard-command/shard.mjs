@@ -56,13 +56,13 @@ export function blobsDir(dir) {
 
 /**
  * Whether a command runs through npm, past any leading `NAME=value`
- * assignments (`NODE_ENV=test npm test`). npm reads arguments before a `--` as
+ * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads arguments before a `--` as
  * its own config, so a script only sees the shard flags after one.
  * @param {string} cmd
  * @returns {boolean}
  */
 export function runsThroughNpm(cmd) {
-	return /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*npm(\s|$)/.test(cmd);
+	return /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*npm(\s|$)/.test(cmd);
 }
 
 /**
