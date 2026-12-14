@@ -14,7 +14,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { validatePatchSize, parseNumstatZ, validateReport, checkPath } from "./_impl.mjs";
+import { validatePatchSize, parseNumstatZ, validateReport, checkPath, rejectedPaths } from "./_impl.mjs";
+import { fileURLToPath } from "node:url";
 
 let failures = 0;
 function eq(got, want, label) {
@@ -312,6 +313,132 @@ try {
 	eq(fs.readFileSync(path.join(repo, "src", "x.js"), "utf8"), fixedContent, "the applied tree matches the tree that made the patch");
 } finally {
 	fs.rmSync(W, { recursive: true, force: true });
+}
+
+// rejectedPaths: exactly the paths checkPath refuses, with its reason.
+eq(
+	rejectedPaths(["src/a.js", "package.json", ".github/x.md", "docs/README.md", "pnpm-lock.yaml"]).map((r) => r.path),
+	["package.json", ".github/x.md", "pnpm-lock.yaml"],
+	"rejectedPaths returns only what the apply step would refuse"
+);
+eq(rejectedPaths(["src/a.js"]), [], "rejectedPaths is empty for plain source files");
+
+// The restore-rejected mode, end to end: the formatter changed one allowed
+// and two refused files; the refused ones go back to HEAD, the allowed one
+// stays changed, and no patch is read.
+{
+	const W2 = fs.mkdtempSync(path.join(os.tmpdir(), "apply-lint-restore-"));
+	try {
+		const repo = path.join(W2, "repo");
+		fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+		fs.mkdirSync(path.join(repo, ".github"), { recursive: true });
+		const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+		git(["init", "-q"]);
+		fs.writeFileSync(path.join(repo, "package.json"), '{"a":1}\n');
+		fs.writeFileSync(path.join(repo, ".github", "notes.md"), "x\n");
+		fs.writeFileSync(path.join(repo, "src", "a.js"), "const a=1\n");
+		git(["add", "-A"]);
+		git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-gpg-sign", "-m", "base"]);
+		fs.writeFileSync(path.join(repo, "package.json"), '{ "a": 1 }\n');
+		fs.writeFileSync(path.join(repo, ".github", "notes.md"), "x \n");
+		fs.writeFileSync(path.join(repo, "src", "a.js"), "const a = 1;\n");
+		const out = path.join(W2, "output");
+		fs.writeFileSync(out, "");
+		const action = path.join(path.dirname(fileURLToPath(import.meta.url)), "action.mjs");
+		let log = "";
+		let status = 0;
+		try {
+			log = execFileSync(process.execPath, [action], {
+				cwd: repo,
+				encoding: "utf8",
+				env: { PATH: process.env.PATH, HOME: W2, "INPUT_RESTORE-REJECTED": "true", GITHUB_OUTPUT: out }
+			});
+		} catch (error) {
+			status = error.status;
+			log = String(error.stdout) + String(error.stderr);
+		}
+		eq(status, 0, "restore mode exits 0");
+		eq(git(["diff", "--name-only", "HEAD"]).trim().split("\n"), ["src/a.js"], "only the allowed file is still changed");
+		eq(fs.readFileSync(path.join(repo, "package.json"), "utf8"), '{"a":1}\n', "package.json is back at HEAD");
+		eq(fs.readFileSync(out, "utf8").includes("restored=2"), true, "it reports two files put back");
+		eq((log.match(/::warning file=/g) || []).length, 2, "it warns once per file put back");
+		// A refused path with a comma and a colon: the annotation stays one property.
+		fs.mkdirSync(path.join(repo, ".vscode"), { recursive: true });
+		fs.writeFileSync(path.join(repo, ".vscode", "a,b:c.json"), "{}\n");
+		fs.writeFileSync(path.join(repo, "img.bin"), Buffer.from([0, 1, 2, 3]));
+		git(["add", "-A"]);
+		git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-gpg-sign", "-m", "more"]);
+		fs.writeFileSync(path.join(repo, ".vscode", "a,b:c.json"), "{ }\n");
+		fs.writeFileSync(path.join(repo, "img.bin"), Buffer.from([0, 9, 9, 3]));
+		fs.writeFileSync(out, "");
+		const log2 = execFileSync(process.execPath, [action], {
+			cwd: repo,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH, HOME: W2, "INPUT_RESTORE-REJECTED": "true", GITHUB_OUTPUT: out }
+		});
+		eq(/::warning file=\.vscode\/a%2Cb%3Ac\.json::/.test(log2), true, "a path with , and : is escaped in the annotation");
+		// (src/a.js went into the "more" commit, so nothing should be left changed.)
+		eq(git(["diff", "--name-only", "HEAD"]).trim(), "", "a binary change is put back too");
+		// A mode change and a deletion are put back; a content edit is kept.
+		fs.writeFileSync(path.join(repo, "src", "cli.mjs"), "run()\n");
+		fs.chmodSync(path.join(repo, "src", "cli.mjs"), 0o755);
+		fs.writeFileSync(path.join(repo, "src", "gone.js"), "x\n");
+		git(["add", "-A"]);
+		git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-gpg-sign", "-m", "modes"]);
+		fs.chmodSync(path.join(repo, "src", "cli.mjs"), 0o644);
+		fs.rmSync(path.join(repo, "src", "gone.js"));
+		fs.writeFileSync(path.join(repo, "src", "a.js"), "const a = 2;\n");
+		fs.writeFileSync(out, "");
+		execFileSync(process.execPath, [action], {
+			cwd: repo,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH, HOME: W2, "INPUT_RESTORE-REJECTED": "true", GITHUB_OUTPUT: out }
+		});
+		eq(git(["diff", "--name-only", "HEAD"]).trim(), "src/a.js", "a mode change and a deletion are put back, a content edit stays");
+		eq((fs.statSync(path.join(repo, "src", "cli.mjs")).mode & 0o111) !== 0, true, "the exec bit is back");
+		git(["checkout", "-q", "HEAD", "--", "."]);
+
+		// A retargeted symlink and a staged new file are put back too.
+		fs.symlinkSync("a.js", path.join(repo, "src", "link.js"));
+		git(["add", "-A"]);
+		git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-gpg-sign", "-m", "link"]);
+		fs.rmSync(path.join(repo, "src", "link.js"));
+		fs.symlinkSync("cli.mjs", path.join(repo, "src", "link.js"));
+		fs.writeFileSync(path.join(repo, "src", "new.js"), "n\n");
+		git(["add", "src/new.js"]);
+		fs.writeFileSync(out, "");
+		let status4 = 0;
+		try {
+			execFileSync(process.execPath, [action], {
+				cwd: repo,
+				encoding: "utf8",
+				env: { PATH: process.env.PATH, HOME: W2, "INPUT_RESTORE-REJECTED": "true", GITHUB_OUTPUT: out }
+			});
+		} catch (error) {
+			status4 = error.status;
+		}
+		eq(status4, 0, "a staged new file doesn't crash the restore");
+		eq(git(["diff", "--name-only", "HEAD"]).trim(), "", "a retargeted symlink and a staged new file are put back");
+		eq(fs.readlinkSync(path.join(repo, "src", "link.js")), "a.js", "the symlink points where HEAD has it");
+		eq(fs.existsSync(path.join(repo, "src", "new.js")), true, "the new file is left on disk, untracked");
+		fs.rmSync(path.join(repo, "src", "new.js"));
+
+		// Over the size cap: nothing is carried.
+		fs.writeFileSync(path.join(repo, "src", "big.js"), "x\n");
+		git(["add", "-A"]);
+		git(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-gpg-sign", "-m", "big"]);
+		fs.writeFileSync(path.join(repo, "src", "big.js"), "y".repeat(1_100_000) + "\n");
+		fs.writeFileSync(out, "");
+		const log3 = execFileSync(process.execPath, [action], {
+			cwd: repo,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH, HOME: W2, "INPUT_RESTORE-REJECTED": "true", GITHUB_OUTPUT: out }
+		});
+		eq(git(["diff", "--name-only", "HEAD"]).trim(), "", "over the size cap, every change is put back");
+		eq(/over the autofix's 1000000-byte limit/.test(log3), true, "and it says why");
+	} finally {
+		fs.rmSync(W2, { recursive: true, force: true });
+	}
 }
 
 if (failures) {
