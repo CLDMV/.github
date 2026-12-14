@@ -101,7 +101,7 @@ function listYamlFiles() {
  * Returns array of: { file, line, uses, inputs: { name: line } }
  */
 const flowWith = []; // `with: { ... }` blocks the parser can't read
-function extractUsesBlocks(file) {
+function extractUsesBlocks(file, record = true) {
 	const lines = readFileSync(file, "utf8").split("\n");
 	const blocks = [];
 	for (let i = 0; i < lines.length; i++) {
@@ -120,7 +120,7 @@ function extractUsesBlocks(file) {
 			if (nextIndent < indent) break;
 			if (nextIndent === indent && next.trim().startsWith("- ")) break;
 			if (/^\s*with:\s*\{/.test(next) && next.match(/^(\s*)/)[1].length === indent) {
-				flowWith.push({ file, line: j + 1, uses });
+				if (record) flowWith.push({ file, line: j + 1, uses });
 				break;
 			}
 			const wm = next.match(/^(\s*)with:\s*(?:#.*)?$/);
@@ -166,9 +166,10 @@ function resolveRef(uses, _) {
 		}
 		return null;
 	}
-	// Relative workflow_call: ./.github/workflows/foo.yml — skip (workflow, not action)
+	// Relative workflow_call: ./.github/workflows/foo.yml — inputs checked
+	// against the working-tree copy, which is the one that runs.
 	if (uses.match(/^\.\/\.github\/workflows\/.+\.ya?ml$/)) {
-		return null;
+		return { localWorkflow: uses.replace(/^\.\//, "") };
 	}
 	// Relative: ./.github/actions/foo
 	if (uses.startsWith("./")) {
@@ -454,6 +455,74 @@ const fetchFailed = new Set();
 const files = listYamlFiles();
 const remoteCache = new Map();
 
+/** The trigger names in a workflow's top-level `on:` (inline, list or block form). */
+function triggersIn(text) {
+	const lines = text.split("\n");
+	const start = lines.findIndex((line) => /^["']?on["']?:/.test(line));
+	if (start === -1) return new Set();
+	const inline = lines[start]
+		.replace(/^["']?on["']?:/, "")
+		.replace(/#.*$/, "")
+		.trim();
+	if (inline)
+		return new Set(
+			inline
+				.replace(/^\[|\]$/g, "")
+				.split(",")
+				.map((t) => t.trim())
+				.filter(Boolean)
+		);
+	const names = new Set();
+	let keyIndent = -1;
+	for (let i = start + 1; i < lines.length; i++) {
+		const line = lines[i];
+		if (line.trim() === "" || line.trim().startsWith("#")) continue;
+		const indent = line.match(/^(\s*)/)[1].length;
+		if (indent === 0) break;
+		if (keyIndent === -1) keyIndent = indent;
+		const m = line.match(/^\s*([a-z_]+)\s*:/);
+		if (m && indent === keyIndent) names.add(m[1]);
+	}
+	return names;
+}
+
+/**
+ * Files this repo's own runs take from the pushed commit: every workflow
+ * with a trigger other than workflow_call, and whatever they reach through
+ * `./` (reusable workflows and actions), transitively. Only `uses: ...@v4`
+ * lines in these files mix the pushed commit with the v4 tag. Every other
+ * file is only ever loaded from a tag together with what it calls, so its
+ * @v4 references are checked against the working tree, which becomes v4.
+ */
+const RUNS_FROM_COMMIT = new Set();
+{
+	const queue = files.filter((file) => {
+		const rel = file.replace(REPO_ROOT + "/", "");
+		return rel.startsWith(".github/workflows/") && [...triggersIn(readFileSync(file, "utf8"))].some((t) => t !== "workflow_call");
+	});
+	while (queue.length) {
+		const file = queue.pop();
+		const rel = file.replace(REPO_ROOT + "/", "");
+		if (RUNS_FROM_COMMIT.has(rel)) continue;
+		RUNS_FROM_COMMIT.add(rel);
+		let blocks;
+		try {
+			blocks = extractUsesBlocks(file, false);
+		} catch {
+			continue;
+		}
+		for (const { uses } of blocks) {
+			if (!uses.startsWith("./")) continue;
+			const target = join(REPO_ROOT, uses.slice(2).replace(/\/+$/, ""));
+			if (/\.ya?ml$/.test(target)) {
+				if (existsSync(target)) queue.push(target);
+			} else {
+				for (const name of ["action.yml", "action.yaml"]) if (existsSync(join(target, name))) queue.push(join(target, name));
+			}
+		}
+	}
+}
+
 for (const file of files) {
 	// Let a pending SIGINT/SIGTERM handler run.
 	await new Promise((done) => setImmediate(done));
@@ -482,7 +551,51 @@ for (const file of files) {
 				message: `\`uses: ${block.uses}\` references a reusable workflow that doesn't exist at ${ref.self.path}`
 			});
 		}
-		if (ref.self && inTree && IN_GIT) {
+		// Relative reusable workflow: it runs from the working tree, so its
+		// inputs are checked there.
+		if (ref.localWorkflow) {
+			const abs = join(REPO_ROOT, ref.localWorkflow);
+			if (!existsSync(abs)) {
+				findings.push({
+					kind: "missing-workflow",
+					file: rel,
+					line: block.line,
+					message: `\`uses: ${block.uses}\` references a reusable workflow that doesn't exist at ${ref.localWorkflow}`
+				});
+			} else {
+				const declared = workflowInputsIn(readFileSync(abs, "utf8")) ?? new Set();
+				for (const [name, inpLine] of Object.entries(block.inputs)) {
+					if (!declared.has(name)) {
+						findings.push({
+							kind: "invalid-input",
+							file: rel,
+							line: inpLine,
+							message: `\`${name}:\` passed to \`uses: ${block.uses}\` but that reusable workflow only declares: ${[...declared].sort().join(", ") || "(no inputs)"}`
+						});
+					}
+				}
+			}
+			continue;
+		}
+
+		// A @v4 reference in a file that only runs from a tag gets v4's copy
+		// alongside its own: it's checked against the working tree (which
+		// becomes v4), not against v4 itself.
+		const fromCommit = RUNS_FROM_COMMIT.has(rel);
+		if (ref.self && inTree && ref.self.kind === "workflow" && !fromCommit && ref.self.ref === RELEASE_TAG) {
+			const declared = workflowInputsIn(readFileSync(join(REPO_ROOT, ref.self.path), "utf8")) ?? new Set();
+			for (const [name, inpLine] of Object.entries(block.inputs)) {
+				if (!declared.has(name)) {
+					findings.push({
+						kind: "invalid-input",
+						file: rel,
+						line: inpLine,
+						message: `\`${name}:\` passed to \`uses: ${block.uses}\` but that reusable workflow only declares: ${[...declared].sort().join(", ") || "(no inputs)"}`
+					});
+				}
+			}
+		}
+		if (ref.self && inTree && IN_GIT && (fromCommit || ref.self.ref !== RELEASE_TAG)) {
 			const { ref: at, path: target } = ref.self;
 			const resolved = resolveSelfRef(at);
 			if (resolved.error) {
@@ -529,7 +642,19 @@ for (const file of files) {
 				const shown = pinned ? at.slice(0, 12) : at;
 				const what = workflow ? "reusable workflow" : "action";
 				for (const [name, inpLine] of Object.entries(block.inputs)) {
-					if (atRef.has(name)) continue;
+					if (atRef.has(name)) {
+						// Still on the ref but dropped from the working tree: once a
+						// release moves the ref, GitHub rejects the call.
+						if (workflow && !pinned && !inTreeInputs.has(name)) {
+							findings.push({
+								kind: "invalid-input",
+								file: rel,
+								line: inpLine,
+								message: `\`${name}:\` passed to \`uses: ${block.uses}\` is no longer an input of that reusable workflow here, so GitHub rejects the call once a release moves ${at}`
+							});
+						}
+						continue;
+					}
 					if (!inTreeInputs.has(name)) {
 						// Declared nowhere: a typo. Actions get invalid-input from the
 						// working-tree check below, except pins, which skip it.

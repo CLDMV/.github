@@ -37,6 +37,11 @@
 //   - an input the ref's copy lacks is an error for a pinned action and for
 //     any reusable workflow, and holds back the flip-back warning;
 //   - a commit something else reaches keeps its .git/shallow entry;
+//   - the pin rule covers only files this repo's own runs take from the
+//     pushed commit (push workflows and what they reach through ./);
+//     tag-only files are checked against the working tree;
+//   - inputs to ./ reusable workflows, and inputs the working tree dropped
+//     from a reusable v4 still declares, are errors;
 //   - an input only the working-tree copy of an action declares warns;
 //   - without an origin remote, the fallback URL is used;
 //   - outside a git checkout the check is skipped with a notice.
@@ -595,21 +600,24 @@ console.log("round 7:");
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
 {
-	// A second Ctrl-C while cleanup runs its git children must not end the
-	// run there: .git/shallow.lock must not be left, and the scratch refs go.
+	// A Ctrl-C that lands on cleanup's first listing of the scratch refs must
+	// not end cleanup there: the second pass still drops the ref, and the
+	// fetched commit still comes back out of .git/shallow.
 	const ci = tmp("ci-int2");
 	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
+	const shallowBefore = fs.readFileSync(path.join(ci, ".git", "shallow"), "utf8");
 	const bin = tmp("bin");
 	const flag = path.join(bin, "sent");
 	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 	write(
 		bin,
 		"git",
-		`#!/bin/bash\nfor a in "$@"; do\n  if [ "$a" = --contains ] && [ ! -e ${flag} ]; then touch ${flag}; kill -INT 0; sleep 5; fi\ndone\nexec ${realGit} "$@"\n`
+		`#!/bin/bash\nfor a in "$@"; do\n  if [ "$a" = "--format=%(refname)" ] && [ ! -e ${flag} ]; then touch ${flag}; kill -INT 0; sleep 5; fi\ndone\nexec ${realGit} "$@"\n`
 	);
 	fs.chmodSync(path.join(bin, "git"), 0o755);
 	run(ci, [`CLDMV/.github/.github/actions/old@${shaA}`], [], { PATH: `${bin}:${process.env.PATH}` }, ["setsid", "-w"]);
 	ok("the interrupt hit cleanup", fs.existsSync(flag));
+	ok(".git/shallow is as it was", fs.readFileSync(path.join(ci, ".git", "shallow"), "utf8") === shallowBefore);
 	ok("no .git/shallow.lock is left", !fs.existsSync(path.join(ci, ".git", "shallow.lock")));
 	ok("no scratch refs are left", git(ci, "for-each-ref", "refs/validate-action-refs") === "");
 	ok(
@@ -619,8 +627,7 @@ console.log("round 7:");
 }
 
 {
-	// A second Ctrl-C while cleanup runs its git children must not end the
-	// run there: .git/shallow.lock must not be left, and the scratch refs go.
+	// The same when the Ctrl-C lands on a scratch-ref delete.
 	const ci = tmp("ci-int3");
 	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
 	const bin = tmp("bin");
@@ -640,6 +647,90 @@ console.log("round 7:");
 		"a later fetch in the clone works",
 		spawnSync("git", ["-C", ci, "fetch", "-q", "--depth=1", "origin", "main"], { env: gitEnv }).status === 0
 	);
+}
+
+console.log("which files the pin rule covers:");
+{
+	// A reusable workflow with only `on: workflow_call` is loaded from a tag
+	// together with what it calls, so a @v4 reference in it is checked
+	// against the working tree.
+	write(
+		full,
+		".github/workflows/tagonly.yml",
+		"on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/new@v4\n"
+	);
+	write(full, ".github/workflows/caller.yml", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+	let r = runAsIs(full);
+	ok("a new action @v4 in a tag-only workflow passes", r.code === 0, r.out);
+	// The same file reached through ./ from a workflow that runs on push
+	// takes the pushed commit, so the pin rule applies.
+	write(full, ".github/workflows/caller.yml", "on: push\njobs:\n  call:\n    uses: ./.github/workflows/tagonly.yml\n");
+	r = runAsIs(full);
+	ok(
+		"the same reference reached through ./ from a push workflow fails",
+		r.code === 1 && /tagonly\.yml.*not-on-release-tag/.test(r.out),
+		r.out
+	);
+	fs.rmSync(path.join(full, ".github/workflows/tagonly.yml"));
+}
+{
+	// A tag-only file passing a new input to a @v4 reusable workflow: the
+	// working tree declares it, which is what that call gets after the release.
+	const withInput =
+		"on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	write(full, ".github/workflows/old-reusable.yml", withInput);
+	write(
+		full,
+		".github/workflows/tagonly.yml",
+		"on:\n  workflow_call:\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      x: hi\n"
+	);
+	write(full, ".github/workflows/caller.yml", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+	let r = runAsIs(full);
+	ok("a tag-only file passing a new reusable-workflow input passes", r.code === 0, r.out);
+	write(
+		full,
+		".github/workflows/tagonly.yml",
+		"on:\n  workflow_call:\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      typo: hi\n"
+	);
+	r = runAsIs(full);
+	ok("and one the working tree doesn't declare fails", r.code === 1 && /\[invalid-input\].*typo/.test(r.out), r.out);
+	write(full, ".github/workflows/old-reusable.yml", reusable);
+	fs.rmSync(path.join(full, ".github/workflows/tagonly.yml"));
+}
+{
+	// Inputs passed to a ./ reusable workflow are checked against it.
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  call:\n    uses: ./.github/workflows/old-reusable.yml\n    with:\n      bogus: x\n"
+	);
+	const r = runAsIs(full);
+	ok("an input a ./ reusable workflow doesn't declare fails", r.code === 1 && /\[invalid-input\].*bogus/.test(r.out), r.out);
+}
+{
+	// v4's copy of a reusable declares an input the working tree dropped:
+	// a call from a file that runs from the pushed commit fails once a
+	// release moves v4.
+	const withInput =
+		"on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	write(upstream, ".github/workflows/old-reusable.yml", withInput);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "K");
+	const shaK = git(upstream, "rev-parse", "HEAD");
+	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaK);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      x: hi\n"
+	);
+	const r = runAsIs(full);
+	ok(
+		"an input v4 declares but the working tree dropped fails",
+		r.code === 1 && /\[invalid-input\].*x:.*no longer an input/.test(r.out),
+		r.out
+	);
+	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaA);
+	git(upstream, "reset", "-q", "--hard", shaB);
 }
 
 console.log("typos and unreadable with:");

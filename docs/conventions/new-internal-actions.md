@@ -8,6 +8,8 @@ Can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action 'CLDMV/.github
 
 GitHub downloads every action a job names when the job starts, even when the step that uses it is skipped. Consumers aren't affected, since they get the reusable and the action from the same tag. v4.56.0's publish run hit this with `common/steps/shard-command` (#705).
 
+This only affects files this repo's own runs take from the pushed commit: every workflow with a trigger other than `workflow_call` (the `local-*` workflows and the like), and the reusable workflows and actions they reach through `./`. Every other file, such as `workflow-ci.yml` or a composite action only referenced `@v4`, is loaded from a tag together with what it calls, so its `@v4` references are checked against the working tree, which becomes `v4`. Pin-then-flip is only needed for a reference in the first group.
+
 ## Pin, then flip
 
 1. **Pin.** In the change that adds the action, reference it by a `next` commit SHA that already has it:
