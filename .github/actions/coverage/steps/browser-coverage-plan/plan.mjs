@@ -9,34 +9,26 @@
 // Flags that point the package manager at another package. The script then
 // lives in that package's package.json, not the root one, so the command is
 // run as written instead of checked here.
-const otherPackage = /^(?:-w|--workspace(?:=.*)?|--workspaces|--filter(?:=.*)?|-F|-C|--prefix(?:=.*)?|--dir(?:=.*)?|--cwd(?:=.*)?|-r|--recursive)$/;
+const otherPackage =
+	/^(?:-w|-ws|--workspaces?(?:=.*)?|--include-workspace-root|--filter(?:-prod)?(?:=.*)?|-F|-C|--prefix(?:=.*)?|--dir(?:=.*)?|--cwd(?:=.*)?|-r|--recursive)$/;
 // Flags known to take no value, and flags known to take the next token as
 // their value. Any other flag before the script name makes the name
 // uncertain, so the command is run as written instead of checked.
 const noValue = /^(?:-s|--silent|-q|--quiet|--if-present|--ignore-scripts|--no-bail|--reporter-silent)$/;
 const takesValue = /^(?:--loglevel)$/;
-// Built-in pnpm / yarn commands. `pnpm <x>` and `yarn <x>` run the script
-// `<x>` when `<x>` isn't one of these.
-const builtins = new Set(
-	(
-		"add audit autoclean bin c cache check config create dedupe deploy dlx doctor env exec explain fetch " +
-		"generate-lock-entry global help i import info init install install-test it licenses link list ln login " +
-		"logout ls node npm outdated owner pack patch patch-commit patch-remove plugin policies prune publish rb " +
-		"rebuild remove rm root run run-script server set setup stage store tag team un uninstall unlink unplug up " +
-		"update upgrade upgrade-interactive version versions why workspace workspaces x"
-	).split(" ")
-);
 
 const unquote = (token) => token.replace(/^(['"])(.*)\1$/, "$2");
 
 /**
- * The npm script one command runs, or null when it isn't a plain script run
- * this can be sure about (then it runs as written). Understood: leading `env`
- * and `NAME=value` assignments; `npm|pnpm|yarn run[-script] [flags] <script>`;
- * `npm test` / `npm t`; and `pnpm <script>` / `yarn <script>` for names that
- * aren't built-in commands (`pnpm test` and `yarn test` mean the test
- * script). A command aimed at another workspace package (`-w`, `--filter`,
- * `--prefix`, ...) or with an unknown flag before the name returns null.
+ * The npm script one command runs, when the command can only mean "run that
+ * script" and fails outright if it's missing. Those forms are `npm run[-script]
+ * [flags] <script>`, `npm test` / `npm t`, `pnpm run[-script] [flags]
+ * <script>` and `pnpm test`, after any leading `env` and `NAME=value`
+ * assignments. Everything else returns null and runs as written. That
+ * includes `pnpm <x>`, `yarn <x>` and `yarn run <x>`, which fall back to a
+ * package binary when there's no script, a command aimed at another workspace
+ * package (`-w`, `-ws`, `--filter`, `--prefix`, ...), and an unknown flag
+ * before the name.
  * @param {string} command - a single command, no `&&` / `;` / `|`
  * @returns {string|null}
  */
@@ -50,13 +42,10 @@ function scriptOf(command) {
 	}
 	const tokens = rest.split(/\s+/).filter(Boolean).map(unquote);
 	const [tool, verb, ...args] = tokens;
-	if (!["npm", "pnpm", "yarn"].includes(tool) || !verb) return null;
+	if (!["npm", "pnpm"].includes(tool) || !verb) return null;
 	if (tokens.some((token) => otherPackage.test(token))) return null;
 	if (verb === "test" || (tool === "npm" && verb === "t")) return "test";
-	if (verb !== "run" && verb !== "run-script") {
-		if (tool === "npm" || verb.startsWith("-") || builtins.has(verb)) return null;
-		return verb;
-	}
+	if (verb !== "run" && verb !== "run-script") return null;
 	for (let i = 0; i < args.length; i++) {
 		if (args[i] === "--") return null;
 		if (takesValue.test(args[i])) {
@@ -72,15 +61,20 @@ function scriptOf(command) {
 
 /**
  * Every npm script a command line runs, one per command in a `&&` / `||` /
- * `;` / `|` chain; commands that aren't plain script runs are left out.
+ * `;` / `|` chain; commands that aren't plain script runs are left out. A
+ * `cd` / `pushd` / `popd` moves later commands to another package.json, so
+ * nothing from that point on is checked.
  * @param {string} command
  * @returns {string[]}
  */
 export function scriptNames(command) {
-	return String(command || "")
-		.split(/\s*(?:&&|\|\||;|\|)\s*/)
-		.map(scriptOf)
-		.filter(Boolean);
+	const names = [];
+	for (const part of String(command || "").split(/\s*(?:&&|\|\||;|\|)\s*/)) {
+		if (/^(?:cd|pushd|popd)(?:\s|$)/.test(part.trim())) break;
+		const name = scriptOf(part);
+		if (name) names.push(name);
+	}
+	return names;
 }
 
 /**
@@ -111,7 +105,9 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 
 	// Browser coverage never asked for: the merge command, if any, still runs
 	// on its own.
-	if (raw === "" || /^\[\s*\]$/.test(raw)) return { run: false, browsers: [], skipMerge: false };
+	// Only exactly "" or "[]" means off, the same test the workflow's job
+	// conditions use; "[ ]" counts as asked for and skips below.
+	if (raw === "" || raw === "[]") return { run: false, browsers: [], skipMerge: false };
 
 	// The switches win over everything else, a malformed list included.
 	if (truthy(skip)) return skipped("skip_browser_coverage is set; skipping the browser coverage legs.");

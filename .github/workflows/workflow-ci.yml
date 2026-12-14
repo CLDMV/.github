@@ -129,7 +129,7 @@ on:
                 required: false
                 type: string
                 default: "[]"
-                description: "JSON list of browsers to run coverage legs for, e.g. '[\"chromium\", \"firefox\", \"webkit\"]'. Each gets one 🌐 Browser Coverage (<browser>) job on the latest LTS Node, run on the same events as the coverage jobs (pushes to the default branch, next and hotfixes with enable_coverage_badge; release PRs with enable_coverage_pr_comment). The coverage job waits for them. Default `[]` (off). Not JSON, not a list of names, or a name with characters other than letters, digits, `.`, `_` and `-` fails the run."
+                description: "JSON list of browsers to run coverage legs for, e.g. '[\"chromium\", \"firefox\", \"webkit\"]'. Each gets one 🌐 Browser Coverage (<browser>) job on the latest LTS Node, run on the same events as the coverage jobs (pushes to the default branch, next and hotfixes with enable_coverage_badge; release PRs with enable_coverage_pr_comment). The coverage job waits for them. Default `[]` (off); only exactly `[]` or empty means off. Not JSON, not a list of names, or a name with characters other than letters, digits, `.`, `_` and `-` fails the run."
             browser_coverage_install_command:
                 required: false
                 type: string
@@ -149,7 +149,7 @@ on:
                 required: false
                 type: string
                 default: "coverage-browser"
-                description: "Folder each browser coverage leg uploads. The coverage job downloads each leg's folder to `./coverage-browser-<browser>/` before `coverage_merge_command` runs."
+                description: "Folder each browser coverage leg uploads, relative to the repo root. It's emptied before the leg's command runs, and a leg that leaves it empty fails. The coverage job downloads each leg's folder to `./coverage-browser-<browser>/` before `coverage_merge_command` runs."
             coverage_merge_command:
                 required: false
                 type: string
@@ -917,6 +917,21 @@ jobs:
                   fi
                   echo "▶ $cmd"
                   eval "$cmd"
+
+            # Cleared first, so anything already there (a committed
+            # placeholder, a stale build) can't pass for this leg's output.
+            - name: Clear browser coverage folder
+              shell: bash
+              env:
+                  SOURCE: ${{ inputs.browser_coverage_path }}
+              run: |
+                  case "$SOURCE" in
+                    "" | "." | "./" | /* | *..*)
+                      echo "::error title=Bad browser_coverage_path::browser_coverage_path must be a folder inside the repo, got '$SOURCE'."
+                      exit 1
+                      ;;
+                  esac
+                  rm -rf -- "$SOURCE"
 
             - name: Browser coverage
               id: coverage
