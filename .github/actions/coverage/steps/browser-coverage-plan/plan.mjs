@@ -121,7 +121,9 @@ const truthy = (value) => ["1", "true"].includes(String(value || "").trim().toLo
  */
 export function plan({ browsers, command, mergeCommand, skip, skipVariable, scripts, packageManager = "npm", npmrc = "" }) {
 	const skipped = (message, level = "notice") => ({ run: false, browsers: [], skipMerge: true, [level]: message });
-	const raw = String(browsers || "").trim();
+	// Untrimmed, matching the workflow's job conditions, which compare the raw
+	// input to "" and "[]".
+	const raw = String(browsers ?? "");
 
 	// Browser coverage never asked for: the merge command, if any, still runs
 	// on its own.
@@ -135,7 +137,7 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 
 	let list;
 	try {
-		list = JSON.parse(raw);
+		list = JSON.parse(raw.trim() || "[]");
 	} catch {
 		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers is not valid JSON: ${browsers}` };
 	}

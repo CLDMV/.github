@@ -24,7 +24,9 @@ function readScripts() {
 }
 
 const result = plan({
-	browsers: getInput("browsers", { default: "[]" }),
+	// Read untrimmed: the workflow's job conditions compare the raw input to
+	// "[]", so "[]\n" (a folded YAML scalar) must count as asked for here too.
+	browsers: process.env.INPUT_BROWSERS ?? "[]",
 	command: getInput("command"),
 	mergeCommand: getInput("merge_command"),
 	skip: getInput("skip", { default: "false" }),

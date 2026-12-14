@@ -71,6 +71,8 @@ let r = run({});
 ok("configured: runs with the list", r.run && JSON.stringify(r.browsers) === '["chromium","firefox"]' && !r.skipMerge);
 r = run({ browsers: "[]" });
 ok("empty list: no legs, merge kept", !r.run && !r.skipMerge && !r.error && !r.notice);
+r = run({ browsers: "[]\n" });
+ok("'[]' with a trailing newline counts as asked for, like the workflow's conditions", !r.run && r.skipMerge && !r.error);
 r = run({ browsers: "" });
 ok("blank list: no legs, merge kept", !r.run && !r.skipMerge && !r.error);
 r = run({ browsers: "[ ]" });

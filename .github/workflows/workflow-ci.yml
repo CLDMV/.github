@@ -145,6 +145,11 @@ on:
                 type: boolean
                 default: false
                 description: "Skip the browser coverage legs. The repo Actions variable CLDMV_SKIP_BROWSER_COVERAGE set to 1 or true does the same. A skipped leg is a pass: the coverage job then runs exactly as it does without browser coverage (no wait, no download, no `coverage_merge_command`)."
+            browser_coverage_timeout_minutes:
+                required: false
+                type: number
+                default: 60
+                description: "Timeout for each browser coverage leg, in minutes. The coverage jobs wait for the legs, so a hung browser holds coverage until this runs out. Default 60."
             browser_coverage_path:
                 required: false
                 type: string
@@ -848,6 +853,7 @@ jobs:
                 # didn't run; the job's `if:` skips it then.
                 browser: ${{ fromJson(needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '["none"]') }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        timeout-minutes: ${{ inputs.browser_coverage_timeout_minutes }}
         permissions:
             contents: read
         env:
