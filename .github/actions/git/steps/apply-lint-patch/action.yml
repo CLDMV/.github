@@ -3,11 +3,17 @@ description: "Validate an autofix patch as data and apply it to the current chec
 
 inputs:
   patch-path:
-    description: "Path to the patch file (git diff --binary output) to validate and apply"
-    required: true
+    description: "Path to the patch file (git diff --binary output) to validate and apply. Not read when restore-rejected is true."
+    required: false
+  restore-rejected:
+    description: "true = don't apply anything: put back (to HEAD) every changed tracked file a formatting patch may not touch, with a warning for each. The fix job runs this before it measures the tree."
+    required: false
+    default: "false"
 outputs:
   applied:
     description: "Whether the patch was validated and applied (true/false)"
+  restored:
+    description: "With restore-rejected: how many files were put back"
 
 runs:
   using: "node24"

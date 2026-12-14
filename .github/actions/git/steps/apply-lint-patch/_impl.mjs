@@ -123,8 +123,26 @@ export function checkPath(p) {
 	return { ok: true };
 }
 
+/**
+ * The changed paths a formatting patch may not carry, with the reason for
+ * each. The fix job puts these back before it measures the tree, so the
+ * patch it hands over never contains them and one such file can't make the
+ * apply step refuse every other fix.
+ * @public
+ * @param {string[]} paths - Changed tracked paths, repo-relative.
+ * @returns {{ path: string, reason: string }[]}
+ */
+export function rejectedPaths(paths) {
+	const out = [];
+	for (const p of paths) {
+		const verdict = checkPath(p);
+		if (!verdict.ok) out.push({ path: p, reason: verdict.reason });
+	}
+	return out;
+}
+
 /** The only modes a formatting patch may leave in place. */
-const ALLOWED_MODES = new Set(["100644", "100755"]);
+export const ALLOWED_MODES = new Set(["100644", "100755"]);
 
 /**
  * Validate what git reported about the patch: every touched path is an
