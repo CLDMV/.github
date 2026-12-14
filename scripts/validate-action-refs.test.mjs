@@ -47,6 +47,8 @@
 //     fetch-failed; in a tag-only file the @v4 ones are checked against the
 //     working tree;
 //   - another tag's inputs are checked against that tag's copies;
+//   - ./ calls inside a pinned copy are followed, and a workflow without
+//     workflow_call counts as absent (at a ref, in the tree, or via ./);
 //   - inputs to ./ reusable workflows, and inputs the working tree dropped
 //     from a reusable v4 still declares, are errors;
 //   - an input only the working-tree copy of an action declares warns;
@@ -939,6 +941,53 @@ console.log("round 12:");
 	fs.rmSync(path.join(full, ".github/workflows/outerp.yml"));
 	fs.rmSync(path.join(full, ".github/actions/outerg"), { recursive: true, force: true });
 	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("round 13:");
+{
+	// Commit Q adds `subq` (uses new@v4) and `outerq` (calls ./subq). A push
+	// workflow pins outerq@Q: subq loads from Q, its new@v4 from the tag.
+	write(
+		upstream,
+		".github/workflows/subq.yml",
+		"on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/new@v4\n"
+	);
+	write(upstream, ".github/workflows/outerq.yml", "on:\n  workflow_call:\njobs:\n  call:\n    uses: ./.github/workflows/subq.yml\n");
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "Q");
+	const shaQ = git(upstream, "rev-parse", "HEAD");
+	for (const f of ["subq.yml", "outerq.yml"])
+		write(full, `.github/workflows/${f}`, fs.readFileSync(path.join(upstream, ".github/workflows", f), "utf8"));
+	write(full, ".github/workflows/caller.yml", `on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/outerq.yml@${shaQ}\n`);
+	let r = runAsIs(full);
+	ok("a ./ call inside a pinned copy is followed", r.code === 1 && /nested-not-on-release-tag.*actions\/new@v4/.test(r.out), r.out);
+	for (const f of ["subq.yml", "outerq.yml"]) fs.rmSync(path.join(full, ".github/workflows", f));
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+{
+	// conv.yml exists on v4 but only as `on: push`, so a call to it fails.
+	write(upstream, ".github/workflows/conv.yml", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "R");
+	const shaR = git(upstream, "rev-parse", "HEAD");
+	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaR);
+	const reusableConv = "on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	write(full, ".github/workflows/conv.yml", reusableConv);
+	write(full, ".github/workflows/caller.yml", "on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/conv.yml@v4\n");
+	let r = runAsIs(full);
+	ok("a workflow v4 has without workflow_call counts as not on v4", r.code === 1 && /not-on-release-tag.*conv\.yml/.test(r.out), r.out);
+	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaA);
+	git(upstream, "reset", "-q", "--hard", shaB);
+	// And a ./ call to a working-tree workflow without workflow_call fails.
+	write(full, ".github/workflows/conv.yml", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+	write(full, ".github/workflows/caller.yml", "on: push\njobs:\n  call:\n    uses: ./.github/workflows/conv.yml\n");
+	r = runAsIs(full);
+	ok(
+		"a ./ call to a workflow without workflow_call fails",
+		r.code === 1 && /missing-workflow.*no workflow_call trigger/.test(r.out),
+		r.out
+	);
+	fs.rmSync(path.join(full, ".github/workflows/conv.yml"));
 }
 
 console.log("typos and unreadable with:");

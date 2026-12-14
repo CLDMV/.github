@@ -446,8 +446,25 @@ function actionTextAt(commit, self) {
 
 /** Does `commit` hold the referenced action (action.yml / action.yaml) or workflow file? */
 function commitHas(commit, self) {
-	const candidates = self.kind === "action" ? [`${self.path}/action.yml`, `${self.path}/action.yaml`] : [self.path];
-	return candidates.some((p) => tryGit(["cat-file", "-e", `${commit}:${p}`]) !== null);
+	if (self.kind === "workflow") {
+		// GitHub only calls a workflow that has a workflow_call trigger at that ref.
+		const text = tryGit(["show", `${commit}:${self.path}`]);
+		return text !== null && isReusable(text);
+	}
+	return [`${self.path}/action.yml`, `${self.path}/action.yaml`].some((p) => tryGit(["cat-file", "-e", `${commit}:${p}`]) !== null);
+}
+
+/** Whether a workflow's text has a workflow_call trigger, in any `on:` form. */
+function isReusable(text) {
+	return triggersIn(text).has("workflow_call");
+}
+
+/** Whether the working tree has `self` (a workflow only counts if it's reusable). */
+function treeHas(self) {
+	if (self.kind === "action")
+		return existsSync(join(REPO_ROOT, self.path, "action.yml")) || existsSync(join(REPO_ROOT, self.path, "action.yaml"));
+	const abs = join(REPO_ROOT, self.path);
+	return existsSync(abs) && isReusable(readFileSync(abs, "utf8"));
 }
 
 // ---- main ------------------------------------------------------------------
@@ -515,7 +532,7 @@ function releaseBase(sha) {
 const TREE_BASE = {
 	label: "the working tree",
 	ok: true,
-	has: (self) => existsSync(join(REPO_ROOT, self.path, ...(self.kind === "action" ? ["action.yml"] : []))),
+	has: treeHas,
 	inputs: (self) =>
 		self.kind === "action"
 			? (declaredInputs(join(REPO_ROOT, self.path, "action.yml")) ?? new Set())
@@ -531,8 +548,28 @@ function nestedProblems(commit, self, base, seen = new Set(), depth = 0) {
 	const problems = [];
 	for (const block of extractUsesBlocks(self.path, false, text)) {
 		const inner = resolveRef(block.uses);
-		if (!inner?.self) continue;
 		const where = `${block.uses} (${self.path} L${block.line})`;
+		if (inner?.localWorkflow) {
+			// A ./ workflow call inside the pinned copy loads from the same commit,
+			// and its own @v4 references still come from the tag.
+			const local = { kind: "workflow", path: inner.localWorkflow };
+			if (!commitHas(commit, local)) {
+				problems.push({ kind: "nested-bad-pin", fatal: true, text: `${where}, which isn't a reusable workflow at ${commit.slice(0, 12)}` });
+				continue;
+			}
+			const declared = inputsAt(commit, local);
+			for (const name of Object.keys(block.inputs)) {
+				if (!declared.has(name))
+					problems.push({
+						kind: "nested-input-not-at-pinned-ref",
+						fatal: true,
+						text: `${where} with \`${name}:\`, which that copy doesn't declare`
+					});
+			}
+			problems.push(...nestedProblems(commit, local, base, seen, depth + 1));
+			continue;
+		}
+		if (!inner?.self) continue;
 		if (inner.self.ref === RELEASE_TAG) {
 			if (!base.ok) continue;
 			if (!base.has(inner.self)) {
@@ -634,25 +671,25 @@ for (const file of files) {
 		// git checkout to read other commits; skipped (with a notice) without.
 		// A path the working tree doesn't have either is a typo, not a pin
 		// question: missing-action covers actions; workflows get missing-workflow.
-		const inTree = ref.self && (ref.self.kind === "action" ? existsSync(ref.local) : existsSync(join(REPO_ROOT, ref.self.path)));
+		const inTree = ref.self && (ref.self.kind === "action" ? existsSync(ref.local) : treeHas(ref.self));
 		if (ref.self && !inTree && ref.self.kind === "workflow") {
 			findings.push({
 				kind: "missing-workflow",
 				file: rel,
 				line: block.line,
-				message: `\`uses: ${block.uses}\` references a reusable workflow that doesn't exist at ${ref.self.path}`
+				message: `\`uses: ${block.uses}\` references ${existsSync(join(REPO_ROOT, ref.self.path)) ? "a workflow with no workflow_call trigger" : "a reusable workflow that doesn't exist"} at ${ref.self.path}`
 			});
 		}
 		// Relative reusable workflow: it runs from the working tree, so its
 		// inputs are checked there.
 		if (ref.localWorkflow) {
 			const abs = join(REPO_ROOT, ref.localWorkflow);
-			if (!existsSync(abs)) {
+			if (!existsSync(abs) || !isReusable(readFileSync(abs, "utf8"))) {
 				findings.push({
 					kind: "missing-workflow",
 					file: rel,
 					line: block.line,
-					message: `\`uses: ${block.uses}\` references a reusable workflow that doesn't exist at ${ref.localWorkflow}`
+					message: `\`uses: ${block.uses}\` references ${existsSync(abs) ? "a workflow with no workflow_call trigger" : "a reusable workflow that doesn't exist"} at ${ref.localWorkflow}`
 				});
 			} else {
 				const declared = workflowInputsIn(readFileSync(abs, "utf8")) ?? new Set();
