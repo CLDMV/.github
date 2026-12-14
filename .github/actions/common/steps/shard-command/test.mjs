@@ -193,12 +193,12 @@ eq(
 );
 throws("a malformed list is refused", () => browserExtra("chromium"), /JSON list/);
 eq(
-	"a leg whose map didn't arrive is left out",
-	browserExtra('["chromium","firefox"]', (f) => f.includes("chromium")),
+	"a leg whose folder didn't arrive is left out",
+	browserExtra('["chromium","firefox"]', (f) => f === "coverage-browser-chromium"),
 	"--extra coverage-browser-chromium/coverage-final.json"
 );
 eq(
-	"{browser_extra} with no maps on disk is empty",
+	"{browser_extra} with no leg folders on disk is empty",
 	collectCommand({
 		mode: "merge",
 		command: "npx --no vitest-runner merge {blobs_dir} {browser_extra}",
@@ -209,6 +209,17 @@ eq(
 	"npx --no vitest-runner merge shard-blobs"
 );
 throws("a name with a space is refused", () => browserExtra('["a b"]'), /JSON list/);
+
+eq(
+	"a leg whose folder arrived keeps its flag even without the map, so the merge fails loudly",
+	browserExtra('["chromium"]', (f) => f === "coverage-browser-chromium"),
+	"--extra coverage-browser-chromium/coverage-final.json"
+);
+{
+	const asked = [];
+	browserExtra('["webkit"]', (f) => (asked.push(f), true));
+	eq("the exists check is asked about folders, not maps", asked, ["coverage-browser-webkit"]);
+}
 
 console.log("collectCommand");
 eq(

@@ -40,10 +40,10 @@ try {
 				pm,
 				dir,
 				browsers: getInput("browsers", { default: "[]" }),
-				exists: (file) => {
-					if (existsSync(file)) return true;
+				exists: (folder) => {
+					if (existsSync(folder)) return true;
 					console.log(
-						`::warning title=Browser coverage missing::${file} didn't arrive, so the merge leaves it out; the coverage job fails on the missing leg.`
+						`::warning title=Browser coverage missing::${folder}/ didn't arrive, so the merge leaves it out; the coverage job fails on the missing leg after the merge.`
 					);
 					return false;
 				}

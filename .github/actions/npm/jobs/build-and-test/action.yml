@@ -218,7 +218,9 @@ runs:
       with:
         mode: run
         command: ${{ inputs.test-command }}
-        package-manager: ${{ inputs.package-manager }}
+        # Run tests resolves the package manager with auto, so the shard
+        # command is built for the same one it runs under.
+        package-manager: auto
         shard: ${{ inputs.shard }}
         total: ${{ inputs.shard-total }}
 

@@ -137,11 +137,13 @@ export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR 
 
 /**
  * `--extra` flags for the browser coverage legs that ran: one
- * `coverage-browser-<browser>/coverage-final.json` per leg whose map arrived
- * (`exists`), nothing when none ran. A leg that didn't arrive is left out, so
- * the merge still reports the rest; the coverage job fails on it separately.
+ * `coverage-browser-<browser>/coverage-final.json` per leg whose folder
+ * arrived (`exists`), nothing when none ran. A leg whose folder never arrived
+ * is left out, so the merge still reports the rest, and the coverage job's
+ * arrival check fails on it. A folder that arrived without the map keeps its
+ * flag, so vitest-runner's merge fails on the missing file.
  * @param {string} browsers - The JSON list the coverage job got (`[]` when the legs were skipped).
- * @param {(file: string) => boolean} [exists] - Whether a leg's map is on disk.
+ * @param {(folder: string) => boolean} [exists] - Whether a leg's folder is on disk.
  * @returns {string}
  * @throws {TypeError} On a list that isn't JSON names.
  */
@@ -157,9 +159,8 @@ export function browserExtra(browsers, exists = () => true) {
 		throw new TypeError(`browsers must be a JSON list of names, got '${text}'`);
 	}
 	return list
-		.map((b) => `coverage-browser-${b}/coverage-final.json`)
-		.filter((file) => exists(file))
-		.map((file) => `--extra ${file}`)
+		.filter((b) => exists(`coverage-browser-${b}`))
+		.map((b) => `--extra coverage-browser-${b}/coverage-final.json`)
 		.join(" ");
 }
 
