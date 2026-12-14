@@ -92,7 +92,9 @@ for (const [name, text] of [
 ]) {
 	ok(
 		`${name} needs the plan and the legs`,
-		text.includes("needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage ]")
+		text.includes(
+			"needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard ]"
+		)
 	);
 	ok(`${name}'s if starts with !cancelled(), so skipped legs don't skip it`, jobIf(text)?.startsWith("!cancelled() &&"), jobIf(text));
 }
