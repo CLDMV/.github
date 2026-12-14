@@ -200,114 +200,53 @@ eq("lastCommand: a backslash-newline joins lines", lastCommand("A=1 \\\nnpm test
 eq("lastCommand: a newline inside double quotes isn't a break", lastCommand('A="x\ny" npm test'), 'A="x\ny" npm test');
 eq("lastCommand: a newline inside single quotes isn't a break", lastCommand("A='x\ny' npm test"), "A='x\ny' npm test");
 eq("lastCommand: an escaped backslash before a newline isn't a continuation", lastCommand("echo a\\\\\nnpm test"), "npm test");
-eq("lastCommand: a pipe ends a command", lastCommand("npm test | tee out"), "tee out");
-eq("lastCommand: a redirect isn't a pipe", lastCommand("npm test >| out"), "npm test >| out");
-eq("lastCommand: a comment line is skipped", lastCommand("npm ci\n# then\nnpm test"), "npm test");
-eq("lastCommand: # inside a word isn't a comment", lastCommand("npm test --grep=a#b"), "npm test --grep=a#b");
+eq("lastCommand: a single pipe isn't a break", lastCommand("npm test | tee out"), "npm test | tee out");
+eq("lastCommand: 2>&1 isn't a break", lastCommand("cd . && npm test 2>&1"), "npm test 2>&1");
+eq("lastCommand: an escaped ; isn't a break", lastCommand("echo a\\; npm test"), "echo a\\; npm test");
 eq(
 	'A="x\\ny" npm test gets --',
 	runCommand({ command: 'A="x\ny" npm test', pm: "npm", index: 1, total: 2 }),
 	'A="x\ny" npm test -- --shard=1/2 --blobs-dir=shard-blobs'
 );
 for (const command of [
-	"npm test;",
-	"npm test &&",
-	"npm test &",
-	"npm test\n# done",
-	"npm test # run",
-	"if true; then\nnpm test\nfi",
-	"{ npm test; }",
-	"(npm test)",
-	"for f in a; do npm test; done"
-]) {
-	throws(
-		`runCommand refuses ${JSON.stringify(command)}`,
-		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		/a group or compound command, or contains a here-document/
-	);
-}
-for (const command of [
 	"npm test 2>&1",
-	"npm test >&2",
 	"npm test &> out.txt",
-	"npm test >| out.txt",
 	"NODE_ENV=test npm test 2>&1",
-	"cd . && npm test 2>&1",
 	"npm run test:$(echo x)",
-	"npm test -- --seed=$(echo 1)",
-	"npm test -- --x=$((1+1))",
-	"npm test -- --x=$(cat a | head -1)",
-	"npm test -- --x=`echo a;b`",
-	"npm test -- --x=${A:-b}",
-	"! npm test",
-	"time npm test",
-	"exec npm test",
-	"A=1 command npm test"
+	"cd . && npm test"
 ]) {
 	eq(
 		`${JSON.stringify(command)} gets --`,
 		runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		`${command}${command.includes(" -- ") ? "" : " --"} --shard=1/2 --blobs-dir=shard-blobs`
+		`${command} -- --shard=1/2 --blobs-dir=shard-blobs`
 	);
 }
-eq(
-	"runner $(echo --x) gets the flags",
-	runCommand({ command: "runner $(echo --x)", pm: "npm", index: 1, total: 2 }),
-	"runner $(echo --x) --shard=1/2 --blobs-dir=shard-blobs"
-);
-eq("lastCommand: an escaped space before # isn't a comment", lastCommand("npm test \\ #x"), "npm test \\ #x");
-eq(
-	"a here-string isn't a here-document",
-	runCommand({ command: "npm test <<< x", pm: "npm", index: 1, total: 2 }),
-	"npm test <<< x -- --shard=1/2 --blobs-dir=shard-blobs"
-);
-for (const command of ["npm test | tee out.txt", "npm test |& cat", "npm test <<EOF\nhi\nEOF"]) {
-	throws(
-		`runCommand refuses ${JSON.stringify(command)}`,
-		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		/a group or compound command, or contains a here-document/
-	);
-}
-for (const command of ["npm ci && (cd pkg && npm test)", "(cd pkg; npm test 2>&1)", "cat <<EOF >x.txt\nhi\nEOF\nnpm test"]) {
-	throws(
-		`runCommand refuses ${JSON.stringify(command)}`,
-		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		/a group or compound command, or contains a here-document/
-	);
-}
-for (const command of [
-	"npm test 1>&2",
-	"npm test <&0",
-	"npm test 2>&-",
-	"npm test &>> out.txt",
-	'npm test -- --x="$(echo "a|b")"',
-	'npm test -- --grep="$(echo "a #b")"',
-	"A=$(echo 1) npm test",
-	"A=`echo 1` npm test",
-	'A="$(echo "x y")" npm test',
-	"env A=1 npm test",
-	"nice -n 10 npm test",
-	"timeout 600 npm test",
-	"nohup npm test",
-	"xvfb-run -a npm test",
-	"npm ci && (cd pkg && npm i) && npm test"
-]) {
+for (const command of ["env -- npm test", "nice npm test", "node run.mjs npm", 'vitest-runner -t "falls back to npm when"']) {
 	eq(
-		`${JSON.stringify(command)} gets --`,
+		`${JSON.stringify(command)} gets the flags as written`,
 		runCommand({ command, pm: "npm", index: 1, total: 2 }),
-		`${command}${command.includes(" -- ") ? "" : " --"} --shard=1/2 --blobs-dir=shard-blobs`
+		`${command} --shard=1/2 --blobs-dir=shard-blobs`
 	);
 }
-eq("an escaped > isn't a redirection", lastCommand("echo a\\>&npm test"), "npm test");
 eq(
-	"node with --pm npm isn't refused",
-	runCommand({ command: "node run.mjs --pm npm", pm: "npm", index: 1, total: 2 }),
-	"node run.mjs --pm npm --shard=1/2 --blobs-dir=shard-blobs"
+	"a quoted -- isn't npm's separator",
+	runCommand({ command: 'npm test --x="a -- b"', pm: "npm", index: 1, total: 2 }),
+	'npm test --x="a -- b" -- --shard=1/2 --blobs-dir=shard-blobs'
+);
+eq(
+	"a -- after npm counts",
+	runCommand({ command: "npm test -- -t x", pm: "npm", index: 1, total: 2 }),
+	"npm test -- -t x --shard=1/2 --blobs-dir=shard-blobs"
 );
 throws(
-	"runCommand refuses npm behind env -u NAME",
-	() => runCommand({ command: "env -u HOME npm test", pm: "npm", index: 1, total: 2 }),
-	/can't tell whether they need --/
+	"a trailing backslash is refused",
+	() => runCommand({ command: "npm test \\", pm: "npm", index: 1, total: 2 }),
+	/ends in a backslash/
+);
+eq(
+	"an escaped trailing backslash is fine",
+	runCommand({ command: "echo a\\\\", pm: "npm", index: 1, total: 2 }),
+	"echo a\\\\ --shard=1/2 --blobs-dir=shard-blobs"
 );
 eq(
 	"runCommand allows placeholders in a compound command",
@@ -347,6 +286,10 @@ eq("runsThroughNpm: an empty quoted value", runsThroughNpm('FOO="" npm test'), t
 	collectCommand({ mode: "merge", command: `x {blobs_dir} {browser_extra}${" ".repeat(200000)}y`, pm: "npm", browsers: "[]" });
 	// Guards the new escape loop (an unclosed quote over a long run of backslashes).
 	runsThroughNpm(`A="${"\\".repeat(400000)}`);
+	runsThroughNpm(`A=" ${"A=' ".repeat(200000)}npm`);
+	lastCommand(`${"'a';".repeat(200000)}`);
+	runCommand({ command: `npm test${" x".repeat(200000)}`, pm: "npm", index: 1, total: 2 });
+	runCommand({ command: `x ${"\\".repeat(400000)}`, pm: "npm", index: 1, total: 2 });
 	eq("runsThroughNpm stays fast on long assignment runs", Date.now() - started < 1000, true);
 }
 

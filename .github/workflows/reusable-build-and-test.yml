@@ -144,7 +144,7 @@ on:
 
             # ── Sharding (opt-in, #697) ──────────────────────────────────────
             test_shards:
-                description: "Split each Node matrix leg's tests across this many jobs (1-64; shards × Node versions must stay within GitHub's 256-job matrix limit). 1 (default) = no sharding, the jobs run exactly as before. With more, every shard runs test_command with --shard=k/n --blobs-dir=shard-blobs (or fills in {shard} and {blobs_dir}; use both or neither; a command that ends in an operator, a comment, a pipe into another command, a group or compound command, contains a here-document, or runs npm behind something the action can't read is refused), and a 🧩 Test Shards check job per Node version fails on any failed or missing shard. Jobs that run test_command unsharded (extra_build_os, publish) run it as written, so placeholders only fit a repo that always shards."
+                description: "Split each Node matrix leg's tests across this many jobs (1-64; shards × Node versions must stay within GitHub's 256-job matrix limit). 1 (default) = no sharding, the jobs run exactly as before. With more, every shard runs test_command with --shard=k/n --blobs-dir=shard-blobs (after -- for a plain npm command; or fills in {shard} and {blobs_dir}, use both or neither, for a command that doesn't end in the runner; a shard whose flags miss the runner writes no manifest and fails), and a 🧩 Test Shards check job per Node version fails on any failed or missing shard. Jobs that run test_command unsharded (extra_build_os, publish) run it as written, so placeholders only fit a repo that always shards."
                 required: false
                 type: number
                 default: 1
