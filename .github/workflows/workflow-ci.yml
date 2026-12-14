@@ -121,6 +121,45 @@ on:
                 type: string
                 default: ""
                 description: "Optional command run after the dependency install and before the build in the 🌐 Browser Tests job, to fetch the browsers the suite needs (e.g. `npx playwright install --with-deps chromium-headless-shell`). Runs as written. Ignored when `browser_test_command` is empty."
+            # ── Browser coverage legs (#696) ─────────────────────────────────
+            # Opt-in. Each browser runs its coverage suite in its own job; the
+            # coverage jobs wait for them, download their output and run
+            # `coverage_merge_command` before the summary, badge and PR block.
+            browser_coverage_browsers:
+                required: false
+                type: string
+                default: "[]"
+                description: "JSON list of browsers to run coverage legs for, e.g. '[\"chromium\", \"firefox\", \"webkit\"]'. Each gets one 🌐 Browser Coverage (<browser>) job on the latest LTS Node, run on the same events as the coverage jobs (pushes to the default branch, next and hotfixes with enable_coverage_badge; release PRs with enable_coverage_pr_comment). The coverage job waits for them. Default `[]` (off); only exactly `[]` or empty means off. Not JSON, not a list of names, or a name with characters other than letters, digits, `.`, `_` and `-` fails the run."
+            browser_coverage_install_command:
+                required: false
+                type: string
+                default: ""
+                description: "Optional command run in each browser coverage leg after the dependency install and before the build, with COVERAGE_BROWSER set to the leg's browser, e.g. `npx playwright install --with-deps $COVERAGE_BROWSER`. Runs as written."
+            browser_coverage_command:
+                required: false
+                type: string
+                default: ""
+                description: "Command each browser coverage leg runs, with COVERAGE_BROWSER set to the leg's browser. It must write its coverage into `browser_coverage_path`. Empty, or a single plain `npm run <script>`, `npm test`, `pnpm run <script>` or `pnpm test` naming a script the root package.json doesn't have, skips the legs (a pass). Anything else runs as written: chains, newlines and subshells, pnpm/yarn shorthands and `yarn run`, workspace flags (-w, -ws, --filter, --prefix) or `npm_config_*` assignments, an unknown flag before the name, a name with shell expansion in it, pnpm /regex/ selectors, start/restart/stop/env, and npm commands in a yarn repo or under an .npmrc that moves npm, and the coverage job runs as it does without browser coverage."
+            skip_browser_coverage:
+                required: false
+                type: boolean
+                default: false
+                description: "Skip the browser coverage legs. The repo Actions variable CLDMV_SKIP_BROWSER_COVERAGE set to 1 or true does the same. A skipped leg is a pass: the coverage job then runs exactly as it does without browser coverage (no wait, no download, no `coverage_merge_command`)."
+            browser_coverage_timeout_minutes:
+                required: false
+                type: number
+                default: 60
+                description: "Timeout for each browser coverage leg, in minutes. The coverage jobs wait for the legs, so a hung browser holds coverage until this runs out. Default 60."
+            browser_coverage_path:
+                required: false
+                type: string
+                default: "coverage-browser"
+                description: "Folder each browser coverage leg uploads, relative to the repo root. It's emptied before the leg's command runs, and a leg that leaves it empty fails. The coverage job downloads each leg's folder to `./coverage-browser-<browser>/` before `coverage_merge_command` runs."
+            coverage_merge_command:
+                required: false
+                type: string
+                default: ""
+                description: "Optional command the coverage jobs run after `coverage_command` (and after downloading the browser coverage legs' output to `./coverage-browser-<browser>/`) and before the summary at `coverage_summary_path` is read. Use it to merge extra coverage into that summary. A failure fails the coverage job and marks the badge `tests failing`. When browser legs are set, an empty or missing merge command skips them (nothing would read their output), and when the legs are skipped the merge command is left out too."
             # ── Lint & format (autofix) ──────────────────────────────────────
             # The lint-format job runs these. On internal branches it applies safe
             # fixes and opens them as a pull request; on fork PRs it runs the
@@ -728,6 +767,235 @@ jobs:
                   package-manager: ${{ steps.pm.outputs.package-manager }}
                   environment: ${{ inputs.test_environment }}
 
+    # Browser coverage plan (#696). Runs only where a coverage job runs (the
+    # coverage-badge and coverage-pr-comment conditions below) and only when
+    # `browser_coverage_browsers` is set, so ordinary feature PRs and repos
+    # without browser coverage never start it. The skips the inputs already
+    # settle (no command, skip_browser_coverage, CLDMV_SKIP_BROWSER_COVERAGE)
+    # keep it from starting at all, so coverage never waits on it for them.
+    # Otherwise it decides, from the inputs,
+    # CLDMV_SKIP_BROWSER_COVERAGE and the repo's package.json scripts, whether
+    # the legs run (see actions/coverage/steps/browser-coverage-plan). A skip
+    # is a pass: the legs are skipped and the coverage jobs run as before.
+    browser-coverage-plan:
+        name: "🌐 Browser Coverage Plan"
+        needs: [sync-gate, paths-gate, commit-gate]
+        if: >
+            !cancelled() &&
+            inputs.browser_coverage_browsers != '' &&
+            inputs.browser_coverage_browsers != '[]' &&
+            inputs.browser_coverage_command != '' &&
+            !(inputs.skip_browser_coverage == true ||
+            inputs.skip_browser_coverage == 'true') &&
+            !(vars.CLDMV_SKIP_BROWSER_COVERAGE == '1' ||
+            vars.CLDMV_SKIP_BROWSER_COVERAGE == 'true') &&
+            needs.sync-gate.outputs.is_master_sync != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.commit-gate.outputs.should_skip != 'true' &&
+            (((inputs.enable_coverage_badge == true ||
+            inputs.enable_coverage_badge == 'true') &&
+            github.event_name == 'push' && (github.ref ==
+            format('refs/heads/{0}', inputs.default_branch) || github.ref ==
+            'refs/heads/next' || github.ref == 'refs/heads/hotfixes')) ||
+            ((inputs.enable_coverage_pr_comment == true ||
+            inputs.enable_coverage_pr_comment == 'true') &&
+            github.event_name == 'pull_request' && (github.head_ref == 'next'
+            || github.head_ref == 'hotfixes') &&
+            github.event.pull_request.head.repo.full_name ==
+            github.repository))
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            run: ${{ steps.plan.outputs.run }}
+            browsers: ${{ steps.plan.outputs.browsers }}
+            skip_merge: ${{ steps.plan.outputs.skip_merge }}
+        steps:
+            # Only what the script check reads: package.json, the files that
+            # decide the package manager, and .npmrc.
+            - name: Checkout package.json
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  persist-credentials: "false"
+                  sparse-checkout: |
+                      /package.json
+                      /pnpm-lock.yaml
+                      /pnpm-workspace.yaml
+                      /yarn.lock
+                      /.npmrc
+                  sparse-checkout-cone-mode: "false"
+
+            - name: Plan browser coverage
+              id: plan
+              uses: CLDMV/.github/.github/actions/coverage/steps/browser-coverage-plan@v4
+              with:
+                  browsers: ${{ inputs.browser_coverage_browsers }}
+                  command: ${{ inputs.browser_coverage_command }}
+                  merge_command: ${{ inputs.coverage_merge_command }}
+                  package_manager: ${{ inputs.package_manager }}
+                  skip: ${{ inputs.skip_browser_coverage }}
+                  skip_variable: ${{ vars.CLDMV_SKIP_BROWSER_COVERAGE }}
+
+    # Browser coverage legs (#696): one job per browser from the plan. The
+    # coverage jobs `need` this one and download each leg's
+    # `coverage-browser-<browser>` artifact before `coverage_merge_command`.
+    # Builds with the src-preserving `coverage_build_command`, like
+    # `browser-test`.
+    browser-coverage:
+        name: "🌐 Browser Coverage (${{ matrix.browser }})"
+        needs: [browser-coverage-plan]
+        if: ${{ !cancelled() && needs.browser-coverage-plan.outputs.run == 'true' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                # The fallback only keeps the expression valid when the plan
+                # didn't run; the job's `if:` skips it then.
+                browser: ${{ fromJson(needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '["none"]') }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        timeout-minutes: ${{ inputs.browser_coverage_timeout_minutes }}
+        permissions:
+            contents: read
+        env:
+            COVERAGE_BROWSER: ${{ matrix.browser }}
+        steps:
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            - name: Resolve package manager
+              id: pm
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Setup Node.js
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              with:
+                  node-version: "lts/*"
+
+            - name: Install dependencies
+              if: inputs.workspace_repo == ''
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              env:
+                  CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+              with:
+                  package-manager: ${{ steps.pm.outputs.package-manager }}
+
+            # Umbrella workspace mode (opt-in): assemble the umbrella pnpm
+            # workspace around this checkout and install frozen from its lockfile.
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            # Run as written, like `browser_install_command`: `npx playwright
+            # install` resolves the repo's own playwright under every package
+            # manager.
+            - name: Install browser
+              if: inputs.browser_coverage_install_command != ''
+              shell: bash
+              env:
+                  CMD: ${{ inputs.browser_coverage_install_command }}
+              run: |
+                  echo "▶ $CMD"
+                  eval "$CMD"
+
+            - name: Build
+              if: ${{ !(inputs.skip_build == true || inputs.skip_build == 'true') }}
+              shell: bash
+              env:
+                  PM: ${{ steps.pm.outputs.package-manager }}
+                  CMD: ${{ inputs.coverage_build_command != '' && inputs.coverage_build_command || inputs.build_command }}
+              run: |
+                  cmd="$CMD"
+                  script=$(printf '%s' "$cmd" | sed -nE 's/^(npm|pnpm|yarn) run ([^ ]+).*/\2/p')
+                  if [ -n "$script" ] && ! node -e 'process.exit(require("./package.json").scripts?.[process.argv[1]] ? 0 : 1)' "$script"; then
+                    echo "::notice::No \"$script\" script in package.json; skipping the build."
+                    exit 0
+                  fi
+                  if [ "$PM" != "npm" ]; then
+                    case "$cmd" in
+                      "npm "*) cmd="$PM ${cmd#npm }" ;;
+                      "npx "*) if [ "$PM" = "pnpm" ]; then cmd="pnpm dlx ${cmd#npx }"; fi ;;
+                    esac
+                  fi
+                  echo "▶ $cmd"
+                  eval "$cmd"
+
+            # Cleared first, so anything already there (a committed
+            # placeholder, a stale build) can't pass for this leg's output.
+            - name: Clear browser coverage folder
+              shell: bash
+              env:
+                  SOURCE: ${{ inputs.browser_coverage_path }}
+              run: |
+                  case "$SOURCE" in
+                    "" | "." | "./" | /* | *..*)
+                      echo "::error title=Bad browser_coverage_path::browser_coverage_path must be a folder inside the repo, got '$SOURCE'."
+                      exit 1
+                      ;;
+                  esac
+                  rm -rf -- "$SOURCE"
+
+            - name: Browser coverage
+              id: coverage
+              shell: bash
+              env:
+                  PM: ${{ steps.pm.outputs.package-manager }}
+                  CMD: ${{ inputs.browser_coverage_command }}
+              run: |
+                  cmd="$CMD"
+                  if [ "$PM" != "npm" ]; then
+                    case "$cmd" in
+                      "npm "*) cmd="$PM ${cmd#npm }" ;;
+                      "npx "*) if [ "$PM" = "pnpm" ]; then cmd="pnpm dlx ${cmd#npx }"; fi ;;
+                    esac
+                  fi
+                  echo "▶ $cmd"
+                  eval "$cmd"
+
+            # Staged under a folder named for the leg, so the artifact carries
+            # `coverage-browser-<browser>/` at its root and the coverage job's
+            # merged download lands every leg in its own folder, one browser or
+            # many. Runs on a failed run too, so the merge still sees what the
+            # leg measured (the coverage job marks the badge `tests failing`
+            # either way). A leg that produced nothing fails here.
+            - name: Stage browser coverage
+              if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+              shell: bash
+              env:
+                  SOURCE: ${{ inputs.browser_coverage_path }}
+              run: |
+                  stage="${RUNNER_TEMP}/browser-coverage/coverage-browser-${COVERAGE_BROWSER}"
+                  if [ ! -d "$SOURCE" ] || [ -z "$(ls -A "$SOURCE")" ]; then
+                    echo "::error title=No browser coverage::browser_coverage_command left nothing in $SOURCE (browser_coverage_path)."
+                    exit 1
+                  fi
+                  mkdir -p "$stage"
+                  cp -R "$SOURCE"/. "$stage"/
+
+            - name: Upload browser coverage
+              if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: coverage-browser-${{ matrix.browser }}
+                  path: ${{ runner.temp }}/browser-coverage
+                  if-no-files-found: error
+                  include-hidden-files: true
+                  # A re-run of a failed leg uploads the same name again.
+                  overwrite: true
+                  # Same as the coverage summary: long enough that re-running a
+                  # failed coverage job still finds it.
+                  retention-days: 7
+
     # Python tests, once per run on Linux (#688). Opt-in: skipped unless
     # `python_test_command` is set. Docs-only changes, master syncs and bump
     # commits skip it like the Node jobs, but `node_project: false` doesn't:
@@ -873,7 +1141,7 @@ jobs:
         # alongside the matrix instead of waiting for the whole matrix to
         # finish first. `sync-gate` is `need`ed directly (instead of inherited
         # via `ci`) purely to reach its `is_master_sync` output.
-        needs: [ sync-gate, paths-gate, commit-gate ]
+        needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage ]
         # NOTE: a `type: boolean` input arrives as the STRING "true"/"false"
         # when a consumer passes it through a `${{ }}` expression — the standard
         # template does `enable_*: ${{ github.event.inputs.* != 'false' }}` — so
@@ -914,6 +1182,17 @@ jobs:
             build_cache_key_files: ${{ inputs.build_cache_key_files }}
             type_check_command: ${{ inputs.type_check_command }}
             coverage_command: ${{ inputs.coverage_command }}
+            # The browser coverage legs (#696) run in this workflow; the
+            # reusable downloads their artifacts and fails on a failed leg.
+            # When browser coverage was asked for but skipped (by the plan, or
+            # by the plan job not starting because a skip was already known),
+            # the merge command is dropped too, so coverage runs exactly as it
+            # does without browser coverage. A failed or cancelled plan (a
+            # malformed list, a lost runner) fails coverage the same way a
+            # failed leg does.
+            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result != 'success')) && inputs.coverage_merge_command || '' }}
+            browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
+            browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
             skip_type_check: ${{ inputs.skip_type_check }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}
             badges_branch: ${{ inputs.badges_branch }}
@@ -969,7 +1248,7 @@ jobs:
         # after it. `sync-gate` is `need`ed directly purely to reach its
         # `is_master_sync` output (a no-op here in practice, since sync-gate
         # only runs on `push` and this job only runs on `pull_request`).
-        needs: [ sync-gate, paths-gate, commit-gate ]
+        needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage ]
         # NOTE: see coverage-badge above — a `${{ }}`-passed boolean input
         # arrives as the STRING "true", so a bare `== true` skips the job.
         # `!cancelled()` guard: `sync-gate` skips on this job's own trigger
@@ -1018,6 +1297,17 @@ jobs:
             build_cache_key_files: ${{ inputs.build_cache_key_files }}
             type_check_command: ${{ inputs.type_check_command }}
             coverage_command: ${{ inputs.coverage_command }}
+            # The browser coverage legs (#696) run in this workflow; the
+            # reusable downloads their artifacts and fails on a failed leg.
+            # When browser coverage was asked for but skipped (by the plan, or
+            # by the plan job not starting because a skip was already known),
+            # the merge command is dropped too, so coverage runs exactly as it
+            # does without browser coverage. A failed or cancelled plan (a
+            # malformed list, a lost runner) fails coverage the same way a
+            # failed leg does.
+            coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result != 'success')) && inputs.coverage_merge_command || '' }}
+            browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
+            browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}
             skip_type_check: ${{ inputs.skip_type_check }}
             debug: ${{ inputs.debug }}

@@ -1,0 +1,37 @@
+name: "Browser Coverage Plan"
+description: "Decide whether workflow-ci.yml's browser coverage legs run (#696). Skips them, as a pass, when browser coverage is switched off (input or CLDMV_SKIP_BROWSER_COVERAGE), when the list is empty, or when the leg or merge command is empty or names an npm script the repo doesn't have. Fails on a malformed browser list."
+inputs:
+  browsers:
+    description: "browser_coverage_browsers as given: a JSON list of browser names."
+    required: false
+    default: "[]"
+  command:
+    description: "browser_coverage_command as given."
+    required: false
+    default: ""
+  merge_command:
+    description: "coverage_merge_command as given."
+    required: false
+    default: ""
+  skip:
+    description: "skip_browser_coverage as given (true/false)."
+    required: false
+    default: "false"
+  package_manager:
+    description: "workflow-ci.yml's package_manager input (auto, npm, yarn or pnpm), resolved the same way the legs resolve it."
+    required: false
+    default: "auto"
+  skip_variable:
+    description: "The repo's CLDMV_SKIP_BROWSER_COVERAGE Actions variable (1/true skips)."
+    required: false
+    default: ""
+outputs:
+  run:
+    description: "true when the legs run; false when they're skipped."
+  browsers:
+    description: "The normalised browser list as JSON (trimmed, deduplicated); [] when skipped."
+  skip_merge:
+    description: "true when browser coverage was asked for but skipped, so the coverage job leaves coverage_merge_command out and runs as it did before; false otherwise."
+runs:
+  using: "node24"
+  main: "action.mjs"

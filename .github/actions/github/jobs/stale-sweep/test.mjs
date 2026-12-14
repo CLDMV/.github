@@ -78,6 +78,14 @@ eq(run(issue(["stale"], { milestone: { title: "v5" } }), { staleDaysAgo: 20 }).a
 eq(run(issue(["status: blocked"])).action, Action.SKIP, "`status: blocked` (the real org label) exempts");
 eq(run(issue(["help wanted"])).action, Action.SKIP, "`help wanted` (the real org label) exempts");
 eq(run(issue(["good first issue"])).action, Action.SKIP, "`good first issue` (the real org label) exempts");
+eq(run(issue(["release: deferred"])).action, Action.SKIP, "`release: deferred` (the real org label) exempts an issue");
+const deferredStale = run(issue(["release: deferred", "stale"]), { staleDaysAgo: 20 });
+eq(deferredStale.action, Action.UNSTALE, "deferred issue already marked stale is un-staled, not closed");
+eq(
+	run(issue(["release: deferred"]), { isPR: true }).action,
+	Action.MARK_STALE,
+	"`release: deferred` is for issues only: it doesn't exempt a PR"
+);
 eq(run(issue(["type: dependencies"]), { isPR: true }).action, Action.SKIP, "`type: dependencies` PR exempts");
 
 console.log("defaults — match the org label set and stay in sync:");
@@ -88,6 +96,9 @@ for (const name of ["pinned", "help wanted", "good first issue", "status: blocke
 	eq(config.exemptIssueLabels.includes(name), true, `issue default exempts \`${name}\``);
 	eq(orgLabels.has(name), true, `\`${name}\` exists in data/github-labels.json`);
 }
+eq(config.exemptIssueLabels.includes("release: deferred"), true, "issue default exempts `release: deferred`");
+eq(orgLabels.has("release: deferred"), true, "`release: deferred` exists in data/github-labels.json");
+eq(config.exemptPrLabels.includes("release: deferred"), false, "PR default doesn't exempt `release: deferred`");
 for (const name of ["pinned", "status: blocked", "type: dependencies"]) {
 	eq(config.exemptPrLabels.includes(name), true, `PR default exempts \`${name}\``);
 	eq(orgLabels.has(name), true, `\`${name}\` exists in data/github-labels.json`);
