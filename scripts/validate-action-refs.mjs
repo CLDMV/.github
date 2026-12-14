@@ -20,7 +20,10 @@
  *    action inside them comes from the v4 tag, so a new action referenced
  *    `@v4` fails at job setup until a release moves v4 (#705). A commit-SHA
  *    pin is checked the same way, and gets a warning once the v4 tag has
- *    the path too, so it's switched back to `@v4`. Refs are read from
+ *    the path and takes every input the step passes, so it's switched back
+ *    to `@v4`. Inputs are checked against the ref's copy too: one a reusable
+ *    workflow's copy doesn't declare is an error (GitHub rejects the call),
+ *    as is one a pinned action's copy lacks. Refs are read from
  *    CLDMV/.github (origin when that's what origin is, else GitHub) into a
  *    scratch ref namespace that's deleted at the end of the run, Ctrl-C
  *    included; local tags and branches are never moved, and fetches
@@ -63,6 +66,11 @@ const RELEASE_TAG = `v${String(JSON.parse(readFileSync(join(REPO_ROOT, "package.
 
 // ---- helpers ---------------------------------------------------------------
 
+// Set once the exit handler is cleaning up. From then on a signalled child is
+// just a failed call: exiting from inside the handler would skip the rest of
+// the cleanup (and could leave .git/shallow.lock behind).
+let exiting = false;
+
 /**
  * Run a child process: { ok, out, err }. Ctrl-C and SIGTERM reach the whole
  * process group, so a child killed by one ends the run right away with the
@@ -71,6 +79,7 @@ const RELEASE_TAG = `v${String(JSON.parse(readFileSync(join(REPO_ROOT, "package.
  */
 function runChild(cmd, args, opts = {}) {
 	const res = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...opts });
+	if (exiting) return { ok: res.status === 0 && !res.signal, out: (res.stdout ?? "").trim(), err: res.stderr ?? "" };
 	if (res.signal === "SIGINT") process.exit(130);
 	if (res.signal === "SIGTERM") process.exit(143);
 	if (res.signal === "SIGHUP") process.exit(129);
@@ -269,7 +278,16 @@ const listScratchRefs = () => (tryGit(["for-each-ref", "--format=%(refname)", SC
  */
 function restoreShallow() {
 	const ours = [...fetchedShas].filter((sha) => !SHALLOW_BEFORE.has(sha));
-	if (!ours.length) return;
+	// Work out what to drop before taking the lock, so the lock is held only
+	// for the write and no git child runs under it.
+	const drop = new Set(
+		ours.filter(
+			(sha) =>
+				(tryGit(["for-each-ref", "--contains", sha, "--format=%(refname)"]) ?? "x") === "" &&
+				tryGit(["merge-base", "--is-ancestor", sha, "HEAD"]) === null
+		)
+	);
+	if (!drop.size) return;
 	const lockPath = `${SHALLOW_FILE}.lock`;
 	let lock;
 	try {
@@ -278,14 +296,6 @@ function restoreShallow() {
 		return;
 	}
 	try {
-		const drop = new Set(
-			ours.filter(
-				(sha) =>
-					(tryGit(["for-each-ref", "--contains", sha, "--format=%(refname)"]) ?? "x") === "" &&
-					tryGit(["merge-base", "--is-ancestor", sha, "HEAD"]) === null
-			)
-		);
-		if (!drop.size) return;
 		writeSync(
 			lock,
 			shallowLines()
@@ -307,8 +317,11 @@ function restoreShallow() {
 // an interrupt goes too. If any can't be deleted, .git/shallow is left alone:
 // a ref to a depth-1 commit with no shallow entry would break log and gc.
 const dropScratchRefs = () => {
+	exiting = true;
 	if (!IN_GIT) return;
-	for (const name of listScratchRefs()) tryGit(["update-ref", "-d", name]);
+	// Two passes: a delete interrupted by a second Ctrl-C just fails, and the
+	// next pass picks the ref up again.
+	for (let pass = 0; pass < 2; pass++) for (const name of listScratchRefs()) tryGit(["update-ref", "-d", name]);
 	if (SHALLOW_FILE && !listScratchRefs().length) restoreShallow();
 };
 process.on("exit", dropScratchRefs);
@@ -508,15 +521,35 @@ for (const file of files) {
 				// which fails the run. A @v4 action gets a warning (the release
 				// fixes it); a pin, or any reusable workflow, gets an error.
 				const atRef = inputsAt(resolved.sha, ref.self);
-				const localText = ref.self.kind === "action" ? null : readFileSync(join(REPO_ROOT, ref.self.path), "utf8");
-				const inTreeInputs = ref.self.kind === "action" ? declaredInputs(ref.local) : (workflowInputsIn(localText) ?? new Set());
-				const shown = SHA_RE.test(at) ? at.slice(0, 12) : at;
+				const workflow = ref.self.kind === "workflow";
+				const pinned = SHA_RE.test(at);
+				const inTreeInputs = workflow
+					? (workflowInputsIn(readFileSync(join(REPO_ROOT, ref.self.path), "utf8")) ?? new Set())
+					: declaredInputs(ref.local);
+				const shown = pinned ? at.slice(0, 12) : at;
+				const what = workflow ? "reusable workflow" : "action";
 				for (const [name, inpLine] of Object.entries(block.inputs)) {
-					if (atRef.has(name) || !inTreeInputs?.has(name)) continue;
-					const fatal = ref.self.kind === "workflow" || at !== RELEASE_TAG;
-					const what = ref.self.kind === "workflow" ? "reusable workflow" : "action";
+					if (atRef.has(name)) continue;
+					if (!inTreeInputs.has(name)) {
+						// Declared nowhere: a typo. Actions get invalid-input from the
+						// working-tree check below, except pins, which skip it.
+						if (workflow || pinned) {
+							findings.push({
+								kind: "invalid-input",
+								file: rel,
+								line: inpLine,
+								message: `\`${name}:\` passed to \`uses: ${block.uses}\` but the ${what} at ${shown} only declares: ${[...atRef].sort().join(", ") || "(no inputs)"}`
+							});
+						}
+						continue;
+					}
+					// The working tree declares it, the ref's copy doesn't. A reusable
+					// workflow rejects the call ("Invalid input"); an action ignores the
+					// input. A @v4 action gets a warning (the release fixes it); a pin,
+					// another ref or any reusable workflow gets an error.
+					const fatal = workflow || at !== RELEASE_TAG;
 					let message;
-					if (ref.self.kind === "workflow") {
+					if (workflow) {
 						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't an input of the ${what} at ${shown}, so GitHub rejects the call ("Invalid input"). ${at === RELEASE_TAG ? `Pin a next commit SHA that has it until a release moves ${at}.` : "Pin a commit that has it."} See ${PIN_NOTE}`;
 					} else if (fatal) {
 						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by the ${what} at ${shown}, so every run that uses that copy ignores it. Pin a commit that has it. See ${PIN_NOTE}`;
@@ -525,6 +558,9 @@ for (const file of files) {
 					}
 					(fatal ? findings : warnings).push({ kind: fatal ? "input-not-at-ref" : "input-not-on-ref", file: rel, line: inpLine, message });
 				}
+				// A pin's inputs were checked against the pinned copy above, so the
+				// working-tree check below would only contradict it.
+				if (pinned) block.inputsChecked = true;
 			}
 			if (resolved.sha && SHA_RE.test(at) && commitHas(resolved.sha, ref.self)) {
 				const release = resolveSelfRef(RELEASE_TAG);
@@ -533,11 +569,15 @@ for (const file of files) {
 				const releaseInputs = release.sha ? inputsAt(release.sha, ref.self) : null;
 				const inputsOnRelease = !releaseInputs || Object.keys(block.inputs).every((name) => releaseInputs.has(name));
 				if (release.sha && commitHas(release.sha, ref.self) && inputsOnRelease) {
+					// Same content at the pin and on v4 means nothing is lost by flipping.
+					const same = tryGit(["rev-parse", `${resolved.sha}:${target}`]) === tryGit(["rev-parse", `${release.sha}:${target}`]);
 					warnings.push({
 						kind: "pin-on-release-tag",
 						file: rel,
 						line: block.line,
-						message: `\`uses: ${block.uses}\` — ${target} is on ${RELEASE_TAG} now, so switch this pin back to @${RELEASE_TAG}. See ${PIN_NOTE}`
+						message: same
+							? `\`uses: ${block.uses}\` — ${target} on ${RELEASE_TAG} is the same as at the pin now, so switch this pin back to @${RELEASE_TAG}. See ${PIN_NOTE}`
+							: `\`uses: ${block.uses}\` — ${target} is on ${RELEASE_TAG} now but differs from the pinned copy. Switch back to @${RELEASE_TAG} once ${RELEASE_TAG} has what you pinned for. See ${PIN_NOTE}`
 					});
 				}
 			}
@@ -556,7 +596,7 @@ for (const file of files) {
 				continue;
 			}
 			for (const [name, inpLine] of Object.entries(block.inputs)) {
-				if (!declared.has(name)) {
+				if (!block.inputsChecked && !declared.has(name)) {
 					findings.push({
 						kind: "invalid-input",
 						file: rel,

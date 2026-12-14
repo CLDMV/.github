@@ -540,6 +540,108 @@ console.log(".git/shallow when something else reaches the fetched commit:");
 	ok("and the clone's history still walks", spawnSync("git", ["-C", ci, "log", "--all", "--oneline"], { env: gitEnv }).status === 0);
 }
 
+console.log("round 7:");
+{
+	// A typo'd input to a reusable workflow: declared nowhere, so GitHub
+	// rejects the call.
+	write(
+		full,
+		".github/workflows/caller.yml",
+		"on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      typo: hi\n"
+	);
+	const r = runAsIs(full);
+	ok("a reusable workflow input declared nowhere is invalid-input", r.code === 1 && /\[invalid-input\].*typo/.test(r.out), r.out);
+}
+{
+	// A pinned action is checked against the pinned copy only: an input that
+	// copy declares passes even if the working tree renamed it.
+	const pinnedCopy = action("old").replace("runs:", "inputs:\n  foo:\n    description: old name\nruns:");
+	write(upstream, ".github/actions/old/action.yml", pinnedCopy);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "I");
+	const shaI = git(upstream, "rev-parse", "HEAD");
+	write(full, ".github/actions/old/action.yml", action("old").replace("runs:", "inputs:\n  bar:\n    description: new name\nruns:"));
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@${shaI}\n        with:\n          foo: yes\n`
+	);
+	let r = runAsIs(full);
+	ok("a pinned action's input its pinned copy declares passes", r.code === 0, r.out);
+	write(
+		full,
+		".github/workflows/caller.yml",
+		`on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/old@${shaI}\n        with:\n          nope: yes\n`
+	);
+	r = runAsIs(full);
+	ok(
+		"and one declared nowhere is invalid-input against the pinned copy",
+		r.code === 1 && /\[invalid-input\].*nope.*foo/.test(r.out),
+		r.out
+	);
+	write(full, ".github/actions/old/action.yml", action("old"));
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+{
+	// Flip-back wording: same copy at the pin and on v4, or a different one.
+	let r = run(full, [`CLDMV/.github/.github/actions/old@${shaB}`]);
+	ok("a pin whose copy matches v4's says it's the same", /pin-on-release-tag.*is the same as at the pin/.test(r.out), r.out);
+	write(upstream, ".github/actions/old/action.yml", action("old-changed"));
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "J");
+	const shaJ = git(upstream, "rev-parse", "HEAD");
+	r = run(full, [`CLDMV/.github/.github/actions/old@${shaJ}`]);
+	ok("a pin whose copy differs from v4's says so", /pin-on-release-tag.*differs from the pinned copy/.test(r.out), r.out);
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+{
+	// A second Ctrl-C while cleanup runs its git children must not end the
+	// run there: .git/shallow.lock must not be left, and the scratch refs go.
+	const ci = tmp("ci-int2");
+	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
+	const bin = tmp("bin");
+	const flag = path.join(bin, "sent");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(
+		bin,
+		"git",
+		`#!/bin/bash\nfor a in "$@"; do\n  if [ "$a" = --contains ] && [ ! -e ${flag} ]; then touch ${flag}; kill -INT 0; sleep 5; fi\ndone\nexec ${realGit} "$@"\n`
+	);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	run(ci, [`CLDMV/.github/.github/actions/old@${shaA}`], [], { PATH: `${bin}:${process.env.PATH}` }, ["setsid", "-w"]);
+	ok("the interrupt hit cleanup", fs.existsSync(flag));
+	ok("no .git/shallow.lock is left", !fs.existsSync(path.join(ci, ".git", "shallow.lock")));
+	ok("no scratch refs are left", git(ci, "for-each-ref", "refs/validate-action-refs") === "");
+	ok(
+		"a later fetch in the clone works",
+		spawnSync("git", ["-C", ci, "fetch", "-q", "--depth=1", "origin", "main"], { env: gitEnv }).status === 0
+	);
+}
+
+{
+	// A second Ctrl-C while cleanup runs its git children must not end the
+	// run there: .git/shallow.lock must not be left, and the scratch refs go.
+	const ci = tmp("ci-int3");
+	git(ci, "clone", "-q", "--depth=1", "--no-tags", upstreamUrl, ".");
+	const bin = tmp("bin");
+	const flag = path.join(bin, "sent");
+	const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	write(
+		bin,
+		"git",
+		`#!/bin/bash\nfor a in "$@"; do\n  if [ "$a" = update-ref ] && [ ! -e ${flag} ]; then touch ${flag}; kill -INT 0; sleep 5; fi\ndone\nexec ${realGit} "$@"\n`
+	);
+	fs.chmodSync(path.join(bin, "git"), 0o755);
+	run(ci, [`CLDMV/.github/.github/actions/old@${shaA}`], [], { PATH: `${bin}:${process.env.PATH}` }, ["setsid", "-w"]);
+	ok("an interrupt during the scratch-ref delete hit cleanup", fs.existsSync(flag));
+	ok("no .git/shallow.lock is left", !fs.existsSync(path.join(ci, ".git", "shallow.lock")));
+	ok("no scratch refs are left", git(ci, "for-each-ref", "refs/validate-action-refs") === "");
+	ok(
+		"a later fetch in the clone works",
+		spawnSync("git", ["-C", ci, "fetch", "-q", "--depth=1", "origin", "main"], { env: gitEnv }).status === 0
+	);
+}
+
 console.log("typos and unreadable with:");
 {
 	const r = run(full, [], ["CLDMV/.github/.github/workflows/no-such-reusable.yml@v4"]);
