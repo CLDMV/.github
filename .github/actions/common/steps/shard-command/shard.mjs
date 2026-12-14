@@ -95,13 +95,36 @@ export function lastCommand(cmd) {
 
 /**
  * Whether a command runs through npm, past any leading `NAME=value`
- * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads arguments before a `--` as
- * its own config, so a script only sees the shard flags after one.
+ * assignments (`NODE_ENV=test npm test`, quoted values included). npm reads
+ * arguments before a `--` as its own config, so a script only sees the shard
+ * flags after one.
  * @param {string} cmd
  * @returns {boolean}
  */
 export function runsThroughNpm(cmd) {
-	return /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*npm(\s|$)/.test(cmd);
+	// A linear scan, one assignment at a time: a single regex with a repeated
+	// group over the assignments backtracks exponentially on some inputs.
+	const text = String(cmd);
+	const name = /[A-Za-z_][A-Za-z0-9_]*=/y;
+	const space = /\s+/y;
+	let i = 0;
+	for (;;) {
+		name.lastIndex = i;
+		if (!name.test(text)) break;
+		i = name.lastIndex;
+		const quote = text[i];
+		if (quote === '"' || quote === "'") {
+			const end = text.indexOf(quote, i + 1);
+			if (end === -1) return false;
+			i = end + 1;
+		} else {
+			while (i < text.length && !/\s/.test(text[i])) i++;
+		}
+		space.lastIndex = i;
+		if (!space.test(text)) return false;
+		i = space.lastIndex;
+	}
+	return /^npm(\s|$)/.test(text.slice(i));
 }
 
 /**

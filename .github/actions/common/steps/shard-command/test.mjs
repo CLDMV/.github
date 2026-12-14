@@ -183,6 +183,16 @@ eq("empty cap, no notice", parallelNotice(8, ""), "");
 eq("a cap at or above the jobs, no notice", parallelNotice(8, 8), "");
 eq("a cap below the jobs gets a notice", /only 2 of the 24 shard jobs/.test(parallelNotice(24, "2")), true);
 
+eq("runsThroughNpm: an unclosed quote isn't npm", runsThroughNpm('FOO="a b npm test'), false);
+eq("runsThroughNpm: an assignment with nothing after it isn't npm", runsThroughNpm("FOO=1"), false);
+eq("runsThroughNpm: an empty quoted value", runsThroughNpm('FOO="" npm test'), true);
+{
+	const started = Date.now();
+	runsThroughNpm(`A=${'"" A='.repeat(5000)}x`);
+	runsThroughNpm(`${"A= ".repeat(20000)}npx`);
+	eq("runsThroughNpm stays fast on long assignment runs", Date.now() - started < 1000, true);
+}
+
 console.log("browserExtra");
 eq("no legs, no flags", browserExtra("[]"), "");
 eq("empty is no legs", browserExtra(""), "");
