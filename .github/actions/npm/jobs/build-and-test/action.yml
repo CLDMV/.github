@@ -14,6 +14,14 @@ inputs:
     description: "Command to run pre-build tests"
     required: false
     default: "npm test"
+  shard:
+    description: "Opt-in sharding (#697): this job's shard number, 1..shard-total. Empty (default) runs the whole suite as before. A shard runs test-command with --shard=k/n --blobs-dir=shard-blobs (or fills in {shard} and {blobs_dir}), uploads shard-blobs/ as test-shard-<node>-<k> for the check job, and only shard 1 builds, packs and uploads the build artifacts."
+    required: false
+    default: ""
+  shard-total:
+    description: "Opt-in sharding (#697): how many shards the suite is split into. Used only with shard."
+    required: false
+    default: ""
   build-command:
     description: "Command to build package"
     required: false
@@ -193,7 +201,9 @@ runs:
     # build, save right after it. A no-op when build-cache-paths is empty.
     - name: Restore build cache
       id: build-cache
-      if: inputs.build-cache-paths != ''
+      # Unsharded only. A sharded leg restores it in shard 1, after the tests
+      # (below), so every shard tests the same tree whatever the cache holds.
+      if: inputs.build-cache-paths != '' && inputs.shard == ''
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: restore
@@ -201,34 +211,90 @@ runs:
         key-files: ${{ inputs.build-cache-key-files }}
         build-command: ${{ inputs.build-command }}
 
+    # Opt-in sharding (#697): the shard's own command, with --shard=k/n and
+    # --blobs-dir filled in.
+    - name: Resolve shard command
+      id: shard-command
+      if: inputs.shard != ''
+      uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+      with:
+        mode: run
+        command: ${{ inputs.test-command }}
+        # Run tests resolves the package manager with auto, so the shard
+        # command is built for the same one it runs under.
+        package-manager: auto
+        shard: ${{ inputs.shard }}
+        total: ${{ inputs.shard-total }}
+
     - name: Run pre-build tests
       id: pre-tests
       uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
       with:
-        test-command: ${{ inputs.test-command }}
+        test-command: ${{ inputs.shard != '' && steps.shard-command.outputs.command || inputs.test-command }}
         environment: ${{ inputs.test-environment }}
 
+    # The shard's manifest goes to the check job even when its tests failed,
+    # so the check names the failed files. A shard that never got this far
+    # uploads nothing, and the check fails it as missing.
+    # A shard that ran its tests but wrote no manifest got the flags in the
+    # wrong place; say so here instead of only failing the upload.
+    - name: Check the shard manifest
+      if: ${{ !cancelled() && inputs.shard != '' && (steps.pre-tests.outcome == 'success' || steps.pre-tests.outcome == 'failure') }}
+      shell: bash
+      run: |
+        if ! compgen -G "shard-blobs/shard-*.json" > /dev/null; then
+          echo "::error title=Shard manifest missing::no shard manifest in shard-blobs/. Either the command failed before vitest-runner wrote it (see the steps above), or the --shard and --blobs-dir flags didn't reach vitest-runner 2.2.0+: the command has to end in the runner (an npm script counts; npx --no vitest-runner and similar npx forms hand the flags to npm, so write npx --no -- vitest-runner), or use {shard} and {blobs_dir} to place them."
+          exit 1
+        fi
+
+    - name: Upload shard manifest
+      if: ${{ !cancelled() && inputs.shard != '' && (steps.pre-tests.outcome == 'success' || steps.pre-tests.outcome == 'failure') }}
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      with:
+        name: test-shard-${{ steps.get_node_version.outputs.node-label }}-${{ inputs.shard }}
+        path: shard-blobs
+        if-no-files-found: error
+        include-hidden-files: true
+        # A re-run of a failed shard uploads the same name again.
+        overwrite: true
+        retention-days: 7
+
+    # Sharded (#697): shard 1 restores the build cache here, after its tests
+    # and before its build, the only step that uses it.
+    - name: Restore build cache (shard 1)
+      id: build-cache-shard
+      if: inputs.build-cache-paths != '' && inputs.shard == '1'
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      with:
+        mode: restore
+        paths: ${{ inputs.build-cache-paths }}
+        key-files: ${{ inputs.build-cache-key-files }}
+        build-command: ${{ inputs.build-command }}
+
+    # When sharded, only shard 1 builds, packs and uploads: the build is the
+    # same in every shard, and the artifact name is per Node version.
     - name: Build package
       id: build
+      if: (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
       with:
         build-command: ${{ inputs.build-command }}
         environment: production
 
     - name: Save build cache
-      if: steps.build-cache.outputs.save == 'true'
+      if: (steps.build-cache.outputs.save == 'true' || steps.build-cache-shard.outputs.save == 'true') && (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
       with:
         mode: save
         paths: ${{ inputs.build-cache-paths }}
-        key: ${{ steps.build-cache.outputs.key }}
+        key: ${{ steps.build-cache.outputs.key || steps.build-cache-shard.outputs.key }}
 
     # Carve satellite packages from the build output into dist-packages/<name>/.
     # Optional; satellites also supported by folding the carve into build-command.
     # Runs after the build so dist/ is present, and before artifact upload so the
     # staged dirs ride the same artifact. See docs/conventions/satellite-packages.md.
     - name: Build satellite packages
-      if: inputs.build-subpackages-command != ''
+      if: inputs.build-subpackages-command != '' && (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
       with:
         build-command: ${{ inputs.build-subpackages-command }}
@@ -236,15 +302,18 @@ runs:
 
     - name: Create npm package
       id: create-package
+      if: (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/npm/steps/create-package@v4
       with:
         package-manager: ${{ inputs.package-manager }}
 
     - name: Extract package contents for artifacts
+      if: (inputs.shard == '' || inputs.shard == '1')
       shell: bash
       run: node "${{ github.action_path }}/extract-contents.mjs"
 
     - name: Upload build artifacts
+      if: (inputs.shard == '' || inputs.shard == '1')
       uses: CLDMV/.github/.github/actions/common/steps/upload-artifacts@v4
       with:
         artifact-name: build-artifacts-${{ steps.get_node_version.outputs.node-label }}
@@ -269,3 +338,5 @@ runs:
         PACKAGE_MANAGER: ${{ inputs.package-manager }}
         PRE_TESTS_OUTCOME: ${{ steps.pre-tests.outcome }}
         BUILD_OUTCOME: ${{ steps.build.outcome }}
+        SHARD: ${{ inputs.shard }}
+        SHARD_TOTAL: ${{ inputs.shard-total }}
