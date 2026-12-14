@@ -508,7 +508,21 @@ function triggersIn(text) {
  * Further pins are followed (not @v4 targets, which are consistent with v4)
  * up to a few levels.
  */
-function nestedProblems(commit, self, release, seen = new Set(), depth = 0) {
+/** Where a pinned copy's @v4 references resolve: the v4 tag, or (for a pin in a file that only runs from a tag) the working tree, which becomes v4. */
+function releaseBase(sha) {
+	return { label: RELEASE_TAG, ok: Boolean(sha), has: (self) => commitHas(sha, self), inputs: (self) => inputsAt(sha, self) };
+}
+const TREE_BASE = {
+	label: "the working tree",
+	ok: true,
+	has: (self) => existsSync(join(REPO_ROOT, self.path, ...(self.kind === "action" ? ["action.yml"] : []))),
+	inputs: (self) =>
+		self.kind === "action"
+			? (declaredInputs(join(REPO_ROOT, self.path, "action.yml")) ?? new Set())
+			: (workflowInputsIn(readFileSync(join(REPO_ROOT, self.path), "utf8")) ?? new Set())
+};
+
+function nestedProblems(commit, self, base, seen = new Set(), depth = 0) {
 	const key = `${commit}:${self.path}`;
 	if (depth > 4 || seen.has(key)) return [];
 	seen.add(key);
@@ -520,26 +534,36 @@ function nestedProblems(commit, self, release, seen = new Set(), depth = 0) {
 		if (!inner?.self) continue;
 		const where = `${block.uses} (${self.path} L${block.line})`;
 		if (inner.self.ref === RELEASE_TAG) {
-			if (!release.sha) continue;
-			if (!commitHas(release.sha, inner.self)) {
-				problems.push({ kind: "nested-not-on-release-tag", fatal: true, text: `${where}, which isn't on ${RELEASE_TAG} yet` });
+			if (!base.ok) continue;
+			if (!base.has(inner.self)) {
+				problems.push({ kind: "nested-not-on-release-tag", fatal: true, text: `${where}, which isn't in ${base.label}` });
 				continue;
 			}
-			const declared = inputsAt(release.sha, inner.self);
+			const declared = base.inputs(inner.self);
 			for (const name of Object.keys(block.inputs)) {
 				if (declared.has(name)) continue;
 				const workflow = inner.self.kind === "workflow";
 				problems.push({
 					kind: "nested-input-not-on-release-tag",
 					fatal: workflow,
-					text: `${where} with \`${name}:\`, which ${RELEASE_TAG}'s copy doesn't declare${workflow ? ' (GitHub rejects the call, "Invalid input")' : " (ignored there)"}`
+					text: `${where} with \`${name}:\`, which ${base.label === RELEASE_TAG ? `${RELEASE_TAG}'s copy` : base.label} doesn't declare${workflow ? ' (GitHub rejects the call, "Invalid input")' : " (ignored there)"}`
 				});
 			}
 			continue;
 		}
 		const pinned = resolveSelfRef(inner.self.ref);
 		if (pinned.sha && commitHas(pinned.sha, inner.self)) {
-			problems.push(...nestedProblems(pinned.sha, inner.self, release, seen, depth + 1));
+			// The inner pin runs from its own commit: its inputs must be declared there.
+			const declared = inputsAt(pinned.sha, inner.self);
+			for (const name of Object.keys(block.inputs)) {
+				if (!declared.has(name))
+					problems.push({
+						kind: "nested-input-not-at-pinned-ref",
+						fatal: true,
+						text: `${where} with \`${name}:\`, which the copy at ${inner.self.ref} doesn't declare`
+					});
+			}
+			problems.push(...nestedProblems(pinned.sha, inner.self, base, seen, depth + 1));
 		} else if (pinned.error) {
 			// Unreadable: nothing past this pin could be checked, so it fails
 			// like any other unreadable ref (once per ref).
@@ -755,14 +779,17 @@ for (const file of files) {
 				// working-tree check below would only contradict it.
 				if (at !== RELEASE_TAG) block.inputsChecked = true;
 			}
-			if (resolved.sha && at !== RELEASE_TAG && fromCommit && commitHas(resolved.sha, ref.self)) {
-				const release = resolveSelfRef(RELEASE_TAG);
-				for (const problem of nestedProblems(resolved.sha, ref.self, release)) {
+			if (resolved.sha && at !== RELEASE_TAG && commitHas(resolved.sha, ref.self)) {
+				// From this repo's own runs the pinned copy's @v4 references hit the
+				// v4 tag; from a tag-only file they hit the release that ships this
+				// working tree.
+				const base = fromCommit ? releaseBase(resolveSelfRef(RELEASE_TAG).sha) : TREE_BASE;
+				for (const problem of nestedProblems(resolved.sha, ref.self, base)) {
 					(problem.fatal ? findings : warnings).push({
 						kind: problem.kind,
 						file: rel,
 						line: block.line,
-						message: `\`uses: ${block.uses}\` — the pinned copy references ${problem.text}, so this repo's own runs ${problem.fatal ? "fail there too" : "ignore it there"}. Pin that reference in the pinned commit as well. See ${PIN_NOTE}`
+						message: `\`uses: ${block.uses}\` — the pinned copy references ${problem.text}, so ${fromCommit ? "this repo's own runs" : "runs from the next release"} ${problem.fatal ? "fail there" : "ignore it there"}. Fix that reference in the pinned commit and re-pin. See ${PIN_NOTE}`
 					});
 				}
 			}

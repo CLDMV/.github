@@ -43,7 +43,9 @@
 //   - composites reached through ./, workflows with workflow_dispatch as
 //     well as workflow_call, and list-form triggers count as run-from-commit;
 //   - a pinned copy's own @v4 references (paths and inputs) and its own
-//     pins are checked, and an unreadable inner pin is fetch-failed;
+//     pins (paths and inputs) are checked, and an unreadable inner pin is
+//     fetch-failed; in a tag-only file the @v4 ones are checked against the
+//     working tree;
 //   - another tag's inputs are checked against that tag's copies;
 //   - inputs to ./ reusable workflows, and inputs the working tree dropped
 //     from a reusable v4 still declares, are errors;
@@ -880,6 +882,62 @@ console.log("round 10:");
 	fs.chmodSync(path.join(bin, "git"), 0o755);
 	const r = run(ci, [`CLDMV/.github/.github/actions/outer@${shaO}`], [], { PATH: `${bin}:${process.env.PATH}` });
 	ok("an unreadable pin inside a pinned copy is fetch-failed", r.code === 1 && /\[fetch-failed\].*outer/.test(r.out), r.out);
+	git(upstream, "reset", "-q", "--hard", shaB);
+}
+
+console.log("round 12:");
+{
+	// Commit P adds `outerp`, which calls old-reusable@A with z: but A's copy
+	// takes no inputs. The working-tree outerp is fine; a push workflow pins
+	// outerp@P, whose pinned copy GitHub rejects.
+	write(
+		upstream,
+		".github/workflows/outerp.yml",
+		`on:\n  workflow_call:\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@${shaA}\n    with:\n      z: hi\n`
+	);
+	// And `outerg`, an action using gone@v4, which exists nowhere.
+	write(
+		upstream,
+		".github/actions/outerg/action.yml",
+		"name: outerg\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/gone@v4\n"
+	);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "P");
+	const shaP = git(upstream, "rev-parse", "HEAD");
+	write(
+		full,
+		".github/workflows/outerp.yml",
+		`on:\n  workflow_call:\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@${shaA}\n`
+	);
+	write(
+		full,
+		".github/actions/outerg/action.yml",
+		"name: outerg\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/old@v4\n"
+	);
+	write(full, ".github/workflows/caller.yml", `on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/outerp.yml@${shaP}\n`);
+	let r = runAsIs(full);
+	ok(
+		"a pinned copy passing its own pin an undeclared input fails",
+		r.code === 1 && /nested-input-not-at-pinned-ref.*z:/.test(r.out),
+		r.out
+	);
+	// A tag-only file pinning outerg@P: consumers run P's copy, whose gone@v4
+	// isn't in the working tree that becomes v4.
+	write(full, ".github/workflows/caller.yml", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+	write(
+		full,
+		".github/workflows/tagonly.yml",
+		`on:\n  workflow_call:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: CLDMV/.github/.github/actions/outerg@${shaP}\n`
+	);
+	r = runAsIs(full);
+	ok(
+		"a pin in a tag-only file has its copy's @v4 references checked against the working tree",
+		r.code === 1 && /tagonly\.yml.*nested-not-on-release-tag.*gone@v4/.test(r.out),
+		r.out
+	);
+	fs.rmSync(path.join(full, ".github/workflows/tagonly.yml"));
+	fs.rmSync(path.join(full, ".github/workflows/outerp.yml"));
+	fs.rmSync(path.join(full, ".github/actions/outerg"), { recursive: true, force: true });
 	git(upstream, "reset", "-q", "--hard", shaB);
 }
 

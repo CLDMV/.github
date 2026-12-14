@@ -38,6 +38,10 @@ This only affects files this repo's own runs take from the pushed commit: every 
 - `nested-not-on-release-tag` (error): a pinned action or reusable workflow whose own pinned copy references something `@v4` that `v4` doesn't have yet. The pinned copy runs from its commit, but its `@v4` references still come from the tag, so pin those in the pinned commit too.
 - `nested-input-not-on-release-tag` (error for a reusable workflow, warning for an action): the pinned copy passes an input to something `@v4` that `v4`'s copy doesn't declare.
 - `nested-bad-pin` (error): the pinned copy pins something to a commit that doesn't exist or doesn't have the path.
+- `nested-input-not-at-pinned-ref` (error): the pinned copy pins something and passes it an input that copy doesn't declare.
+
+These nested checks also run for a pin in a file that only runs from a tag. There the pinned copy's `@v4` references are checked against the working tree, since that's what `v4` will be when those files run.
+
 - `fetch-failed` (error, once per ref): the validator couldn't read the ref from `origin` (or from GitHub when `origin` isn't CLDMV/.github, such as a fork), so it couldn't check anything at that ref. Re-run it.
 
 The validator fetches what it needs into a scratch ref namespace and deletes it at the end of the run (Ctrl-C, SIGTERM and a closed terminal included), so it never moves your local tags or branches. It only fetches at depth 1 in a clone that's already shallow, and afterwards takes the commits it fetched back out of `.git/shallow`, unless something else in the clone now reaches them.
