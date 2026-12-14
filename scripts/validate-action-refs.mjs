@@ -14,12 +14,22 @@
  *    both tags and 40-char SHA pins (verified via `git ls-remote`).
  *    Example: `aquasecurity/trivy-action@0.28.0` (no such tag).
  *
+ * 3. **Self-references the ref doesn't have** — `uses: CLDMV/.github/<path>@v4`
+ *    where `<path>` isn't on the v4 tag yet. This repo's own local-* runs
+ *    take the reusable workflows from the pushed commit, but every `@v4`
+ *    action inside them comes from the v4 tag, so a new action referenced
+ *    `@v4` fails at job setup until a release moves v4 (#705). A commit-SHA
+ *    pin is checked the same way, and gets a warning once the v4 tag has
+ *    the path too, so it's switched back to `@v4`. See
+ *    docs/conventions/new-internal-actions.md.
+ *
  * Designed to run as a step in local-ci.yml. Exits 1 on any finding; writes
  * a per-finding section to $GITHUB_STEP_SUMMARY when running under Actions.
  *
  * Self-contained. Uses Node built-ins only — no `npm install` required.
  *
  * Local run for ad-hoc validation: `node scripts/validate-action-refs.mjs`.
+ * `VALIDATE_ACTION_REFS_ROOT` points it at another checkout (the tests use it).
  *
  * @module @cldmv/.github.scripts.validate-action-refs
  */
@@ -28,8 +38,13 @@ import { readFileSync, existsSync, appendFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
 
-const REPO_ROOT = resolve(import.meta.dirname, "..");
+const REPO_ROOT = process.env.VALIDATE_ACTION_REFS_ROOT
+	? resolve(process.env.VALIDATE_ACTION_REFS_ROOT)
+	: resolve(import.meta.dirname, "..");
 const SELF_REPO = "CLDMV/.github"; // self-references resolve to local paths
+const PIN_NOTE = "docs/conventions/new-internal-actions.md";
+// The rolling major tag consumers use, e.g. v4 for 4.x.
+const RELEASE_TAG = `v${String(JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version).split(".")[0]}`;
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -92,11 +107,17 @@ function resolveRef(uses, _) {
 	// Self-repo absolute: CLDMV/.github/.github/actions/foo@v3
 	const selfMatch = uses.match(/^([\w-]+\/[\w.-]+)\/\.github\/actions\/([\w./-]+)@(.+)$/);
 	if (selfMatch && selfMatch[1] === SELF_REPO) {
-		return { local: join(REPO_ROOT, ".github", "actions", selfMatch[2], "action.yml") };
+		return {
+			local: join(REPO_ROOT, ".github", "actions", selfMatch[2], "action.yml"),
+			self: { kind: "action", path: `.github/actions/${selfMatch[2].replace(/\/+$/, "")}`, ref: selfMatch[3] }
+		};
 	}
-	// Self-repo workflow ref: CLDMV/.github/.github/workflows/foo@v3 — workflow_call, skip
-	if (uses.match(/^([\w-]+\/[\w.-]+)\/\.github\/workflows\/.+@.+$/)) {
-		if (uses.startsWith(SELF_REPO + "/")) return { selfWorkflow: true };
+	// Self-repo workflow ref: CLDMV/.github/.github/workflows/foo.yml@v4 (workflow_call)
+	const workflowMatch = uses.match(/^([\w-]+\/[\w.-]+)\/\.github\/workflows\/(.+)@(.+)$/);
+	if (workflowMatch) {
+		if (workflowMatch[1] === SELF_REPO) {
+			return { selfWorkflow: true, self: { kind: "workflow", path: `.github/workflows/${workflowMatch[2]}`, ref: workflowMatch[3] } };
+		}
 		return null;
 	}
 	// Relative workflow_call: ./.github/workflows/foo.yml — skip (workflow, not action)
@@ -173,9 +194,74 @@ function remoteTagExists(owner, repo, version) {
 	}
 }
 
+const SHA_RE = /^[0-9a-f]{40}$/i;
+const gitQuiet = (args) =>
+	execFileSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+const tryGit = (args) => {
+	try {
+		return gitQuiet(args);
+	} catch {
+		return null;
+	}
+};
+
+const IN_GIT = tryGit(["rev-parse", "--is-inside-work-tree"]) === "true";
+const HAS_ORIGIN = IN_GIT && tryGit(["remote", "get-url", "origin"]) !== null;
+const SELF_URL = `https://github.com/${SELF_REPO}.git`;
+
+const resolvedRefs = new Map();
+/** Look `ref` up in this checkout: a commit SHA, a tag, or an origin branch. */
+function localCommit(ref) {
+	if (SHA_RE.test(ref)) return tryGit(["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+	return (
+		tryGit(["rev-parse", "-q", "--verify", `refs/tags/${ref}^{commit}`]) ??
+		tryGit(["rev-parse", "-q", "--verify", `refs/remotes/origin/${ref}^{commit}`])
+	);
+}
+/** Fetch `ref` from `remote` (a remote name or URL) at depth 1, into the refs localCommit reads. */
+function fetchRef(remote, ref) {
+	if (SHA_RE.test(ref)) {
+		tryGit(["fetch", "-q", "--no-tags", "--depth=1", remote, ref]);
+		return;
+	}
+	if (tryGit(["fetch", "-q", "--no-tags", "--force", "--depth=1", remote, `+refs/tags/${ref}:refs/tags/${ref}`]) === null) {
+		tryGit(["fetch", "-q", "--no-tags", "--force", "--depth=1", remote, `+refs/heads/${ref}:refs/remotes/origin/${ref}`]);
+	}
+}
+/**
+ * Resolve a self-reference's `@ref` to a commit in this checkout. With an
+ * origin remote it fetches first (CI checks out one commit with no tags, and
+ * a local v4 tag can be stale). Without one it uses what's local and only
+ * fetches from GitHub when the ref isn't there. Returns the commit SHA, or
+ * null when the ref doesn't exist.
+ */
+function resolveSelfRef(ref) {
+	if (resolvedRefs.has(ref)) return resolvedRefs.get(ref);
+	let sha;
+	if (HAS_ORIGIN) {
+		fetchRef("origin", ref);
+		sha = localCommit(ref);
+	} else {
+		sha = localCommit(ref);
+		if (!sha) {
+			fetchRef(SELF_URL, ref);
+			sha = localCommit(ref);
+		}
+	}
+	resolvedRefs.set(ref, sha);
+	return sha;
+}
+
+/** Does `commit` hold the referenced action (action.yml / action.yaml) or workflow file? */
+function commitHas(commit, self) {
+	const candidates = self.kind === "action" ? [`${self.path}/action.yml`, `${self.path}/action.yaml`] : [self.path];
+	return candidates.some((p) => tryGit(["cat-file", "-e", `${commit}:${p}`]) !== null);
+}
+
 // ---- main ------------------------------------------------------------------
 
 const findings = [];
+const warnings = [];
 const files = listYamlFiles();
 const remoteCache = new Map();
 
@@ -191,6 +277,41 @@ for (const file of files) {
 	for (const block of blocks) {
 		const ref = resolveRef(block.uses, file);
 		if (!ref) continue;
+
+		// Self-reference: the path must exist at the ref it names. Needs a
+		// git checkout to read other commits; skipped (with a notice) without.
+		if (ref.self && IN_GIT) {
+			const { ref: at, path: target } = ref.self;
+			const commit = resolveSelfRef(at);
+			if (!commit) {
+				findings.push({
+					kind: "unknown-ref",
+					file: rel,
+					line: block.line,
+					message: `\`uses: ${block.uses}\` names ${at}, which isn't a tag, branch or commit in ${SELF_REPO}`
+				});
+			} else if (!commitHas(commit, ref.self)) {
+				const pinned = SHA_RE.test(at);
+				findings.push({
+					kind: pinned ? "not-at-pinned-ref" : "not-on-release-tag",
+					file: rel,
+					line: block.line,
+					message: pinned
+						? `\`uses: ${block.uses}\` — ${target} isn't in commit ${at.slice(0, 12)}. Pin a commit that has it. See ${PIN_NOTE}`
+						: `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet, so this repo's own runs fail at job setup until a release moves ${at}. Pin it to a next commit SHA that has it, and switch back to @${at} after the release. See ${PIN_NOTE}`
+				});
+			} else if (SHA_RE.test(at)) {
+				const release = resolveSelfRef(RELEASE_TAG);
+				if (release && commitHas(release, ref.self)) {
+					warnings.push({
+						kind: "pin-on-release-tag",
+						file: rel,
+						line: block.line,
+						message: `\`uses: ${block.uses}\` — ${target} is on ${RELEASE_TAG} now, so switch this pin back to @${RELEASE_TAG}. See ${PIN_NOTE}`
+					});
+				}
+			}
+		}
 
 		// Local action: validate inputs against declared
 		if (ref.local) {
@@ -238,6 +359,23 @@ for (const file of files) {
 
 const summary = process.env.GITHUB_STEP_SUMMARY;
 const writeSum = (s) => summary && appendFileSync(summary, s + "\n");
+
+if (!IN_GIT) {
+	console.log(`ℹ️ validate-action-refs — not a git checkout, so ${SELF_REPO} self-references weren't checked against their refs`);
+	writeSum(`ℹ️ Not a git checkout: ${SELF_REPO} self-references weren't checked against their refs.`);
+}
+
+if (warnings.length) {
+	console.warn(`⚠️ validate-action-refs — ${warnings.length} warning(s):`);
+	writeSum(`### ⚠️ Action-ref validator — ${warnings.length} warning(s)`);
+	writeSum("");
+	for (const w of warnings) {
+		console.warn(`  ${w.file} L${w.line}  [${w.kind}]  ${w.message}`);
+		console.warn(`::warning file=${w.file},line=${w.line}::[${w.kind}] ${w.message}`);
+		writeSum(`- \`${w.file}\` L${w.line} **[${w.kind}]** ${w.message}`);
+	}
+	writeSum("");
+}
 
 if (findings.length === 0) {
 	console.log("✅ validate-action-refs — no findings");

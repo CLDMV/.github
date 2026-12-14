@@ -1,0 +1,32 @@
+# Adding a new internal action or reusable workflow
+
+This repo runs its own CI, release and publish through the `local-*` workflows. They call the reusable workflows from the pushed commit, but every `uses: CLDMV/.github/...@v4` inside those reusables comes from the `v4` tag, which is the last release. A new action or reusable workflow isn't on `v4` until the release that adds it ships, so a `@v4` reference to it fails this repo's own runs at job setup:
+
+```text
+Can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action 'CLDMV/.github/.github/actions/<path>@v4'.
+```
+
+GitHub downloads every action a job names when the job starts, even when the step that uses it is skipped. Consumers aren't affected, since they get the reusable and the action from the same tag. v4.56.0's publish run hit this with `common/steps/shard-command` (#705).
+
+## Pin, then flip
+
+1. **Pin.** In the change that adds the action, reference it by a `next` commit SHA that already has it:
+
+   ```yaml
+   uses: CLDMV/.github/.github/actions/common/steps/my-new-action@<40-char next sha> # pinned until the next release, then @v4
+   ```
+
+   Push the action first (or use the SHA of an earlier commit on the branch that has it), then point the reference at that commit. Consumers resolve the SHA as well, so nothing else changes for them.
+
+2. **Ship.** The release moves `v4` to a commit that has the action.
+
+3. **Flip.** In the next release, change the pin back to `@v4`.
+
+`🧪 Validate workflows + actions` (`scripts/validate-action-refs.mjs`) enforces both halves:
+
+- `not-on-release-tag` (error): a `@v4` reference to a path the `v4` tag doesn't have yet. Pin it as in step 1.
+- `not-at-pinned-ref` (error): a SHA pin to a commit that doesn't have the path.
+- `pin-on-release-tag` (warning): a SHA pin whose path is on `v4` now. Flip it back to `@v4`.
+- `unknown-ref` (error): a ref that isn't a tag, branch or commit in this repo.
+
+The same applies to a new reusable workflow called with `uses: CLDMV/.github/.github/workflows/<file>.yml@v4`.
