@@ -210,7 +210,17 @@ function npmCall(cmd) {
 		i = skip(wordEnd(text, i));
 	}
 	let stop = wordEnd(text, i);
-	if (stop - i !== 3 || !(text.startsWith("npm", i) || text.startsWith("npx", i))) return { npm: false, separated: false };
+	if (stop - i === 3 && text.startsWith("npx", i)) {
+		// npx puts its own -- before the first positional word, so the flags
+		// reach the runner as written, except after --no, which takes that
+		// word as its value and leaves the flags to npm.
+		const next = skip(stop);
+		const after = wordEnd(text, next);
+		const noDash = after - next === 4 && text.startsWith("--no", next);
+		const dashAfter = noDash && wordEnd(text, skip(after)) - skip(after) === 2 && text.startsWith("--", skip(after));
+		return { npm: false, separated: false, npxNo: noDash && !dashAfter };
+	}
+	if (stop - i !== 3 || !text.startsWith("npm", i)) return { npm: false, separated: false };
 	for (i = skip(stop); i < text.length; i = skip(stop)) {
 		// A pipe ends npm's own arguments.
 		if (text[i] === "|") break;
@@ -221,7 +231,7 @@ function npmCall(cmd) {
 }
 
 /**
- * Whether a command runs through npm: a plain `npm` or `npx` command word after any
+ * Whether a command runs through npm: a plain `npm` command word after any
  * leading `NAME=value` assignments (`NODE_ENV=test npm test`, quoted values
  * included). Anything else in front (a wrapper such as `env` or `nice`, a
  * substitution) reads as not npm.
@@ -246,7 +256,7 @@ export function runsThroughNpm(cmd) {
  */
 export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR }) {
 	// `npx --no x` means the installed x; pnpm dlx would download it instead.
-	const cmd = pm === "pnpm" ? pmCommand(pm, command).replace(/^pnpm dlx --no\s+/, "pnpm exec ") : pmCommand(pm, command);
+	const cmd = pm === "pnpm" ? pmCommand(pm, command).replace(/^pnpm dlx --no\s+(--\s+)?/, "pnpm exec ") : pmCommand(pm, command);
 	if (!cmd) throw new TypeError("the test or coverage command is empty");
 	if (!Number.isInteger(index) || index < 1 || index > total) throw new TypeError(`shard ${index} is outside 1..${total}`);
 	const folder = blobsDir(dir);
@@ -264,6 +274,8 @@ export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR 
 	while (backslashes < cmd.length && cmd[cmd.length - 1 - backslashes] === "\\") backslashes++;
 	if (backslashes % 2 === 1) throw new TypeError("the command ends in a backslash, which would escape the appended shard flags");
 	const call = npmCall(lastCommand(cmd));
+	if (call.npxNo)
+		throw new TypeError("npx --no hands the appended shard flags to npm; write npx --no -- vitest-runner (or use an npm script)");
 	return call.npm && !call.separated ? `${cmd} -- ${args}` : `${cmd} ${args}`;
 }
 
@@ -316,7 +328,7 @@ export function collectCommand({ mode, command = "", pm, dir = DEFAULT_BLOBS_DIR
 		// Any case, like the workflow's contains() that lets the legs run for it.
 		if (/\{browser_extra\}/i.test(cmd)) cmd = cmd.replace(/\{browser_extra\}/gi, browserExtra(browsers, exists)).trimEnd();
 		// `npx --no` keeps npx on the installed runner; pnpm's rewrite to `pnpm dlx` has no --no and would fetch a package.
-		if (pm === "pnpm") cmd = cmd.replace(/^pnpm dlx --no\s+/, "pnpm exec ");
+		if (pm === "pnpm") cmd = cmd.replace(/^pnpm dlx --no\s+(--\s+)?/, "pnpm exec ");
 		return cmd;
 	}
 	const bin = pm === "pnpm" ? "pnpm exec vitest-runner" : pm === "yarn" ? "yarn vitest-runner" : "npx --no vitest-runner";
