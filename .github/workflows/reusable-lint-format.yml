@@ -211,15 +211,28 @@ jobs:
                   echo "▶ $cmd"
                   eval "$cmd" || true
 
+            # A file the autofix may never change (package.json, a lockfile,
+            # anything under a dot-directory such as .github/) is put back
+            # here with a warning, using the apply step's own path policy.
+            # Otherwise one such file would make the apply step refuse the
+            # whole patch on every push. The format check below still fails
+            # on it, so it gets fixed by hand.
+            - name: Leave out files the autofix may not change
+              uses: CLDMV/.github/.github/actions/git/steps/apply-lint-patch@v4
+              with:
+                  restore-rejected: "true"
+
             # Dirty means tracked changes versus HEAD: `git diff --quiet HEAD`
             # covers staged and unstaged work and ignores untracked files, so a
             # stray .eslintcache or build output cannot end up in the patch.
+            # Submodules are ignored: a gitlink is never a formatting change,
+            # and the apply step would refuse it.
             - name: Detect changes
               id: diff
               shell: bash
               run: |
                   git add -u
-                  if git diff --quiet HEAD; then
+                  if git diff --quiet --ignore-submodules=all HEAD; then
                     echo "dirty=false" >> "$GITHUB_OUTPUT"
                   else
                     echo "dirty=true" >> "$GITHUB_OUTPUT"
@@ -236,8 +249,18 @@ jobs:
               shell: bash
               env:
                   DIRTY: ${{ steps.diff.outputs.dirty }}
+              # The publish job and autofix-pr act on `dirty` / `clean`, not
+              # the diff step's `true` / `false`. Anything else fails here, so
+              # a missing diff result can never read as `clean`.
               run: |
-                  echo "state=$DIRTY" >> "$GITHUB_OUTPUT"
+                  case "$DIRTY" in
+                      true) echo "state=dirty" >> "$GITHUB_OUTPUT" ;;
+                      false) echo "state=clean" >> "$GITHUB_OUTPUT" ;;
+                      *)
+                          echo "::error::unexpected diff result '$DIRTY'; leaving the fix state empty"
+                          exit 1
+                          ;;
+                  esac
 
             # The patch is the fix job's product: TRACKED modifications only,
             # as a binary-capable diff against HEAD. An untracked file a
@@ -249,7 +272,7 @@ jobs:
               if: steps.diff.outputs.dirty == 'true'
               shell: bash
               run: |
-                  git diff --binary HEAD > "${RUNNER_TEMP}/lint-format.patch"
+                  git diff --binary --ignore-submodules=all HEAD > "${RUNNER_TEMP}/lint-format.patch"
                   echo "Patch: $(wc -c < "${RUNNER_TEMP}/lint-format.patch") bytes"
 
             - name: Upload the fix patch
@@ -262,9 +285,10 @@ jobs:
                   retention-days: 1
 
             # ── Check (authoritative) ────────────────────────────────────────────
-            # Run on the FIXED tree: formatting is clean by construction; this
-            # fails the integration-branch build only on lint problems --fix
-            # couldn't resolve, flagging that unfixable code reached next/hotfixes.
+            # Run on the FIXED tree: formatting is clean except for files put
+            # back above (which the autofix may not change), and lint fails
+            # only on problems --fix couldn't resolve. Either way it flags
+            # something on next/hotfixes that needs a hand fix.
             - name: Format check
               if: inputs.format_check_command != ''
               shell: bash
@@ -362,10 +386,17 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   GIT_CONFIG_NOSYSTEM: "1"
                   GIT_CONFIG_GLOBAL: /dev/null
+                  # Only whether they're set: without the bot App the token
+                  # step falls back to a read-only token, and without the
+                  # signing key and identity the commit can't be made, so
+                  # every push would fail.
+                  HAS_BOT_APP: ${{ secrets.BOT_APP_CLIENT_ID != '' && secrets.BOT_APP_PRIVATE_KEY != '' && secrets.BOT_GPG_PRIVATE_KEY != '' && secrets.BOT_NAME != '' && secrets.BOT_EMAIL != '' }}
               run: |
                   set -euo pipefail
                   ok=false
-                  if [[ "${GITHUB_REF}" != refs/heads/* ]]; then
+                  if [ "${HAS_BOT_APP}" != "true" ]; then
+                      echo "::notice::The bot App and signing secrets (BOT_APP_*, BOT_GPG_PRIVATE_KEY, BOT_NAME, BOT_EMAIL) aren't all passed to this workflow — skipping the autofix publish."
+                  elif [[ "${GITHUB_REF}" != refs/heads/* ]]; then
                       echo "::notice::This run is not on a branch ref — skipping the autofix publish."
                   elif [ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]; then
                       echo "::notice::The checkout is not at the run's commit — skipping the autofix publish."
