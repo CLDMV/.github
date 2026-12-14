@@ -197,6 +197,39 @@ eq("runsThroughNpm: npm followed by a carriage return isn't npm", runsThroughNpm
 eq("lastCommand: a newline ends a command", lastCommand("npm ci\nnode x"), "node x");
 eq("lastCommand: a trailing newline is skipped", lastCommand("node x\nnpm test\n"), "npm test");
 eq("lastCommand: a backslash-newline joins lines", lastCommand("A=1 \\\nnpm test"), "A=1 npm test");
+eq("lastCommand: a newline inside double quotes isn't a break", lastCommand('A="x\ny" npm test'), 'A="x\ny" npm test');
+eq("lastCommand: a newline inside single quotes isn't a break", lastCommand("A='x\ny' npm test"), "A='x\ny' npm test");
+eq("lastCommand: an escaped backslash before a newline isn't a continuation", lastCommand("echo a\\\\\nnpm test"), "npm test");
+eq("lastCommand: a pipe ends a command", lastCommand("npm test | tee out"), "tee out");
+eq("lastCommand: a comment line is skipped", lastCommand("npm ci\n# then\nnpm test"), "npm test");
+eq("lastCommand: # inside a word isn't a comment", lastCommand("npm test --grep=a#b"), "npm test --grep=a#b");
+eq(
+	'A="x\\ny" npm test gets --',
+	runCommand({ command: 'A="x\ny" npm test', pm: "npm", index: 1, total: 2 }),
+	'A="x\ny" npm test -- --shard=1/2 --blobs-dir=shard-blobs'
+);
+for (const command of [
+	"npm test;",
+	"npm test &&",
+	"npm test &",
+	"npm test\n# done",
+	"npm test # run",
+	"if true; then\nnpm test\nfi",
+	"{ npm test; }",
+	"(npm test)",
+	"for f in a; do npm test; done"
+]) {
+	throws(
+		`runCommand refuses ${JSON.stringify(command)}`,
+		() => runCommand({ command, pm: "npm", index: 1, total: 2 }),
+		/operator, a comment or a compound command/
+	);
+}
+eq(
+	"runCommand allows placeholders in a compound command",
+	runCommand({ command: "(npm test -- --shard={shard} --blobs-dir={blobs_dir})", pm: "npm", index: 1, total: 2 }),
+	"(npm test -- --shard=1/2 --blobs-dir=shard-blobs)"
+);
 eq("lastCommand: a carriage return isn't trimmed", lastCommand("npm\r"), "npm\r");
 eq(
 	"npm ci then node on the next line gets no --",

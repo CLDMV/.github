@@ -83,19 +83,77 @@ export function blobsDir(dir) {
 }
 
 /**
- * The last command of a `&&` / `||` / `;` chain: the one appended flags reach.
+ * Reads a command line the way bash splits it into commands: `&&`, `||`, `;`,
+ * `|`, `&` and newlines end a command outside quotes, a backslash-newline joins
+ * lines (an escaped backslash before a newline doesn't), and `#` at the start
+ * of a word starts a comment. One linear pass.
+ * @param {string} cmd
+ * @returns {{ last: string, operator: boolean, comment: boolean }} The last
+ *   non-empty command; whether an operator follows it (`npm test &&`); whether
+ *   the text ends inside a comment, where appended flags would be ignored.
+ */
+function scanCommands(cmd) {
+	const text = String(cmd);
+	let segment = "";
+	let last = "";
+	let quote = "";
+	let comment = false;
+	let operator = false;
+	const end = (isOperator) => {
+		const trimmed = trimShell(segment);
+		if (trimmed) {
+			last = trimmed;
+			operator = false;
+		}
+		if (isOperator) operator = true;
+		segment = "";
+	};
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (comment) {
+			if (ch !== "\n") continue;
+			comment = false;
+		}
+		if (quote === "'") {
+			segment += ch;
+			if (ch === "'") quote = "";
+			continue;
+		}
+		if (ch === "\\") {
+			if (text[i + 1] === "\n") i++;
+			else {
+				segment += ch + (text[i + 1] ?? "");
+				i++;
+			}
+			continue;
+		}
+		if (quote === '"') {
+			segment += ch;
+			if (ch === '"') quote = "";
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			segment += ch;
+		} else if (ch === "#" && (segment === "" || segment.endsWith(" ") || segment.endsWith("\t"))) comment = true;
+		else if (ch === "\n") end(false);
+		else if (ch === ";" || ch === "&" || ch === "|") {
+			if ((ch === "&" || ch === "|") && text[i + 1] === ch) i++;
+			end(true);
+		} else segment += ch;
+	}
+	end(false);
+	return { last, operator, comment };
+}
+
+/**
+ * The last command of a `&&` / `||` / `;` / `|` / newline chain: the one
+ * appended flags reach.
  * @param {string} cmd
  * @returns {string}
  */
 export function lastCommand(cmd) {
-	// A backslash-newline joins lines; a newline ends a command, like ; does.
-	const parts = String(cmd)
-		.split("\\\n")
-		.join("")
-		.split(/&&|\|\||;|\n/);
-	let last = "";
-	for (let k = parts.length - 1; k >= 0 && !last; k--) last = trimShell(parts[k]);
-	return last;
+	return scanCommands(cmd).last;
 }
 
 /**
@@ -197,7 +255,13 @@ export function runCommand({ command, pm, index, total, dir = DEFAULT_BLOBS_DIR 
 	}
 	if (hasShard) return cmd.replaceAll("{shard}", shard).replaceAll("{blobs_dir}", folder);
 	const args = `--shard=${shard} --blobs-dir=${folder}`;
-	const last = lastCommand(cmd);
+	const { last, operator, comment } = scanCommands(cmd);
+	const first = last.split(/[ \t]/, 1)[0];
+	if (operator || comment || ["fi", "done", "esac", "}", ")"].includes(first) || /^[({]/.test(last) || last.endsWith(")")) {
+		throw new TypeError(
+			"the shard flags are appended to the command, but it ends in an operator, a comment or a compound command; put {shard} and {blobs_dir} where they belong instead"
+		);
+	}
 	return runsThroughNpm(last) && !/\s--(\s|$)/.test(last) ? `${cmd} -- ${args}` : `${cmd} ${args}`;
 }
 
