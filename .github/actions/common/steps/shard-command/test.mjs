@@ -222,18 +222,36 @@ for (const command of ["env -- npm test", "nice npm test", "node run.mjs npm", '
 		`${command} --shard=1/2 --blobs-dir=shard-blobs`
 	);
 }
-throws(
-	"npx --no without -- is refused",
-	() => runCommand({ command: "npx --no vitest-runner", pm: "npm", index: 1, total: 2 }),
-	/npx --no --/
-);
-for (const command of ["npx vitest-runner", "npx -y vitest-runner", "npx --no -- vitest-runner", "FOO=1 npx vitest-runner"]) {
+for (const command of [
+	"npx vitest-runner",
+	"npx --no vitest-runner run",
+	"npx --no --yes vitest-runner",
+	"npx --no-install vitest-runner",
+	"npx -y vitest-runner",
+	"npx --no -- vitest-runner",
+	"FOO=1 npx vitest-runner"
+]) {
 	eq(
 		`${JSON.stringify(command)} gets the flags with no --`,
 		runCommand({ command, pm: "npm", index: 1, total: 2 }),
 		`${command} --shard=1/2 --blobs-dir=shard-blobs`
 	);
 }
+eq(
+	"npx --no under pnpm runs the installed runner",
+	runCommand({ command: "npx --no vitest-runner", pm: "pnpm", index: 1, total: 2 }),
+	"pnpm exec vitest-runner --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq(
+	"npx --no-install under pnpm runs the installed runner",
+	runCommand({ command: "npx --no-install vitest-runner", pm: "pnpm", index: 1, total: 2 }),
+	"pnpm exec vitest-runner --shard=1/2 --blobs-dir=shard-blobs"
+);
+eq(
+	"npx under yarn keeps the flags as written",
+	runCommand({ command: "npx --no -- vitest-runner", pm: "yarn", index: 1, total: 2 }),
+	"npx --no -- vitest-runner --shard=1/2 --blobs-dir=shard-blobs"
+);
 eq(
 	"npx --no -- under pnpm runs the installed runner",
 	runCommand({ command: "npx --no -- vitest-runner", pm: "pnpm", index: 1, total: 2 }),
