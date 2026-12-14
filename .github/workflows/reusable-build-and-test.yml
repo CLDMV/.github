@@ -142,6 +142,18 @@ on:
                 type: boolean
                 default: false
 
+            # ── Sharding (opt-in, #697) ──────────────────────────────────────
+            test_shards:
+                description: "Split each Node matrix leg's tests across this many jobs (1-64). 1 (default) = no sharding, the jobs run exactly as before. With more, every shard runs test_command with --shard=k/n --blobs-dir=shard-blobs (or fills in {shard} and {blobs_dir}), and a 🧩 Test Shards check job per Node version fails on any failed or missing shard."
+                required: false
+                type: number
+                default: 1
+            shard_check_command:
+                description: "Command the 🧩 Test Shards check job runs over the collected shard manifests. Empty (default) = the repo's own `vitest-runner check shard-blobs`. {blobs_dir} is filled in."
+                required: false
+                type: string
+                default: ""
+
             # ── Umbrella workspace install (opt-in) ──────────────────────────
             # For repos whose `workspace:*` deps resolve only inside another
             # repo's pnpm workspace (the CLDMV/electron apps). Empty
@@ -193,6 +205,7 @@ jobs:
         if: inputs.run_build_and_test == true
         outputs:
             node-matrix: ${{ steps.set-matrix.outputs.matrix }}
+            shards: ${{ steps.shards.outputs.list }}
         steps:
             # Resolve what "lts/*" actually installs RIGHT NOW so generate-matrix can drop it when an
             # explicit major already in the matrix (e.g. max-node-major) is the same install — Node's
@@ -216,9 +229,17 @@ jobs:
                   current-lts-version: ${{ steps.resolve-lts.outputs.node-version }}
                   lts-only-matrix: ${{ inputs.lts_only_matrix }}
 
+            # Opt-in sharding (#697): the shard list, checked (1-64).
+            - id: shards
+              if: inputs.test_shards > 1
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              with:
+                  mode: plan
+                  total: ${{ inputs.test_shards }}
+
     build-and-test:
         name: "🏗️ Build & Test"
-        if: inputs.run_build_and_test == true
+        if: inputs.run_build_and_test == true && inputs.test_shards <= 1
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         needs: set-matrix
         strategy:
@@ -250,6 +271,136 @@ jobs:
                   # composite (embedded-tests fetch token, workspace install).
                   app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+    # Opt-in sharding (#697): test_shards jobs per Node version, each running
+    # its share of the test files (vitest-runner's --shard=k/n). The same
+    # steps as build-and-test; only shard 1 builds and uploads the build
+    # artifacts. Kept as its own job so the unsharded job's name and checks
+    # don't change.
+    build-and-test-shard:
+        name: "🏗️ Build & Test (${{ matrix.node-version }}, shard ${{ matrix.shard }}/${{ inputs.test_shards }})"
+        if: inputs.run_build_and_test == true && inputs.test_shards > 1
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        needs: set-matrix
+        strategy:
+            # Every shard runs to the end, so the check job sees each one's result.
+            fail-fast: false
+            # 256 is GitHub's per-matrix job cap, so 0 means no cap.
+            max-parallel: ${{ inputs.max_parallel > 0 && inputs.max_parallel || 256 }}
+            matrix:
+                node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix) }}
+                shard: ${{ fromJson(needs.set-matrix.outputs.shards) }}
+        steps:
+            - name: Build and Test
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              with:
+                  node-version: ${{ matrix.node-version }}
+                  package-manager: ${{ inputs.package_manager }}
+                  test-command: ${{ inputs.test_command }}
+                  shard: ${{ matrix.shard }}
+                  shard-total: ${{ inputs.test_shards }}
+                  build-command: ${{ inputs.build_command }}
+                  build-cache-paths: ${{ inputs.build_cache_paths }}
+                  build-cache-key-files: ${{ inputs.build_cache_key_files }}
+                  build-subpackages-command: ${{ inputs.build_subpackages_command }}
+                  skip-performance-tests: ${{ inputs.skip_performance_tests }}
+                  test-environment: ${{ inputs.test_environment }}
+                  enable-embedded-tests: ${{ inputs.enable_embedded_tests }}
+                  skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  workspace-install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+    # One check per Node version over every shard's manifest. `always()` so a
+    # failed, cancelled or missing shard fails here instead of being skipped
+    # past: vitest-runner's check fails unless every shard 1..n reported, on
+    # one commit and one file list, with no file missed or run twice and none
+    # failed. A failure here fails this workflow, and with it the caller's
+    # Required PR Check.
+    test-shards:
+        name: "🧩 Test Shards (${{ matrix.node-version }})"
+        if: always() && inputs.run_build_and_test == true && inputs.test_shards > 1
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        needs: [set-matrix, build-and-test-shard]
+        strategy:
+            fail-fast: false
+            matrix:
+                # The fallback keeps the expression valid when set-matrix
+                # failed; the job then fails on the missing shards.
+                node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix || '["lts/*"]') }}
+        steps:
+            - name: Fail when the shard jobs didn't run
+              if: needs.set-matrix.result != 'success'
+              shell: bash
+              run: |
+                  echo "::error title=Test shards::Set Node.js Matrix didn't succeed, so no shard ran."
+                  exit 1
+
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            - name: Setup Node.js
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              with:
+                  node-version: ${{ matrix.node-version }}
+
+            - name: Install dependencies
+              if: inputs.workspace_repo == ''
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              env:
+                  CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            # The same label the shard jobs name their artifacts with.
+            - name: Node.js label
+              id: node
+              uses: CLDMV/.github/.github/actions/node/steps/get-node-version@v4
+              with:
+                  label: ${{ matrix.node-version }}
+
+            # Every shard's manifest, into one folder (the file names carry the
+            # shard number). A shard that uploaded nothing is simply absent,
+            # and the check fails on it.
+            - name: Download shard manifests
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: test-shard-${{ steps.node.outputs.node-label }}-*
+                  path: shard-blobs
+                  merge-multiple: true
+
+            - name: Resolve check command
+              id: check-command
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              with:
+                  mode: check
+                  command: ${{ inputs.shard_check_command }}
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Check every shard
+              shell: bash
+              env:
+                  CMD: ${{ steps.check-command.outputs.command }}
+              run: |
+                  mkdir -p shard-blobs
+                  echo "▶ $CMD"
+                  eval "$CMD"
 
     validate-docs:
         name: "📖 Validate Docs Generation"

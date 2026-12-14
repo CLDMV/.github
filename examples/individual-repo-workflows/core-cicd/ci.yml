@@ -297,6 +297,18 @@ jobs:
             # switch below is on. The repo variable CLDMV_SKIP_BROWSER_COVERAGE=1
             # does the same as this input.
             # skip_browser_coverage: true
+            # Sharding (opt-in, for long suites; needs @cldmv/vitest-runner 2.2.0+):
+            # split each Node leg's tests and the coverage run across several
+            # jobs. Each shard runs its command with --shard=k/n
+            # --blobs-dir=shard-blobs appended (or fills in {shard} and
+            # {blobs_dir}). A 🧩 Test Shards job per Node version fails on any
+            # failed or missing shard, and the coverage job merges the coverage
+            # shards (thresholds apply to the merged coverage only). Every
+            # shard is a hosted job, so mind the org-wide runner pool.
+            # test_shards: 4
+            # coverage_shards: 4
+            # shard_check_command: ""  # default: vitest-runner check shard-blobs
+            # shard_merge_command: ""  # default: vitest-runner merge shard-blobs; add browser legs with --extra coverage-browser-<browser>/coverage-final.json
             # ── Lint & format (autofix gate) ──────────────────────────────────
             # The lint-format job applies safe fixes (prettier --write, eslint
             # --fix) and opens them as a pull request into the integration branch;

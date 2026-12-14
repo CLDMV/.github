@@ -111,6 +111,21 @@ on:
                 required: false
                 type: string
                 default: ""
+            coverage_shards:
+                description: "Opt-in sharding (#697): how many 📊 Coverage Shard jobs the caller ran. Over 1, this job downloads their `coverage-shard-<k>` artifacts into `shard-blobs/` (and the browser legs' output before that, when there is any) and runs `shard_merge_command` in place of `coverage_command`. 1 (default) = `coverage_command` as before."
+                required: false
+                type: number
+                default: 1
+            coverage_shards_result:
+                description: "The caller's 📊 Coverage Shard job result. `failure` or `cancelled` fails this job (the merge refuses a missing or failed shard on its own too); anything else is fine."
+                required: false
+                type: string
+                default: ""
+            shard_merge_command:
+                description: "Command that merges the coverage shards in `shard-blobs/`, run in place of `coverage_command` when `coverage_shards` is over 1. Empty (default) = the repo's own `vitest-runner merge shard-blobs`. `{blobs_dir}` is filled in."
+                required: false
+                type: string
+                default: ""
             coverage_summary_path:
                 description: "Repo-relative path to the coverage-summary.json produced by Jest / c8"
                 required: false
@@ -236,7 +251,7 @@ jobs:
         permissions:
             contents: read
         outputs:
-            tests-failed: ${{ steps.tests.outcome == 'failure' || steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
+            tests-failed: ${{ steps.tests.outcome == 'failure' || steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' || steps.shards-download.outcome == 'failure' || steps.shard-merge.outcome == 'failure' || steps.browser-download-early.outcome == 'failure' || inputs.coverage_shards_result == 'failure' || inputs.coverage_shards_result == 'cancelled' }}
         steps:
             # ── 1. Source ────────────────────────────────────────────────────────
             - name: Checkout
@@ -357,12 +372,47 @@ jobs:
                   eval "$cmd"
 
             # ── 6. Tests + coverage ─────────────────────────────────────────────
+            # ── 6a. Coverage shards (#697, opt-in) ──────────────────────────────
+            # With `coverage_shards` over 1 the caller's 📊 Coverage Shard jobs
+            # ran the tests. Their blobs and manifests land in one folder (the
+            # file names carry the shard number), and the browser legs' output
+            # comes down first so `shard_merge_command` can add it with
+            # `--extra`. The merge then runs in place of `coverage_command`; it
+            # fails on a missing, failed or mismatched shard and applies the
+            # thresholds to the merged coverage.
+            - name: Download coverage shards
+              id: shards-download
+              if: inputs.coverage_shards > 1
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: coverage-shard-*
+                  path: shard-blobs
+                  merge-multiple: true
+
+            - name: Download browser coverage (before the shard merge)
+              id: browser-download-early
+              if: inputs.coverage_shards > 1 && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]'
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: coverage-browser-*
+                  path: .
+                  merge-multiple: true
+
+            - name: Resolve shard merge command
+              id: shard-merge
+              if: inputs.coverage_shards > 1
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              with:
+                  mode: merge
+                  command: ${{ inputs.shard_merge_command }}
+                  package-manager: ${{ steps.pm.outputs.package-manager }}
+
             - name: Tests + coverage
               id: tests
               shell: bash
               env:
                   PM: ${{ steps.pm.outputs.package-manager }}
-                  CMD: ${{ inputs.coverage_command }}
+                  CMD: ${{ inputs.coverage_shards > 1 && steps.shard-merge.outputs.command || inputs.coverage_command }}
               run: |
                   cmd="$CMD"
                   if [ "$PM" != "npm" ]; then
@@ -380,9 +430,10 @@ jobs:
             # merging them into `.` puts every leg in its own folder whether one
             # matched or many. A leg that failed before uploading leaves its
             # folder missing; the check after the merge fails the job for it.
+            # With coverage shards it came down before the merge (6a).
             - name: Download browser coverage
               id: browser-download
-              if: ${{ !cancelled() && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+              if: ${{ !cancelled() && inputs.coverage_shards <= 1 && inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   pattern: coverage-browser-*
@@ -451,7 +502,7 @@ jobs:
                   # An index from a run whose merge failed, or whose browser
                   # legs failed or went missing, is incomplete, so it isn't
                   # published (#696).
-                  BROWSER_INCOMPLETE: ${{ steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
+                  BROWSER_INCOMPLETE: ${{ steps.merge.outcome == 'failure' || steps.browser-download.outcome == 'failure' || steps.browser-download-early.outcome == 'failure' || steps.browser-arrival.outcome == 'failure' || steps.browser-check.outcome == 'failure' || inputs.browser_coverage_result == 'failure' || inputs.browser_coverage_result == 'cancelled' }}
               run: |
                   mkdir -p "${RUNNER_TEMP}/summary"
                   if [ -f "$SUMMARY_PATH" ]; then
@@ -490,6 +541,13 @@ jobs:
               shell: bash
               run: |
                   echo "::error title=Browser coverage failed::The 🌐 Browser Coverage Plan or a 🌐 Browser Coverage leg failed or was cancelled, so the merged coverage is incomplete. See the failed job's log."
+                  exit 1
+
+            - name: Fail on a failed coverage shard
+              if: ${{ !cancelled() && (inputs.coverage_shards_result == 'failure' || inputs.coverage_shards_result == 'cancelled') }}
+              shell: bash
+              run: |
+                  echo "::error title=Coverage shard failed::The 📊 Coverage Shards Plan or a 📊 Coverage Shard failed or was cancelled. See the failed job's log."
                   exit 1
 
     publish-badge:

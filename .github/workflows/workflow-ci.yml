@@ -160,6 +160,32 @@ on:
                 type: string
                 default: ""
                 description: "Optional command the coverage jobs run after `coverage_command` (and after downloading the browser coverage legs' output to `./coverage-browser-<browser>/`) and before the summary at `coverage_summary_path` is read. Use it to merge extra coverage into that summary. A failure fails the coverage job and marks the badge `tests failing`. When browser legs are set, an empty or missing merge command skips them (nothing would read their output), and when the legs are skipped the merge command is left out too."
+            # ── Sharding (opt-in, #697) ──────────────────────────────────────
+            # For long suites. Off by default (1), and nothing changes for a
+            # repo that doesn't set these. Built for @cldmv/vitest-runner 2.2.0+
+            # (`--shard=k/n`, `vitest-runner check` / `merge`); other runners can
+            # wire their own split through the {shard} / {blobs_dir}
+            # placeholders and the check / merge commands.
+            test_shards:
+                required: false
+                type: number
+                default: 1
+                description: "Split each Node matrix leg's tests across this many jobs (1-64). 1 (default) = no sharding. Each shard runs `test_command` with `--shard=k/n --blobs-dir=shard-blobs` appended (after `--` for an npm script), or with `{shard}` and `{blobs_dir}` filled in when the command has them. A 🧩 Test Shards job per Node version then checks every shard's manifest and fails on any failed or missing shard. Only shard 1 builds and uploads the build artifacts."
+            coverage_shards:
+                required: false
+                type: number
+                default: 1
+                description: "Split the coverage run across this many 📊 Coverage Shard jobs (1-64). 1 (default) = no sharding. Each shard runs `coverage_command` the same way `test_shards` does and uploads its blobs; the coverage job then downloads them and runs `shard_merge_command` in place of `coverage_command`, so thresholds, the summary, the index, the badge and the PR block come from the merged coverage only. The browser coverage legs' output is downloaded before that merge, so the merge command can add it."
+            shard_check_command:
+                required: false
+                type: string
+                default: ""
+                description: "Command the 🧩 Test Shards jobs run over the collected manifests in `shard-blobs/`. Empty (default) = the repo's own `vitest-runner check shard-blobs`. `{blobs_dir}` is filled in."
+            shard_merge_command:
+                required: false
+                type: string
+                default: ""
+                description: "Command the coverage job runs over the collected coverage shards in `shard-blobs/`, in place of `coverage_command`. Empty (default) = the repo's own `vitest-runner merge shard-blobs`, which refuses a missing, failed or mismatched shard and applies the thresholds to the merged coverage. Add the browser legs with `--extra coverage-browser-<browser>/coverage-final.json`. `{blobs_dir}` is filled in."
             # ── Lint & format (autofix) ──────────────────────────────────────
             # The lint-format job runs these. On internal branches it applies safe
             # fixes and opens them as a pull request; on fork PRs it runs the
@@ -525,6 +551,8 @@ jobs:
             max_parallel: ${{ inputs.max_parallel }}
             package_manager: ${{ inputs.package_manager }}
             test_command: ${{ inputs.test_command }}
+            test_shards: ${{ inputs.test_shards }}
+            shard_check_command: ${{ inputs.shard_check_command }}
             build_command: ${{ inputs.build_command }}
             build_cache_paths: ${{ inputs.build_cache_paths }}
             build_cache_key_files: ${{ inputs.build_cache_key_files }}
@@ -996,6 +1024,153 @@ jobs:
                   # failed coverage job still finds it.
                   retention-days: 7
 
+    # Coverage shards (#697). Opt-in: only when `coverage_shards` is over 1,
+    # and only where a coverage job runs (the same conditions as the browser
+    # coverage plan). The plan checks the count and writes the shard list.
+    coverage-shards-plan:
+        name: "📊 Coverage Shards Plan"
+        needs: [sync-gate, paths-gate, commit-gate]
+        if: >
+            !cancelled() &&
+            inputs.coverage_shards > 1 &&
+            needs.sync-gate.outputs.is_master_sync != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.commit-gate.outputs.should_skip != 'true' &&
+            (((inputs.enable_coverage_badge == true ||
+            inputs.enable_coverage_badge == 'true') &&
+            github.event_name == 'push' && (github.ref ==
+            format('refs/heads/{0}', inputs.default_branch) || github.ref ==
+            'refs/heads/next' || github.ref == 'refs/heads/hotfixes')) ||
+            ((inputs.enable_coverage_pr_comment == true ||
+            inputs.enable_coverage_pr_comment == 'true') &&
+            github.event_name == 'pull_request' && (github.head_ref == 'next'
+            || github.head_ref == 'hotfixes') &&
+            github.event.pull_request.head.repo.full_name ==
+            github.repository))
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            shards: ${{ steps.plan.outputs.list }}
+        steps:
+            - name: Plan coverage shards
+              id: plan
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              with:
+                  mode: plan
+                  total: ${{ inputs.coverage_shards }}
+
+    # One job per coverage shard: the coverage job's own install and build,
+    # then `coverage_command` with `--shard=k/n --blobs-dir=shard-blobs`. The
+    # blobs and the shard's manifest are uploaded even when its tests failed,
+    # so the merge names the failures. The merge in the coverage job fails on
+    # a failed or missing shard and applies the thresholds to the merged
+    # coverage only; a shard never checks thresholds.
+    coverage-shard:
+        name: "📊 Coverage Shard (${{ matrix.shard }}/${{ inputs.coverage_shards }})"
+        needs: [coverage-shards-plan]
+        if: ${{ !cancelled() && needs.coverage-shards-plan.result == 'success' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                # The fallback only keeps the expression valid when the plan
+                # didn't run; the job's `if:` skips it then.
+                shard: ${{ fromJson(needs.coverage-shards-plan.result == 'success' && needs.coverage-shards-plan.outputs.shards || '[0]') }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            - name: Resolve package manager
+              id: pm
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            # The coverage job's Node version, so the shards and the merge agree.
+            - name: Setup Node.js
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+              with:
+                  node-version: ${{ inputs.node_version }}
+                  cache: ${{ steps.pm.outputs.cache }}
+
+            - name: Install dependencies
+              if: inputs.workspace_repo == ''
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              env:
+                  CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+              with:
+                  package-manager: ${{ steps.pm.outputs.package-manager }}
+
+            # Umbrella workspace mode (opt-in): assemble the umbrella pnpm
+            # workspace around this checkout and install frozen from its lockfile.
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            # The same src-preserving build the coverage job runs before
+            # `coverage_command`.
+            - name: Build
+              if: ${{ !(inputs.skip_build == true || inputs.skip_build == 'true') }}
+              shell: bash
+              env:
+                  PM: ${{ steps.pm.outputs.package-manager }}
+                  CMD: ${{ inputs.coverage_build_command != '' && inputs.coverage_build_command || inputs.build_command }}
+              run: |
+                  cmd="$CMD"
+                  if [ "$PM" != "npm" ]; then
+                    case "$cmd" in
+                      "npm "*) cmd="$PM ${cmd#npm }" ;;
+                      "npx "*) if [ "$PM" = "pnpm" ]; then cmd="pnpm dlx ${cmd#npx }"; fi ;;
+                    esac
+                  fi
+                  echo "▶ $cmd"
+                  eval "$cmd"
+
+            - name: Resolve shard command
+              id: command
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              with:
+                  mode: run
+                  command: ${{ inputs.coverage_command }}
+                  package-manager: ${{ steps.pm.outputs.package-manager }}
+                  shard: ${{ matrix.shard }}
+                  total: ${{ inputs.coverage_shards }}
+
+            - name: Tests + coverage (shard)
+              id: coverage
+              shell: bash
+              env:
+                  CMD: ${{ steps.command.outputs.command }}
+              run: |
+                  echo "▶ $CMD"
+                  eval "$CMD"
+
+            - name: Upload coverage shard
+              if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: coverage-shard-${{ matrix.shard }}
+                  path: shard-blobs
+                  if-no-files-found: error
+                  include-hidden-files: true
+                  # A re-run of a failed shard uploads the same name again.
+                  overwrite: true
+                  # Long enough that re-running a failed coverage job still finds it.
+                  retention-days: 7
+
     # Python tests, once per run on Linux (#688). Opt-in: skipped unless
     # `python_test_command` is set. Docs-only changes, master syncs and bump
     # commits skip it like the Node jobs, but `node_project: false` doesn't:
@@ -1141,7 +1316,7 @@ jobs:
         # alongside the matrix instead of waiting for the whole matrix to
         # finish first. `sync-gate` is `need`ed directly (instead of inherited
         # via `ci`) purely to reach its `is_master_sync` output.
-        needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage ]
+        needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard ]
         # NOTE: a `type: boolean` input arrives as the STRING "true"/"false"
         # when a consumer passes it through a `${{ }}` expression — the standard
         # template does `enable_*: ${{ github.event.inputs.* != 'false' }}` — so
@@ -1193,6 +1368,13 @@ jobs:
             coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result != 'success')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
             browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
+            # Coverage shards (#697): with more than one, the reusable merges
+            # the shards' blobs with `shard_merge_command` in place of running
+            # `coverage_command`. A failed or cancelled plan fails coverage the
+            # same way a failed shard does.
+            coverage_shards: ${{ inputs.coverage_shards }}
+            coverage_shards_result: ${{ (needs.coverage-shards-plan.result != 'success' && needs.coverage-shards-plan.result != 'skipped') && 'failure' || needs.coverage-shard.result }}
+            shard_merge_command: ${{ inputs.shard_merge_command }}
             skip_type_check: ${{ inputs.skip_type_check }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}
             badges_branch: ${{ inputs.badges_branch }}
@@ -1248,7 +1430,7 @@ jobs:
         # after it. `sync-gate` is `need`ed directly purely to reach its
         # `is_master_sync` output (a no-op here in practice, since sync-gate
         # only runs on `push` and this job only runs on `pull_request`).
-        needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage ]
+        needs: [ sync-gate, paths-gate, commit-gate, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard ]
         # NOTE: see coverage-badge above — a `${{ }}`-passed boolean input
         # arrives as the STRING "true", so a bare `== true` skips the job.
         # `!cancelled()` guard: `sync-gate` skips on this job's own trigger
@@ -1308,6 +1490,13 @@ jobs:
             coverage_merge_command: ${{ !(needs.browser-coverage-plan.outputs.skip_merge == 'true' || (inputs.browser_coverage_browsers != '' && inputs.browser_coverage_browsers != '[]' && needs.browser-coverage-plan.result != 'success')) && inputs.coverage_merge_command || '' }}
             browser_coverage_browsers: ${{ needs.browser-coverage-plan.outputs.run == 'true' && needs.browser-coverage-plan.outputs.browsers || '[]' }}
             browser_coverage_result: ${{ (needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped') && 'failure' || needs.browser-coverage.result }}
+            # Coverage shards (#697): with more than one, the reusable merges
+            # the shards' blobs with `shard_merge_command` in place of running
+            # `coverage_command`. A failed or cancelled plan fails coverage the
+            # same way a failed shard does.
+            coverage_shards: ${{ inputs.coverage_shards }}
+            coverage_shards_result: ${{ (needs.coverage-shards-plan.result != 'success' && needs.coverage-shards-plan.result != 'skipped') && 'failure' || needs.coverage-shard.result }}
+            shard_merge_command: ${{ inputs.shard_merge_command }}
             coverage_summary_path: ${{ inputs.coverage_summary_path }}
             skip_type_check: ${{ inputs.skip_type_check }}
             debug: ${{ inputs.debug }}
