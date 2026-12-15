@@ -93,7 +93,7 @@ jobs:
             # GITHUB_TOKEN can never hold.
             - name: Create App token (auto-detect)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -122,7 +122,7 @@ jobs:
                   persist-credentials: false
 
             - name: Sync release notes
-              uses: CLDMV/.github/.github/actions/github/steps/sync-release-notes@v4
+              uses: CLDMV/.github/.github/actions/github/steps/sync-release-notes@test/shard-proof
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   dry-run: ${{ inputs.dry_run }}

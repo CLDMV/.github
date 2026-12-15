@@ -5,7 +5,7 @@ description: "Restore or save expensive build output (compiled artifacts, downlo
 #
 #   - name: Restore build cache
 #     id: build-cache
-#     uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+#     uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
 #     with:
 #       mode: restore
 #       paths: ${{ inputs.build_cache_paths }}
@@ -15,7 +15,7 @@ description: "Restore or save expensive build output (compiled artifacts, downlo
 #     ...
 #   - name: Save build cache
 #     if: steps.build-cache.outputs.save == 'true'
-#     uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+#     uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
 #     with:
 #       mode: save
 #       paths: ${{ inputs.build_cache_paths }}

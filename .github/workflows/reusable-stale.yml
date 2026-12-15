@@ -52,7 +52,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -67,7 +67,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Run stale sweep
-              uses: CLDMV/.github/.github/actions/github/jobs/stale-sweep@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/stale-sweep@test/shard-proof
               with:
                   days_before_issue_stale: ${{ inputs.days_before_issue_stale }}
                   days_before_issue_close: ${{ inputs.days_before_issue_close }}

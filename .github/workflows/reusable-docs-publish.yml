@@ -128,7 +128,7 @@ jobs:
                   esac
 
             - name: Checkout
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   fetch-depth: 0
                   # No stored credential: this job only builds. Nothing here
@@ -137,12 +137,12 @@ jobs:
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
             - name: Setup Node
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   # This job mints the branch-mode App token: no package-manager
@@ -150,7 +150,7 @@ jobs:
                   package-manager-cache: "false"
 
             - name: Install
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -217,13 +217,13 @@ jobs:
             # The site is data produced by a build: validate it before anything
             # is committed or pushed.
             - name: Validate site
-              uses: CLDMV/.github/.github/actions/common/steps/validate-docs-site@v4
+              uses: CLDMV/.github/.github/actions/common/steps/validate-docs-site@test/shard-proof
               with:
                   path: docs-site
 
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -235,7 +235,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Publish to gh-pages
-              uses: CLDMV/.github/.github/actions/common/jobs/publish-gh-pages@v4
+              uses: CLDMV/.github/.github/actions/common/jobs/publish-gh-pages@test/shard-proof
               with:
                   output_dir: docs-site
                   target_branch: ${{ inputs.target_branch }}

@@ -188,7 +188,7 @@ jobs:
         name: "🔬 Scorecard Analysis (SARIF)"
         needs: [ visibility ]
         if: ${{ !(inputs.publish_results == true || inputs.publish_results == 'true') && needs.visibility.outputs.private != 'true' }}
-        uses: CLDMV/.github/.github/workflows/reusable-scorecard-sarif.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-scorecard-sarif.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             sarif_category: ${{ inputs.sarif_category }}

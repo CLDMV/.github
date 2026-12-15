@@ -133,7 +133,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -148,7 +148,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout next
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   ref: next
                   fetch-depth: 0
@@ -158,7 +158,7 @@ jobs:
             # CALLER repo — intended, so a per-repo CLDMV_RELEASE_BASE var works.
             - name: Resolve release base
               id: base
-              uses: CLDMV/.github/.github/actions/git/utilities/resolve-release-base@v4
+              uses: CLDMV/.github/.github/actions/git/utilities/resolve-release-base@test/shard-proof
               with:
                   override: ${{ vars.CLDMV_RELEASE_BASE }}
                   configured: ${{ inputs.default_branch }}
@@ -238,7 +238,7 @@ jobs:
             # pushes the chore-bump commit to next.
             - name: Prepare the release bump
               id: prepare
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@test/shard-proof
               with:
                   mode: prepare
                   package-name: ${{ inputs.package_name }}
@@ -271,7 +271,7 @@ jobs:
             # fetch), pull_requests write (open the PR), issues write (labels).
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -285,7 +285,7 @@ jobs:
 
             - name: Publish the release bump
               id: publish
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release-pr@test/shard-proof
               with:
                   mode: publish
                   package-name: ${{ inputs.package_name }}
@@ -311,7 +311,7 @@ jobs:
         steps:
             - name: Prepare the release bump
               id: prepare
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@test/shard-proof
               with:
                   mode: prepare
                   head-ref: next
@@ -342,7 +342,7 @@ jobs:
             # write (read the PR, update title/body), issues write (labels).
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -356,7 +356,7 @@ jobs:
 
             - name: Refresh release PR
               id: refresh
-              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/update-release-pr@test/shard-proof
               with:
                   mode: publish
                   head-ref: next
@@ -377,7 +377,7 @@ jobs:
             # is independently opt-in: unset = no-op.
             - name: Notify on release-PR version bump
               if: steps.refresh.outputs.version-changed == 'true'
-              uses: CLDMV/.github/.github/actions/community/jobs/release-notifier@v4
+              uses: CLDMV/.github/.github/actions/community/jobs/release-notifier@test/shard-proof
               with:
                   event_kind: release_pr
                   pr_number: ${{ needs.plan.outputs.pr-number }}
@@ -409,7 +409,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -426,7 +426,7 @@ jobs:
             # Best-effort: a labeling failure logs but never fails the release lane.
             - name: Mark resolved issues as implemented
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/github/steps/mark-implemented-issues@v4
+              uses: CLDMV/.github/.github/actions/github/steps/mark-implemented-issues@test/shard-proof
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   before: ${{ github.event.before }}
@@ -452,19 +452,19 @@ jobs:
             pull-requests: read
         steps:
             - name: Checkout next
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   ref: next
 
             - name: Resolve release base
               id: base
-              uses: CLDMV/.github/.github/actions/git/utilities/resolve-release-base@v4
+              uses: CLDMV/.github/.github/actions/git/utilities/resolve-release-base@test/shard-proof
               with:
                   override: ${{ vars.CLDMV_RELEASE_BASE }}
                   configured: ${{ inputs.default_branch }}
 
             - name: Require the per-version changelog
-              uses: CLDMV/.github/.github/actions/github/steps/check-release-changelog@v4
+              uses: CLDMV/.github/.github/actions/github/steps/check-release-changelog@test/shard-proof
               with:
                   branch: next
                   base: ${{ steps.base.outputs.default-branch }}

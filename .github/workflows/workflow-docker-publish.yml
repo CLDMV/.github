@@ -143,7 +143,7 @@ jobs:
 
             - name: Create App token (auto-detect)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -156,7 +156,7 @@ jobs:
 
             - name: Resolve registry auth identity
               id: auth
-              uses: CLDMV/.github/.github/actions/docker/steps/resolve-auth@v4
+              uses: CLDMV/.github/.github/actions/docker/steps/resolve-auth@test/shard-proof
               with:
                   using-app-token: ${{ steps.app-token.outputs.using_app_token }}
                   app-token: ${{ steps.app-token.outputs.token }}
@@ -303,7 +303,7 @@ jobs:
                   labels: ${{ steps.meta.outputs.labels }}
 
             - name: Summary
-              uses: CLDMV/.github/.github/actions/docker/steps/publish-summary@v4
+              uses: CLDMV/.github/.github/actions/docker/steps/publish-summary@test/shard-proof
               with:
                   image: ${{ steps.resolve-image.outputs.image }}
                   digest: ${{ steps.build.outputs.digest || steps.push-prescan.outputs.digest }}

@@ -147,7 +147,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -173,7 +173,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Checkout master
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   fetch-depth: 0
                   # No stored credential: the reset fallbacks authenticate their
@@ -289,7 +289,7 @@ jobs:
             # carried onto the release commit, not dropped (#360).
             - name: Move hotfixes onto the release (carry late merges; create if missing)
               if: steps.guard.outputs.v4-adopted == 'true'
-              uses: CLDMV/.github/.github/actions/git/steps/reset-branch-after-release@v4
+              uses: CLDMV/.github/.github/actions/git/steps/reset-branch-after-release@test/shard-proof
               with:
                   target-branch: hotfixes
                   release-sha: ${{ github.sha }}
@@ -305,7 +305,7 @@ jobs:
             # failed — the two branches are independent.
             - name: Move next onto the release (normal release; carry late merges; create if missing)
               if: ${{ !cancelled() && steps.guard.outputs.v4-adopted == 'true' && steps.lane.outputs.lane != 'hotfix' }}
-              uses: CLDMV/.github/.github/actions/git/steps/reset-branch-after-release@v4
+              uses: CLDMV/.github/.github/actions/git/steps/reset-branch-after-release@test/shard-proof
               with:
                   target-branch: next
                   release-sha: ${{ github.sha }}
@@ -325,7 +325,7 @@ jobs:
               # !cancelled(): runs even if the hotfixes step above failed — the two
               # branches are independent, and next must not be left behind.
               if: ${{ !cancelled() && steps.guard.outputs.v4-adopted == 'true' && steps.lane.outputs.lane == 'hotfix' && steps.guard.outputs.next-exists == 'true' }}
-              uses: CLDMV/.github/.github/actions/github/steps/merge-master-into-branch@v4
+              uses: CLDMV/.github/.github/actions/github/steps/merge-master-into-branch@test/shard-proof
               with:
                   target-branch: next
                   source-ref: master
@@ -335,7 +335,7 @@ jobs:
             # HEAD; there's no accumulated work to preserve.
             - name: Recreate next at master HEAD (hotfix release; next missing)
               if: ${{ !cancelled() && steps.guard.outputs.v4-adopted == 'true' && steps.lane.outputs.lane == 'hotfix' && steps.guard.outputs.next-exists == 'false' }}
-              uses: CLDMV/.github/.github/actions/git/steps/force-reset-branch@v4
+              uses: CLDMV/.github/.github/actions/git/steps/force-reset-branch@test/shard-proof
               with:
                   target-branch: next
                   source-ref: master

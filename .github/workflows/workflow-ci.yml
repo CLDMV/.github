@@ -461,7 +461,7 @@ jobs:
         steps:
             - name: Decide master-sync
               id: gate
-              uses: CLDMV/.github/.github/actions/common/steps/master-sync-gate@v4
+              uses: CLDMV/.github/.github/actions/common/steps/master-sync-gate@test/shard-proof
 
     # Decide whether the triggering change is entirely covered by the
     # `paths_ignore` glob list. The caller's Required PR Check should
@@ -481,7 +481,7 @@ jobs:
         steps:
             - name: Decide docs-only
               id: gate
-              uses: CLDMV/.github/.github/actions/common/steps/paths-gate@v4
+              uses: CLDMV/.github/.github/actions/common/steps/paths-gate@test/shard-proof
               with:
                   paths_ignore: ${{ inputs.paths_ignore }}
             - name: Note skipped Node chain
@@ -509,7 +509,7 @@ jobs:
         steps:
             - name: Check commit subjects
               id: check
-              uses: CLDMV/.github/.github/actions/common/steps/commit-subjects@v4
+              uses: CLDMV/.github/.github/actions/common/steps/commit-subjects@test/shard-proof
 
     # Check if we should skip CI based on commit message
     commit-gate:
@@ -521,7 +521,7 @@ jobs:
         steps:
             - name: Check commit message
               id: gate
-              uses: CLDMV/.github/.github/actions/common/steps/commit-gate@v4
+              uses: CLDMV/.github/.github/actions/common/steps/commit-gate@test/shard-proof
               with:
                   prefixes: "chore: bump version"
 
@@ -538,7 +538,7 @@ jobs:
             needs.paths-gate.outputs.docs_only != 'true' &&
             needs.paths-gate.outputs.no_node != 'true' &&
             needs.sync-gate.outputs.is_master_sync != 'true'
-        uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             package_name: ${{ inputs.package_name }}
@@ -599,7 +599,7 @@ jobs:
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
@@ -612,7 +612,7 @@ jobs:
 
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -622,7 +622,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -636,7 +636,7 @@ jobs:
             - name: Restore build cache
               id: build-cache
               if: ${{ inputs.build_cache_paths != '' && !(inputs.skip_build == true || inputs.skip_build == 'true') }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: restore
                   paths: ${{ inputs.build_cache_paths }}
@@ -667,7 +667,7 @@ jobs:
 
             - name: Save build cache
               if: ${{ !(inputs.skip_build == true || inputs.skip_build == 'true') && steps.build-cache.outputs.save == 'true' }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: save
                   paths: ${{ inputs.build_cache_paths }}
@@ -718,24 +718,24 @@ jobs:
             contents: read
         steps:
             - name: Checkout code
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   persist-credentials: "false"
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
             - name: Setup Node.js
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: "lts/*"
 
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -745,7 +745,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -789,7 +789,7 @@ jobs:
                   eval "$cmd"
 
             - name: Run browser tests
-              uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
+              uses: CLDMV/.github/.github/actions/common/steps/run-tests@test/shard-proof
               with:
                   test-command: ${{ inputs.browser_test_command }}
                   package-manager: ${{ steps.pm.outputs.package-manager }}
@@ -823,9 +823,7 @@ jobs:
             needs.commit-gate.outputs.should_skip != 'true' &&
             (((inputs.enable_coverage_badge == true ||
             inputs.enable_coverage_badge == 'true') &&
-            github.event_name == 'push' && (github.ref ==
-            format('refs/heads/{0}', inputs.default_branch) || github.ref ==
-            'refs/heads/next' || github.ref == 'refs/heads/hotfixes')) ||
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/ci/shard-proof') ||
             ((inputs.enable_coverage_pr_comment == true ||
             inputs.enable_coverage_pr_comment == 'true') &&
             github.event_name == 'pull_request' && (github.head_ref == 'next'
@@ -856,7 +854,7 @@ jobs:
 
             - name: Plan browser coverage
               id: plan
-              uses: CLDMV/.github/.github/actions/coverage/steps/browser-coverage-plan@v4
+              uses: CLDMV/.github/.github/actions/coverage/steps/browser-coverage-plan@test/shard-proof
               with:
                   browsers: ${{ inputs.browser_coverage_browsers }}
                   command: ${{ inputs.browser_coverage_command }}
@@ -891,24 +889,24 @@ jobs:
             COVERAGE_BROWSER: ${{ matrix.browser }}
         steps:
             - name: Checkout code
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   persist-credentials: "false"
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
             - name: Setup Node.js
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: "lts/*"
 
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -918,7 +916,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -1042,9 +1040,7 @@ jobs:
             needs.commit-gate.outputs.should_skip != 'true' &&
             (((inputs.enable_coverage_badge == true ||
             inputs.enable_coverage_badge == 'true') &&
-            github.event_name == 'push' && (github.ref ==
-            format('refs/heads/{0}', inputs.default_branch) || github.ref ==
-            'refs/heads/next' || github.ref == 'refs/heads/hotfixes')) ||
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/ci/shard-proof') ||
             ((inputs.enable_coverage_pr_comment == true ||
             inputs.enable_coverage_pr_comment == 'true') &&
             github.event_name == 'pull_request' && (github.head_ref == 'next'
@@ -1059,7 +1055,7 @@ jobs:
         steps:
             - name: Plan coverage shards
               id: plan
-              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@test/shard-proof
               with:
                   mode: plan
                   total: ${{ inputs.coverage_shards }}
@@ -1090,13 +1086,13 @@ jobs:
             contents: read
         steps:
             - name: Checkout code
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   persist-credentials: "false"
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
@@ -1109,7 +1105,7 @@ jobs:
 
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -1119,7 +1115,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -1132,7 +1128,7 @@ jobs:
             # restore only: the coverage job saves it.
             - name: Restore build cache
               if: ${{ inputs.build_cache_paths != '' && !(inputs.skip_build == true || inputs.skip_build == 'true') }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: restore
                   paths: ${{ inputs.build_cache_paths }}
@@ -1160,7 +1156,7 @@ jobs:
 
             - name: Resolve shard command
               id: command
-              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@test/shard-proof
               with:
                   mode: run
                   command: ${{ inputs.coverage_command }}
@@ -1221,7 +1217,7 @@ jobs:
             contents: read
         steps:
             - name: Checkout code
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   persist-credentials: "false"
 
@@ -1276,7 +1272,7 @@ jobs:
             contents: read
         steps:
             - name: Build and Test
-              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@test/shard-proof
               with:
                   node-version: "lts/*"
                   package-manager: ${{ inputs.package_manager }}
@@ -1310,7 +1306,7 @@ jobs:
             (github.ref_name == 'next' || github.ref_name == 'hotfixes') &&
             needs.commit-gate.outputs.should_skip != 'true' &&
             needs.sync-gate.outputs.is_master_sync != 'true'
-        uses: CLDMV/.github/.github/workflows/reusable-lint-format.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-lint-format.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             node_version: ${{ inputs.node_version }}
@@ -1366,10 +1362,8 @@ jobs:
             needs.commit-gate.outputs.should_skip != 'true' &&
             (inputs.enable_coverage_badge == true ||
             inputs.enable_coverage_badge == 'true') &&
-            github.event_name == 'push' && (github.ref ==
-            format('refs/heads/{0}', inputs.default_branch) || github.ref ==
-            'refs/heads/next' || github.ref == 'refs/heads/hotfixes')
-        uses: CLDMV/.github/.github/workflows/reusable-coverage-badge.yml@v4
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/ci/shard-proof'
+        uses: CLDMV/.github/.github/workflows/reusable-coverage-badge.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             node_version: ${{ inputs.node_version }}
@@ -1492,7 +1486,7 @@ jobs:
             || github.head_ref == 'hotfixes') &&
             github.event.pull_request.head.repo.full_name ==
             github.repository
-        uses: CLDMV/.github/.github/workflows/reusable-coverage-pr-comment.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-coverage-pr-comment.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             node_version: ${{ inputs.node_version }}
@@ -1595,7 +1589,7 @@ jobs:
               id: token
               if: steps.plan.outputs.patterns != ''
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -1609,7 +1603,7 @@ jobs:
 
             - name: Delete the shard artifacts
               if: steps.plan.outputs.patterns != '' && steps.token.outcome == 'success' && steps.token.outputs.using_app_token == 'true'
-              uses: CLDMV/.github/.github/actions/github/steps/delete-run-artifacts@v4
+              uses: CLDMV/.github/.github/actions/github/steps/delete-run-artifacts@test/shard-proof
               with:
                   patterns: ${{ steps.plan.outputs.patterns }}
                   token: ${{ steps.token.outputs.token }}
@@ -1624,7 +1618,7 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Generate CI Summary
-              uses: CLDMV/.github/.github/actions/workflows/ci-summary@v4
+              uses: CLDMV/.github/.github/actions/workflows/ci-summary@test/shard-proof
               with:
                   package-name: ${{ inputs.package_name }}
                   node-version: ${{ inputs.node_version }}

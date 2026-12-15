@@ -93,7 +93,7 @@ runs:
   using: composite
   steps:
     - name: Checkout code
-      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
       with:
         # No later step in this job reads the persisted checkout credential:
         # the embedded-tests fetch and the workspace install mint their own
@@ -110,7 +110,7 @@ runs:
     - name: Detect the embedded repositories to fetch
       if: inputs.enable-embedded-tests == 'true'
       id: embedded-detect
-      uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@v4
+      uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@test/shard-proof
       with:
         mode: detect
         client-id: ${{ inputs.app-client-id || inputs.workspace-app-client-id }}
@@ -133,7 +133,7 @@ runs:
     - name: Create App token (for embedded-tests fetch)
       if: inputs.enable-embedded-tests == 'true' && steps.embedded-detect.outputs.skipped_reason == ''
       id: embedded-tests-token
-      uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+      uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
       with:
         client_id: ${{ inputs.app-client-id || inputs.workspace-app-client-id }}
         private_key: ${{ inputs.app-private-key || inputs.workspace-app-private-key }}
@@ -144,7 +144,7 @@ runs:
 
     - name: Fetch embedded private tests
       if: inputs.enable-embedded-tests == 'true' && steps.embedded-detect.outputs.skipped_reason == ''
-      uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@v4
+      uses: CLDMV/.github/.github/actions/github/steps/fetch-embedded-repos@test/shard-proof
       with:
         token: ${{ steps.embedded-tests-token.outputs.token }}
         convention: ${{ steps.embedded-detect.outputs.convention }}
@@ -161,13 +161,13 @@ runs:
       run: node "${{ github.action_path }}/revoke-embedded-token.mjs"
 
     - name: Setup Node.js
-      uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+      uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
       with:
         node-version: ${{ inputs.node-version }}
 
     - name: Install dependencies
       if: inputs.workspace-repo == ''
-      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
       env:
         CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
       with:
@@ -179,7 +179,7 @@ runs:
     # app-private-key, with the older workspace-app-* names still accepted).
     - name: Install dependencies (umbrella workspace)
       if: inputs.workspace-repo != ''
-      uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
       with:
         workspace-repo: ${{ inputs.workspace-repo }}
         workspace-path: ${{ inputs.workspace-path }}
@@ -190,7 +190,7 @@ runs:
 
     - name: Get Node.js Version
       id: get_node_version
-      uses: CLDMV/.github/.github/actions/node/steps/get-node-version@v4
+      uses: CLDMV/.github/.github/actions/node/steps/get-node-version@test/shard-proof
       with:
         # The raw node_version selection: the shared nodeArtifactLabel cleaner
         # (inside get-node-version) names the artifact exactly like the release
@@ -204,7 +204,7 @@ runs:
       # Unsharded only. A sharded leg restores it in shard 1, after the tests
       # (below), so every shard tests the same tree whatever the cache holds.
       if: inputs.build-cache-paths != '' && inputs.shard == ''
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
       with:
         mode: restore
         paths: ${{ inputs.build-cache-paths }}
@@ -216,7 +216,7 @@ runs:
     - name: Resolve shard command
       id: shard-command
       if: inputs.shard != ''
-      uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+      uses: CLDMV/.github/.github/actions/common/steps/shard-command@test/shard-proof
       with:
         mode: run
         command: ${{ inputs.test-command }}
@@ -228,7 +228,7 @@ runs:
 
     - name: Run pre-build tests
       id: pre-tests
-      uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
+      uses: CLDMV/.github/.github/actions/common/steps/run-tests@test/shard-proof
       with:
         test-command: ${{ inputs.shard != '' && steps.shard-command.outputs.command || inputs.test-command }}
         environment: ${{ inputs.test-environment }}
@@ -264,7 +264,7 @@ runs:
     - name: Restore build cache (shard 1)
       id: build-cache-shard
       if: inputs.build-cache-paths != '' && inputs.shard == '1'
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
       with:
         mode: restore
         paths: ${{ inputs.build-cache-paths }}
@@ -276,14 +276,14 @@ runs:
     - name: Build package
       id: build
       if: (inputs.shard == '' || inputs.shard == '1')
-      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-project@test/shard-proof
       with:
         build-command: ${{ inputs.build-command }}
         environment: production
 
     - name: Save build cache
       if: (steps.build-cache.outputs.save == 'true' || steps.build-cache-shard.outputs.save == 'true') && (inputs.shard == '' || inputs.shard == '1')
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
       with:
         mode: save
         paths: ${{ inputs.build-cache-paths }}
@@ -295,7 +295,7 @@ runs:
     # staged dirs ride the same artifact. See docs/conventions/satellite-packages.md.
     - name: Build satellite packages
       if: inputs.build-subpackages-command != '' && (inputs.shard == '' || inputs.shard == '1')
-      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-project@test/shard-proof
       with:
         build-command: ${{ inputs.build-subpackages-command }}
         environment: production
@@ -303,7 +303,7 @@ runs:
     - name: Create npm package
       id: create-package
       if: (inputs.shard == '' || inputs.shard == '1')
-      uses: CLDMV/.github/.github/actions/npm/steps/create-package@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/create-package@test/shard-proof
       with:
         package-manager: ${{ inputs.package-manager }}
 
@@ -314,7 +314,7 @@ runs:
 
     - name: Upload build artifacts
       if: (inputs.shard == '' || inputs.shard == '1')
-      uses: CLDMV/.github/.github/actions/common/steps/upload-artifacts@v4
+      uses: CLDMV/.github/.github/actions/common/steps/upload-artifacts@test/shard-proof
       with:
         artifact-name: build-artifacts-${{ steps.get_node_version.outputs.node-label }}
         artifact-path: |

@@ -65,7 +65,7 @@ jobs:
         steps:
             - name: Create App token (falls back to GITHUB_TOKEN)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -79,7 +79,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Audit commit subject
-              uses: CLDMV/.github/.github/actions/git/jobs/audit-commit-subject@v4
+              uses: CLDMV/.github/.github/actions/git/jobs/audit-commit-subject@test/shard-proof
               with:
                   commit_sha: ${{ github.sha }}
                   # Empty passthrough → action falls back to its canonical

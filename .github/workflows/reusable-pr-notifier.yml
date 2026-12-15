@@ -43,7 +43,7 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Dispatch PR-opened notification
-              uses: CLDMV/.github/.github/actions/community/jobs/release-notifier@v4
+              uses: CLDMV/.github/.github/actions/community/jobs/release-notifier@test/shard-proof
               with:
                   event_kind: pr
                   github_token: ${{ github.token }}

@@ -265,7 +265,7 @@ jobs:
             # ── 2. Runtime ──────────────────────────────────────────────────────
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
@@ -279,7 +279,7 @@ jobs:
             # ── 3. Dependencies ─────────────────────────────────────────────────
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -289,7 +289,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -303,7 +303,7 @@ jobs:
             - name: Restore build cache
               id: build-cache
               if: ${{ inputs.build_cache_paths != '' && !inputs.skip_build }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: restore
                   paths: ${{ inputs.build_cache_paths }}
@@ -342,7 +342,7 @@ jobs:
 
             - name: Save build cache
               if: ${{ !inputs.skip_build && steps.build-cache.outputs.save == 'true' }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: save
                   paths: ${{ inputs.build_cache_paths }}
@@ -401,7 +401,7 @@ jobs:
             - name: Resolve shard merge command
               id: shard-merge
               if: inputs.coverage_shards > 1
-              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@test/shard-proof
               with:
                   mode: merge
                   command: ${{ inputs.shard_merge_command }}
@@ -553,6 +553,7 @@ jobs:
 
     publish-badge:
         name: "📊 Publish Coverage Badge"
+        # Proof branch only: never publish a badge from it.
         # Publishes the badge from the validated summary artifact: no repo
         # code, no install, no npm cache, no build cache. Holds only what the
         # publish needs — the App token (contents write on this repo) and the
@@ -560,7 +561,7 @@ jobs:
         needs: [ coverage-build ]
         # The badge publishes even when the tests failed (#565): the red
         # `tests failing` badge is itself the signal.
-        if: ${{ !cancelled() }}
+        if: false
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:
             contents: read
@@ -593,7 +594,7 @@ jobs:
             - name: Compute coverage badge JSON
               id: badge
               if: needs.coverage-build.outputs.tests-failed != 'true'
-              uses: CLDMV/.github/.github/actions/coverage/steps/compute-badge@v4
+              uses: CLDMV/.github/.github/actions/coverage/steps/compute-badge@test/shard-proof
               with:
                   # The summary is data: compute-badge validates it (size cap,
                   # JSON, expected shape) before anything is computed. The
@@ -603,7 +604,7 @@ jobs:
             # ── Mint short-lived bot token (contents write, this repo only) ────
             - name: Generate bot token
               id: bot-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -634,7 +635,7 @@ jobs:
             # clone of the badges branch only — never inside a repo checkout.
             - name: Push coverage badge to badges branch
               if: ${{ needs.coverage-build.outputs.tests-failed == 'true' || steps.badge.outcome == 'success' }}
-              uses: CLDMV/.github/.github/actions/coverage/steps/push-badge@v4
+              uses: CLDMV/.github/.github/actions/coverage/steps/push-badge@test/shard-proof
               env:
                   BOT_TOKEN: ${{ steps.bot-token.outputs.token }}
               with:

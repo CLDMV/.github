@@ -95,7 +95,7 @@ jobs:
         steps:
             - name: Parse languages CSV
               id: parse
-              uses: CLDMV/.github/.github/actions/common/utilities/parse-csv-list@v4
+              uses: CLDMV/.github/.github/actions/common/utilities/parse-csv-list@test/shard-proof
               with:
                   csv: ${{ inputs.languages }}
 
@@ -107,7 +107,7 @@ jobs:
             - name: Decide docs-only
               id: gate
               if: ${{ github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch }}
-              uses: CLDMV/.github/.github/actions/common/steps/paths-gate@v4
+              uses: CLDMV/.github/.github/actions/common/steps/paths-gate@test/shard-proof
               with:
                   paths_ignore: ${{ inputs.docs_only_paths }}
 
@@ -142,7 +142,7 @@ jobs:
                 language: ${{ fromJson(needs.setup.outputs.languages) }}
         steps:
             - name: Checkout
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   fetch-depth: 0
 

@@ -52,7 +52,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -66,7 +66,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Apply branch retention
-              uses: CLDMV/.github/.github/actions/git/jobs/branch-retention@v4
+              uses: CLDMV/.github/.github/actions/git/jobs/branch-retention@test/shard-proof
               with:
                   retention_rules: ${{ inputs.retention_rules }}
                   exempt_patterns: ${{ inputs.exempt_patterns }}

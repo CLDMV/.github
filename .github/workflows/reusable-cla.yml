@@ -150,7 +150,7 @@ jobs:
 
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.CLA_BOT_APP_CLIENT_ID || secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLA_BOT_APP_PRIVATE_KEY || secrets.BOT_APP_PRIVATE_KEY }}
@@ -163,7 +163,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLA_BOT_APP_PRIVATE_KEY || secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: CLA check
-              uses: CLDMV/.github/.github/actions/community/jobs/cla-check@v4
+              uses: CLDMV/.github/.github/actions/community/jobs/cla-check@test/shard-proof
               with:
                   cla_version: ${{ inputs.cla_version }}
                   cla_path: ${{ inputs.cla_path }}
@@ -187,7 +187,7 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: CLA check (fork pull request)
-              uses: CLDMV/.github/.github/actions/community/jobs/cla-check-fork@v4
+              uses: CLDMV/.github/.github/actions/community/jobs/cla-check-fork@test/shard-proof
               with:
                   cla_version: ${{ inputs.cla_version }}
                   cla_path: ${{ inputs.cla_path }}
@@ -229,7 +229,7 @@ jobs:
 
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.CLA_BOT_APP_CLIENT_ID || secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLA_BOT_APP_PRIVATE_KEY || secrets.BOT_APP_PRIVATE_KEY }}
@@ -247,7 +247,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLA_BOT_APP_PRIVATE_KEY || secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: CLA record
-              uses: CLDMV/.github/.github/actions/community/jobs/cla-record@v4
+              uses: CLDMV/.github/.github/actions/community/jobs/cla-record@test/shard-proof
               with:
                   cla_version: ${{ inputs.cla_version }}
                   cla_path: ${{ inputs.cla_path }}

@@ -51,7 +51,7 @@ jobs:
         steps:
             - name: Decide docs-only
               id: gate
-              uses: CLDMV/.github/.github/actions/common/steps/paths-gate@v4
+              uses: CLDMV/.github/.github/actions/common/steps/paths-gate@test/shard-proof
               with:
                   paths_ignore: |
                       **.md

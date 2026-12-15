@@ -84,7 +84,7 @@ concurrency:
 jobs:
     version-tag-operations:
         name: Version Tag Operations
-        uses: CLDMV/.github/.github/workflows/reusable-tag-health.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-tag-health.yml@test/shard-proof
         permissions:
             contents: write
         with:
@@ -121,7 +121,7 @@ jobs:
 #           fetch-depth: 0
 
 #       - name: Generate Detailed Version Tag Update Summary
-#         uses: CLDMV/.github/.github/actions/workflows/workflow-update-major-version-tags-summary@v4
+#         uses: CLDMV/.github/.github/actions/workflows/workflow-update-major-version-tags-summary@test/shard-proof
 #         with:
 #           debug: ${{ inputs.debug }}
 #           summary_json: ${{ needs.version-tag-operations.outputs.summary_json || '{}' }}

@@ -56,7 +56,7 @@ runs:
   steps:
     - name: Get commit range and categorized commits
       id: commit-range
-      uses: CLDMV/.github/.github/actions/git/steps/get-commit-range@v4
+      uses: CLDMV/.github/.github/actions/git/steps/get-commit-range@test/shard-proof
       with:
         debug: "true"
         base-ref: ${{ inputs.base-ref }}

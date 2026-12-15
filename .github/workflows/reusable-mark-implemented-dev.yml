@@ -72,7 +72,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -89,7 +89,7 @@ jobs:
             # Best-effort: a labeling failure logs but never fails the push.
             - name: Mark resolved issues as implemented on dev
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/github/steps/mark-implemented-issues@v4
+              uses: CLDMV/.github/.github/actions/github/steps/mark-implemented-issues@test/shard-proof
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   before: ${{ github.event.before }}

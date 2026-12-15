@@ -141,7 +141,7 @@ jobs:
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
@@ -154,7 +154,7 @@ jobs:
 
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -164,7 +164,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -218,7 +218,7 @@ jobs:
             # whole patch on every push. The format check below still fails
             # on it, so it gets fixed by hand.
             - name: Leave out files the autofix may not change
-              uses: CLDMV/.github/.github/actions/git/steps/apply-lint-patch@v4
+              uses: CLDMV/.github/.github/actions/git/steps/apply-lint-patch@test/shard-proof
               with:
                   restore-rejected: "true"
 
@@ -450,7 +450,7 @@ jobs:
             - name: Validate and apply the fix patch
               if: steps.base-check.outputs.ok == 'true' && steps.autofix-branch.outputs.branch != '' && needs.fix.outputs.state == 'dirty'
               id: apply
-              uses: CLDMV/.github/.github/actions/git/steps/apply-lint-patch@v4
+              uses: CLDMV/.github/.github/actions/git/steps/apply-lint-patch@test/shard-proof
               with:
                   patch-path: ${{ runner.temp }}/lint-patch/lint-format.patch
               env:
@@ -464,7 +464,7 @@ jobs:
             - name: Generate bot token
               if: steps.base-check.outputs.ok == 'true' && steps.autofix-branch.outputs.branch != ''
               id: bot-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -531,7 +531,7 @@ jobs:
             - name: Update the autofix pull request
               if: steps.base-check.outputs.ok == 'true' && steps.autofix-branch.outputs.branch != ''
               id: autofix-pr
-              uses: CLDMV/.github/.github/actions/github/steps/autofix-pr@v4
+              uses: CLDMV/.github/.github/actions/github/steps/autofix-pr@test/shard-proof
               with:
                   state: ${{ needs.fix.outputs.state }}
                   integration-branch: ${{ github.ref_name }}

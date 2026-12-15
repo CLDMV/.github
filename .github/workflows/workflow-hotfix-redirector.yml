@@ -97,7 +97,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -158,7 +158,7 @@ jobs:
             - name: Checkout target base
               id: checkout-target-base
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   ref: ${{ inputs.target_base }}
                   fetch-depth: 0
@@ -172,7 +172,7 @@ jobs:
 
             - name: Setup bot git identity
               if: steps.checkout-target-base.outcome == 'success'
-              uses: CLDMV/.github/.github/actions/github/steps/setup-git-identity@v4
+              uses: CLDMV/.github/.github/actions/github/steps/setup-git-identity@test/shard-proof
               with:
                   app-slug: ${{ steps.app-token.outputs.app-slug }}
                   github-token: ${{ steps.app-token.outputs.token }}
@@ -222,7 +222,7 @@ jobs:
                   if [ -n "$BOT_EMAIL" ]; then git config --global user.email "$BOT_EMAIL"; fi
 
             - name: Redirect hotfix/security PR to hotfixes
-              uses: CLDMV/.github/.github/actions/github/steps/redirect-hotfix-pr@v4
+              uses: CLDMV/.github/.github/actions/github/steps/redirect-hotfix-pr@test/shard-proof
               with:
                   pr-number: ${{ github.event.pull_request.number }}
                   github-token: ${{ steps.app-token.outputs.token }}

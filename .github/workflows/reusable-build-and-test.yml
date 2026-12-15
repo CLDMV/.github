@@ -220,7 +220,7 @@ jobs:
                   node-version: "lts/*"
 
             - id: set-matrix
-              uses: CLDMV/.github/.github/actions/node/steps/generate-matrix@v4
+              uses: CLDMV/.github/.github/actions/node/steps/generate-matrix@test/shard-proof
               with:
                   skip-matrix-tests: ${{ inputs.skip_matrix_tests }}
                   node-version: ${{ inputs.node_version }}
@@ -232,7 +232,7 @@ jobs:
             # Opt-in sharding (#697): the shard list, checked (1-64).
             - id: shards
               if: inputs.test_shards > 1
-              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@test/shard-proof
               with:
                   mode: plan
                   total: ${{ inputs.test_shards }}
@@ -251,7 +251,7 @@ jobs:
                 node-version: ${{ fromJson(needs.set-matrix.outputs.node-matrix) }}
         steps:
             - name: Build and Test
-              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@test/shard-proof
               with:
                   node-version: ${{ matrix.node-version }}
                   package-manager: ${{ inputs.package_manager }}
@@ -296,7 +296,7 @@ jobs:
                 shard: ${{ fromJson(needs.set-matrix.outputs.shards || '[1]') }}
         steps:
             - name: Build and Test
-              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/build-and-test@test/shard-proof
               with:
                   node-version: ${{ matrix.node-version }}
                   package-manager: ${{ inputs.package_manager }}
@@ -354,18 +354,18 @@ jobs:
                   exit 1
 
             - name: Checkout code
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   persist-credentials: "false"
 
             - name: Setup Node.js
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: ${{ matrix.node-version }}
 
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -373,7 +373,7 @@ jobs:
 
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -385,7 +385,7 @@ jobs:
             # The same label the shard jobs name their artifacts with.
             - name: Node.js label
               id: node
-              uses: CLDMV/.github/.github/actions/node/steps/get-node-version@v4
+              uses: CLDMV/.github/.github/actions/node/steps/get-node-version@test/shard-proof
               with:
                   label: ${{ matrix.node-version }}
 
@@ -401,7 +401,7 @@ jobs:
 
             - name: Resolve check command
               id: check-command
-              uses: CLDMV/.github/.github/actions/common/steps/shard-command@v4
+              uses: CLDMV/.github/.github/actions/common/steps/shard-command@test/shard-proof
               with:
                   mode: check
                   command: ${{ inputs.shard_check_command }}
@@ -436,15 +436,15 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Checkout code
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   # The docs job pushes nothing; it needs no checkout credential.
                   persist-credentials: "false"
             - name: Setup Node.js
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
             - name: Install dependencies
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
@@ -452,7 +452,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install dependencies (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}

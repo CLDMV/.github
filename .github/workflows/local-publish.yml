@@ -190,7 +190,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - name: Generate Publish Summary
-              uses: CLDMV/.github/.github/actions/workflows/publish-summary@v4
+              uses: CLDMV/.github/.github/actions/workflows/publish-summary@test/shard-proof
               with:
                   dry-run: ${{ github.event.inputs.dry_run == 'true' }}
                   package-name: "@cldmv/.github"

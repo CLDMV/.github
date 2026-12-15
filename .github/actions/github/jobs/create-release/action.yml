@@ -97,7 +97,7 @@ runs:
   using: composite
   steps:
     - name: Checkout code
-      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
       with:
         fetch-depth: 0
         # The App token, not GITHUB_TOKEN, so the tag push carries the
@@ -120,13 +120,13 @@ runs:
 
     - name: Get commits for changelog
       id: get-commits
-      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
+      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@test/shard-proof
       with:
         exclude-version: v${{ steps.prepare.outputs.version }}
 
     - name: Generate comprehensive changelog for release notes
       id: release-notes
-      uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@v4
+      uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@test/shard-proof
       with:
         # Use file path to avoid "Argument list too long" when passing large commit JSON as env var
         commits-file: ${{ steps.get-commits.outputs.commits-file }}
@@ -150,7 +150,7 @@ runs:
 
     - name: Calculate artifact and release names
       id: names
-      uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+      uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
       with:
         node-version: ${{ inputs.node-version }}
         package-name: ${{ inputs.package-name }}
@@ -189,7 +189,7 @@ runs:
     - name: Create package files for release
       if: inputs.release-source-only == 'false'
       id: package-files
-      uses: CLDMV/.github/.github/actions/npm/steps/create-package-files@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/create-package-files@test/shard-proof
       with:
         # Built from the validated .tgz, not the artifact's extracted
         # package-contents/ tree: the artifact upload stores files mode-less,
@@ -200,7 +200,7 @@ runs:
     - name: Create tag if needed
       if: inputs.dry-run != 'true'
       id: create-tag
-      uses: CLDMV/.github/.github/actions/github/api/tag/create@v4
+      uses: CLDMV/.github/.github/actions/github/api/tag/create@test/shard-proof
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:
@@ -216,7 +216,7 @@ runs:
     - name: Create GitHub release
       if: inputs.dry-run != 'true'
       id: create-release
-      uses: CLDMV/.github/.github/actions/github/api/release/create@v4
+      uses: CLDMV/.github/.github/actions/github/api/release/create@test/shard-proof
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:
@@ -312,7 +312,7 @@ runs:
     - name: Verify tag signature
       if: inputs.dry-run != 'true'
       id: verify-tag
-      uses: CLDMV/.github/.github/actions/github/api/tag/verify@v4
+      uses: CLDMV/.github/.github/actions/github/api/tag/verify@test/shard-proof
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       with:

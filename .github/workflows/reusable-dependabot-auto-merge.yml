@@ -127,7 +127,7 @@ jobs:
             - name: Create App token (protecting the bot's own PR)
               if: (steps.actor-gate.outputs.ok != 'true' && steps.actor-gate.outputs.author_allowed == 'true' && steps.actor-gate.outputs.is_synchronize == 'true') || steps.actor-gate.outputs.base_changed == 'true'
               id: protect-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -147,7 +147,7 @@ jobs:
             # head the bot approved is gone, so its approval must go with it.
             - name: Turn auto-merge off and dismiss the bot approval (push)
               if: steps.actor-gate.outputs.ok != 'true' && steps.actor-gate.outputs.author_allowed == 'true' && steps.actor-gate.outputs.is_synchronize == 'true'
-              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@test/shard-proof
               with:
                   github_token: ${{ steps.protect-token.outputs.token }}
                   disable_only: "true"
@@ -158,7 +158,7 @@ jobs:
             # no longer describes the PR.
             - name: Turn auto-merge off and dismiss the bot approval (base)
               if: steps.actor-gate.outputs.base_changed == 'true'
-              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@test/shard-proof
               with:
                   github_token: ${{ steps.protect-token.outputs.token }}
                   disable_only: "true"
@@ -168,7 +168,7 @@ jobs:
             - name: Create App token
               if: steps.actor-gate.outputs.ok == 'true' && steps.actor-gate.outputs.base_changed != 'true'
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -188,7 +188,7 @@ jobs:
 
             - name: Approve + enable auto-merge
               if: steps.actor-gate.outputs.ok == 'true' && steps.actor-gate.outputs.base_changed != 'true'
-              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/dependabot-auto-merge@test/shard-proof
               with:
                   bump_types: ${{ inputs.bump_types }}
                   bot_login: ${{ steps.app-token.outputs.app-slug != '' && format('{0}[bot]', steps.app-token.outputs.app-slug) || '' }}

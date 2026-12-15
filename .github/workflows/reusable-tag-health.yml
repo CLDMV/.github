@@ -180,7 +180,7 @@ jobs:
 
             - name: Validate tag source branch
               id: validate
-              uses: CLDMV/.github/.github/actions/git/steps/validate-tag-source@v4
+              uses: CLDMV/.github/.github/actions/git/steps/validate-tag-source@test/shard-proof
 
     # Auto-detect GPG capability once at the beginning
     detect-gpg:
@@ -193,7 +193,7 @@ jobs:
         steps:
             - name: Detect GPG capability
               id: detect
-              uses: CLDMV/.github/.github/actions/git/steps/detect-gpg@v4
+              uses: CLDMV/.github/.github/actions/git/steps/detect-gpg@test/shard-proof
               with:
                   use-gpg: ${{ inputs.use_gpg }}
                   has-gpg-key: ${{ secrets.GPG_PRIVATE_KEY != '' }}
@@ -218,7 +218,7 @@ jobs:
 
             - name: Create App token (auto-detect)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -231,7 +231,7 @@ jobs:
 
             - name: Configure Git identity
               id: setup-git
-              uses: CLDMV/.github/.github/actions/github/steps/setup-git-identity@v4
+              uses: CLDMV/.github/.github/actions/github/steps/setup-git-identity@test/shard-proof
               with:
                   app-slug: ${{ steps.app-token.outputs.app-slug }}
                   github-token: ${{ steps.app-token.outputs.token }}
@@ -255,7 +255,7 @@ jobs:
             # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -283,7 +283,7 @@ jobs:
 
             - name: Fix orphaned releases
               id: fix-orphaned-releases
-              uses: CLDMV/.github/.github/actions/github/steps/fix-orphaned-releases@v4
+              uses: CLDMV/.github/.github/actions/github/steps/fix-orphaned-releases@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -322,7 +322,7 @@ jobs:
             # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -350,7 +350,7 @@ jobs:
 
             - name: Get tags to process
               id: get-tags
-              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -365,14 +365,14 @@ jobs:
 
             - name: Find latest semantic version tag
               id: find-latest
-              uses: CLDMV/.github/.github/actions/git/steps/find-latest-semver-tag@v4
+              uses: CLDMV/.github/.github/actions/git/steps/find-latest-semver-tag@test/shard-proof
               with:
                   tags-json: ${{ steps.get-tags.outputs.tags_detailed }}
 
             - name: Update major/minor version tags
               id: update-major-tags
               if: steps.find-latest.outputs.has-tag == 'true'
-              uses: CLDMV/.github/.github/actions/git/steps/update-major-version-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/update-major-version-tags@test/shard-proof
               with:
                   debug: ${{ inputs.debug }}
                   github_token: ${{ steps.app-token.outputs.token }}
@@ -385,7 +385,7 @@ jobs:
 
             - name: Generate summary for major/minor updates
               id: generate-summary
-              uses: CLDMV/.github/.github/actions/git/steps/generate-tag-update-summary@v4
+              uses: CLDMV/.github/.github/actions/git/steps/generate-tag-update-summary@test/shard-proof
               with:
                   updated: ${{ steps.update-major-tags.outputs.updated }}
                   major-version: ${{ steps.update-major-tags.outputs.major-version }}
@@ -411,7 +411,7 @@ jobs:
             # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -439,7 +439,7 @@ jobs:
 
             - name: Get tags to process
               id: get-tags
-              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -454,7 +454,7 @@ jobs:
 
             - name: Fix non-bot signatures
               id: fix-bot-sigs
-              uses: CLDMV/.github/.github/actions/git/steps/fix-non-bot-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/fix-non-bot-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   CI_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
@@ -489,7 +489,7 @@ jobs:
             # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -517,7 +517,7 @@ jobs:
 
             - name: Get tags to process
               id: get-tags
-              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -532,7 +532,7 @@ jobs:
 
             - name: Fix unsigned tags
               id: fix-unsigned
-              uses: CLDMV/.github/.github/actions/git/steps/fix-unsigned-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/fix-unsigned-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   CI_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
@@ -567,7 +567,7 @@ jobs:
             # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -595,7 +595,7 @@ jobs:
 
             - name: Get tags to process
               id: get-tags
-              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -610,7 +610,7 @@ jobs:
 
             - name: Fix misaligned major/minor version tags
               id: fix-misaligned
-              uses: CLDMV/.github/.github/actions/git/steps/fix-misaligned-major-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/fix-misaligned-major-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   CI_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
@@ -645,7 +645,7 @@ jobs:
             # workflows differ from the tip — the refusal behind CLDMV/.github#362.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -673,7 +673,7 @@ jobs:
 
             - name: Get tags to process
               id: get-tags
-              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -688,7 +688,7 @@ jobs:
 
             - name: Fix orphaned tags
               id: fix-orphaned
-              uses: CLDMV/.github/.github/actions/git/steps/fix-orphaned-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/fix-orphaned-tags@test/shard-proof
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
                   CI_DEBUG: ${{ inputs.debug && 'true' || 'false' }}
@@ -742,7 +742,7 @@ jobs:
 
             - name: Final tag scan for summary
               id: final-scan
-              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@v4
+              uses: CLDMV/.github/.github/actions/git/steps/get-detailed-tags@test/shard-proof
               with:
                   debug: ${{ inputs.debug }}
                   max_tags: ${{ inputs.max_tags }}
@@ -754,7 +754,7 @@ jobs:
 
             - name: Build comprehensive summary
               id: summarize
-              uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-summary@v4
+              uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-summary@test/shard-proof
               with:
                   debug: ${{ inputs.debug }}
                   final_count: ${{ steps.final-scan.outputs.tags_count }}

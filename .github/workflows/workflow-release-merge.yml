@@ -85,7 +85,7 @@ jobs:
         steps:
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -106,7 +106,7 @@ jobs:
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
             - name: Merge release PR
-              uses: CLDMV/.github/.github/actions/github/jobs/release-merge@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/release-merge@test/shard-proof
               with:
                   github_token: ${{ steps.app-token.outputs.token }}
                   release_base_branches: ${{ inputs.release_base_branches }}

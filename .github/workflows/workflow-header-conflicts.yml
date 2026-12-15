@@ -150,7 +150,7 @@ jobs:
             # merge that brings in .github/workflows changes update the branch.
             - name: Create App token
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -193,7 +193,7 @@ jobs:
               id: approver-token
               if: steps.approver-config.outputs.allowed == 'true' && inputs.dry_run != true
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.APPROVER_APP_CLIENT_ID }}
                   private_key: ${{ secrets.APPROVER_APP_PRIVATE_KEY }}
@@ -207,7 +207,7 @@ jobs:
             # tree rather than the pull request's merge ref on the
             # pull_request path.
             - name: Checkout (full history)
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   fetch-depth: 0
                   ref: ${{ matrix.base }}
@@ -215,7 +215,7 @@ jobs:
                   persist-credentials: "false"
 
             - name: Resolve
-              uses: CLDMV/.github/.github/actions/github/steps/resolve-header-conflicts@v4
+              uses: CLDMV/.github/.github/actions/github/steps/resolve-header-conflicts@test/shard-proof
               with:
                   base-branch: ${{ matrix.base }}
                   pr: ${{ needs.plan.outputs.pr }}

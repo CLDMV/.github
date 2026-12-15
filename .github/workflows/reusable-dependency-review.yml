@@ -101,7 +101,7 @@ jobs:
 
             - name: Checkout
               if: ${{ env.SKIP_DEPENDENCY_REVIEW == '' }}
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
 
             # App token so the dependency-review comment is posted as the
             # consumer's bot instead of github-actions[bot]. Auto-falls back
@@ -110,7 +110,7 @@ jobs:
             - name: Create App token (falls back to GITHUB_TOKEN)
               if: ${{ env.SKIP_DEPENDENCY_REVIEW == '' }}
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}

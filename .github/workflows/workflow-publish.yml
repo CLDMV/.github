@@ -284,7 +284,7 @@ jobs:
         name: "🏗️ Build and Test"
         # Boolean input passed through `${{ }}` can arrive as a string: check both.
         if: ${{ !(inputs.node_project == false || inputs.node_project == 'false') }}
-        uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             package_name: ${{ inputs.package_name }}
@@ -315,7 +315,7 @@ jobs:
             id-token: write # Required for NPM trusted publishers (OIDC)
             contents: write
             packages: write # Required to publish to GitHub Packages
-        uses: CLDMV/.github/.github/workflows/reusable-publishing.yml@v4
+        uses: CLDMV/.github/.github/workflows/reusable-publishing.yml@test/shard-proof
         with:
             runs_on: ${{ inputs.runs_on }}
             package_name: ${{ inputs.package_name }}
@@ -358,7 +358,7 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Generate Publish Summary
-              uses: CLDMV/.github/.github/actions/workflows/publish-summary@v4
+              uses: CLDMV/.github/.github/actions/workflows/publish-summary@test/shard-proof
               with:
                   dry-run: ${{ inputs.dry_run }}
                   package-name: ${{ inputs.package_name }}

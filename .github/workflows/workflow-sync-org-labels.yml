@@ -37,14 +37,14 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Checkout .github repo
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
 
             - name: Setup Node.js
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
 
             - name: Create App token (org-wide)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -59,7 +59,7 @@ jobs:
                   owner: ${{ github.repository_owner }}
 
             - name: Sync org labels
-              uses: CLDMV/.github/.github/actions/github/jobs/sync-org-labels@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/sync-org-labels@test/shard-proof
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   org: ${{ github.repository_owner }}

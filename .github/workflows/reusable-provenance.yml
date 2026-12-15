@@ -84,7 +84,7 @@ jobs:
 
             - name: Calculate artifact names
               id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   package-name: ${{ inputs.package_name }}
@@ -138,14 +138,14 @@ jobs:
             # publish jobs packed (same npm version → same sha256 subjects).
             - name: Setup Node.js (deterministic pack)
               if: steps.artifact.outputs.found == 'true'
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
 
             - name: Discover satellite packages
               id: discover
               if: steps.artifact.outputs.found == 'true' && inputs.extra_packages != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/discover-subpackages@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/discover-subpackages@test/shard-proof
               with:
                   extra-packages: ${{ inputs.extra_packages }}
 

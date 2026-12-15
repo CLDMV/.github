@@ -253,7 +253,7 @@ jobs:
 
             - name: Extract and validate version
               id: extract
-              uses: CLDMV/.github/.github/actions/npm/steps/extract-version@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/extract-version@test/shard-proof
               with:
                   package-name: ${{ inputs.package_name }}
                   version-override: ${{ inputs.version }}
@@ -283,7 +283,7 @@ jobs:
         steps:
             - name: Detect Repository Config
               id: detect
-              uses: CLDMV/.github/.github/actions/github/jobs/detect-repo-config@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/detect-repo-config@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
                   custom-npm-command: ${{ inputs.publish_command_npm }}
@@ -314,7 +314,7 @@ jobs:
 
             - name: Calculate artifact names
               id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   package-name: ${{ inputs.package_name }}
@@ -327,7 +327,7 @@ jobs:
 
             - name: Discover satellite packages
               id: discover
-              uses: CLDMV/.github/.github/actions/npm/steps/discover-subpackages@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/discover-subpackages@test/shard-proof
               with:
                   extra-packages: ${{ inputs.extra_packages }}
 
@@ -358,7 +358,7 @@ jobs:
 
             - name: Calculate artifact names
               id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   package-name: ${{ inputs.package_name }}
@@ -366,7 +366,7 @@ jobs:
 
             - name: Publish to NPM
               id: publish
-              uses: CLDMV/.github/.github/actions/npm/jobs/publish-npm@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/publish-npm@test/shard-proof
               with:
                   package-name: ${{ inputs.package_name }}
                   version: ${{ needs.detect-version.outputs.version }}
@@ -399,7 +399,7 @@ jobs:
 
             # - name: Create App token
             #   id: app-token
-            #   uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+            #   uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
             #   with:
             #       client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
             #       private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -409,7 +409,7 @@ jobs:
 
             - name: Calculate artifact names
               id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   package-name: ${{ inputs.package_name }}
@@ -417,7 +417,7 @@ jobs:
 
             - name: Publish to GitHub Packages
               id: publish
-              uses: CLDMV/.github/.github/actions/npm/jobs/publish-github-packages@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/publish-github-packages@test/shard-proof
               with:
                   package-name: ${{ inputs.package_name }}
                   version: ${{ needs.detect-version.outputs.version }}
@@ -486,7 +486,7 @@ jobs:
 
             - name: Create App token (auto-detect)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -504,7 +504,7 @@ jobs:
 
             - name: Create GitHub Release
               id: create
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release@test/shard-proof
               with:
                   version: ${{ needs.detect-version.outputs.version }}
                   package-name: ${{ inputs.package_name }}
@@ -575,7 +575,7 @@ jobs:
         steps:
             - name: Create App token (auto-detect)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -595,7 +595,7 @@ jobs:
             - name: Close issues resolved by this release
               id: close
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/github/steps/close-resolved-issues@v4
+              uses: CLDMV/.github/.github/actions/github/steps/close-resolved-issues@test/shard-proof
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   release-version: v${{ needs.detect-version.outputs.version }}
@@ -641,7 +641,7 @@ jobs:
             # hold. The GitHub App must also be granted Workflows: write on the repo.
             - name: Create App token (auto-detect)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -661,7 +661,7 @@ jobs:
 
             - name: Update Major Version Tags
               id: update
-              uses: CLDMV/.github/.github/actions/git/jobs/update-major-version-tags@v4
+              uses: CLDMV/.github/.github/actions/git/jobs/update-major-version-tags@test/shard-proof
               with:
                   debug: ${{ inputs.debug }}
                   create-documentation: ${{ inputs.create_documentation }}
@@ -701,7 +701,7 @@ jobs:
         steps:
             - name: Calculate artifact names
               id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   package-name: ${{ inputs.package_name }}
@@ -716,13 +716,13 @@ jobs:
             # Pin Node before packing so the attached tarball is produced by the
             # requested npm version, not whatever the runner image defaults to.
             - name: Setup Node.js (deterministic pack)
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
 
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
 
@@ -824,7 +824,7 @@ jobs:
         steps:
             - name: Calculate artifact names
               id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
+              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
                   package-name: ${{ inputs.package_name }}
@@ -832,7 +832,7 @@ jobs:
 
             - name: Publish ${{ matrix.name }} to NPM
               if: inputs.run_publish_npm == true
-              uses: CLDMV/.github/.github/actions/npm/jobs/publish-npm@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/publish-npm@test/shard-proof
               with:
                   package-name: ${{ matrix.name }}
                   version: ${{ needs.detect-version.outputs.version }}
@@ -846,7 +846,7 @@ jobs:
 
             - name: Publish ${{ matrix.name }} to GitHub Packages
               if: inputs.run_publish_github_packages == true
-              uses: CLDMV/.github/.github/actions/npm/jobs/publish-github-packages@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/publish-github-packages@test/shard-proof
               with:
                   package-name: ${{ matrix.name }}
                   version: ${{ needs.detect-version.outputs.version }}
@@ -862,7 +862,7 @@ jobs:
             - name: Create App token (auto-detect)
               if: inputs.run_create_release == true
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -914,7 +914,7 @@ jobs:
 
             - name: Create satellite release
               if: inputs.run_create_release == true
-              uses: CLDMV/.github/.github/actions/github/jobs/create-release@v4
+              uses: CLDMV/.github/.github/actions/github/jobs/create-release@test/shard-proof
               with:
                   version: ${{ needs.detect-version.outputs.version }}
                   tag-name: ${{ format('{0}@{1}', matrix.name, needs.detect-version.outputs.version) }}

@@ -103,7 +103,7 @@ runs:
     # ───────────────────────────── prepare half ─────────────────────────────
     - name: Checkout the run's commit
       if: inputs.mode == 'prepare'
-      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
@@ -121,14 +121,14 @@ runs:
     - name: Get branch divergence point
       if: inputs.mode == 'prepare'
       id: divergence-prep
-      uses: CLDMV/.github/.github/actions/git/steps/find-divergence@v4
+      uses: CLDMV/.github/.github/actions/git/steps/find-divergence@test/shard-proof
       env:
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
 
     - name: Check release commit type
       if: inputs.mode == 'prepare'
       id: release-check-prep
-      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
+      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@test/shard-proof
       with:
         base-ref: ${{ steps.divergence-prep.outputs.merge-base }}
         base-version: ${{ steps.divergence-prep.outputs.base-version }}
@@ -143,7 +143,7 @@ runs:
     - name: Calculate new version
       if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true'
       id: version-prep
-      uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@test/shard-proof
       with:
         version-bump: ${{ steps.release-check-prep.outputs.version-bump }}
         explicit-version: ${{ steps.release-check-prep.outputs.explicit-version }}
@@ -151,7 +151,7 @@ runs:
 
     - name: Install dependencies
       if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
       env:
         CLDMV_SKIP_FROZEN_LOCKFILE: ${{ inputs.skip-frozen-lockfile }}
       with:
@@ -162,7 +162,7 @@ runs:
     - name: Restore build cache
       if: inputs.mode == 'prepare' && inputs.build-cache-paths != '' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true' && inputs.build-command != ''
       id: build-cache
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
       with:
         mode: restore
         paths: ${{ inputs.build-cache-paths }}
@@ -171,14 +171,14 @@ runs:
 
     - name: Build package
       if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true' && inputs.build-command != ''
-      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-project@test/shard-proof
       with:
         build-command: ${{ inputs.build-command }}
         environment: production
 
     - name: Save build cache
       if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true' && inputs.build-command != '' && steps.build-cache.outputs.save == 'true'
-      uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+      uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
       with:
         mode: save
         paths: ${{ inputs.build-cache-paths }}
@@ -186,14 +186,14 @@ runs:
 
     - name: Update package version
       if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/npm/steps/update-package-version@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/update-package-version@test/shard-proof
       with:
         new-version: ${{ steps.version-prep.outputs.new-version }}
         package-manager: ${{ inputs.package-manager }}
 
     - name: Restore src/ deleted by build
       if: inputs.mode == 'prepare' && steps.release-check-prep.outputs.should-create-pr == 'true' && steps.release-check-prep.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@v4
+      uses: CLDMV/.github/.github/actions/git/steps/restore-deleted-src@test/shard-proof
 
     # Stage everything — tracked changes AND untracked files, so a stray file
     # a repo forgot to gitignore shows up here and gets refused loudly by the
@@ -231,7 +231,7 @@ runs:
     # nothing from the repository runs in this job.
     - name: Checkout the run's commit
       if: inputs.mode == 'publish'
-      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+      uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
       with:
         ref: ${{ inputs.head-ref }}
         fetch-depth: 0
@@ -295,7 +295,7 @@ runs:
     - name: Get branch divergence point
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: divergence
-      uses: CLDMV/.github/.github/actions/git/steps/find-divergence@v4
+      uses: CLDMV/.github/.github/actions/git/steps/find-divergence@test/shard-proof
       env:
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
         GIT_CONFIG_NOSYSTEM: "1"
@@ -304,7 +304,7 @@ runs:
     - name: Check release commit type
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true'
       id: release-check
-      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@v4
+      uses: CLDMV/.github/.github/actions/git/steps/check-release-commit@test/shard-proof
       with:
         base-ref: ${{ steps.divergence.outputs.merge-base }}
         base-version: ${{ steps.divergence.outputs.base-version }}
@@ -324,7 +324,7 @@ runs:
     - name: Calculate new version
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true'
       id: version
-      uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/calculate-version@test/shard-proof
       with:
         version-bump: ${{ steps.release-check.outputs.version-bump }}
         explicit-version: ${{ steps.release-check.outputs.explicit-version }}
@@ -337,7 +337,7 @@ runs:
     - name: Validate and apply the bump patch
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true'
       id: validate
-      uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@v4
+      uses: CLDMV/.github/.github/actions/git/steps/validate-bump-patch@test/shard-proof
       with:
         patch-path: ${{ runner.temp }}/bump/bump.patch
         expected-version: ${{ steps.version.outputs.new-version }}
@@ -350,7 +350,7 @@ runs:
     - name: Create signed commit
       id: commit
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.release-check.outputs.bump-already-applied != 'true'
-      uses: CLDMV/.github/.github/actions/github/api/commit@v4
+      uses: CLDMV/.github/.github/actions/github/api/commit@test/shard-proof
       with:
         commit-message: "chore: bump version to ${{ steps.version.outputs.new-version }}"
         paths: ${{ steps.validate.outputs.paths }}
@@ -362,14 +362,14 @@ runs:
     - name: Determine display version
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: display-version
-      uses: CLDMV/.github/.github/actions/npm/steps/resolve-version@v4
+      uses: CLDMV/.github/.github/actions/npm/steps/resolve-version@test/shard-proof
       with:
         new-version: ${{ steps.version.outputs.new-version }}
 
     - name: Get PR commit range
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: get-pr-range
-      uses: CLDMV/.github/.github/actions/github/steps/get-pr-commit-range@v4
+      uses: CLDMV/.github/.github/actions/github/steps/get-pr-commit-range@test/shard-proof
       with:
         github-token: ${{ inputs.github-token }}
         pr-number: ${{ inputs.pr-number }}
@@ -377,7 +377,7 @@ runs:
     - name: Generate updated changelog
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: changelog
-      uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@v4
+      uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@test/shard-proof
       env:
         GIT_CONFIG_NOSYSTEM: "1"
         GIT_CONFIG_GLOBAL: /dev/null
@@ -437,7 +437,7 @@ runs:
 
     - name: Update PR title and description
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
-      uses: CLDMV/.github/.github/actions/github/steps/update-pr-changelog@v4
+      uses: CLDMV/.github/.github/actions/github/steps/update-pr-changelog@test/shard-proof
       with:
         github-token: ${{ inputs.github-token }}
         pr-number: ${{ inputs.pr-number }}
@@ -479,7 +479,7 @@ runs:
     - name: Compute raw label aliases
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: raw-labels
-      uses: CLDMV/.github/.github/actions/github/steps/compute-label-aliases@v4
+      uses: CLDMV/.github/.github/actions/github/steps/compute-label-aliases@test/shard-proof
       with:
         bump-type: ${{ steps.release-check.outputs.version-bump }}
         types-present: ${{ steps.pr-types.outputs.types }}
@@ -487,7 +487,7 @@ runs:
     - name: Resolve PR label aliases
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
       id: resolved-labels
-      uses: CLDMV/.github/.github/actions/github/steps/resolve-labels@v4
+      uses: CLDMV/.github/.github/actions/github/steps/resolve-labels@test/shard-proof
       with:
         aliases: ${{ steps.raw-labels.outputs.labels }}
 
@@ -548,7 +548,7 @@ runs:
     # the head-ref ever changes between refreshes.
     - name: Sync PR labels
       if: inputs.mode == 'publish' && steps.base-check.outputs.ok == 'true' && steps.release-check.outputs.should-create-pr == 'true' && steps.commit.outputs.superseded != 'true'
-      uses: CLDMV/.github/.github/actions/github/steps/sync-pr-labels@v4
+      uses: CLDMV/.github/.github/actions/github/steps/sync-pr-labels@test/shard-proof
       with:
         github-token: ${{ inputs.github-token }}
         pr-number: ${{ inputs.pr-number }}

@@ -128,21 +128,21 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Checkout PR head
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   ref: ${{ github.event.pull_request.head.sha }}
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
             - name: Setup Node
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
             - name: Install
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -152,7 +152,7 @@ jobs:
             # workspace around this checkout and install frozen from its lockfile.
             - name: Install (umbrella workspace)
               if: inputs.workspace_repo != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -166,7 +166,7 @@ jobs:
             - name: Restore build cache
               id: build-cache
               if: ${{ inputs.build_cache_paths != '' }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: restore
                   paths: ${{ inputs.build_cache_paths }}
@@ -191,14 +191,14 @@ jobs:
 
             - name: Save build cache
               if: ${{ steps.build-cache.outputs.save == 'true' }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: save
                   paths: ${{ inputs.build_cache_paths }}
                   key: ${{ steps.build-cache.outputs.key }}
 
             - name: Measure
-              uses: CLDMV/.github/.github/actions/npm/jobs/bundle-size@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/bundle-size@test/shard-proof
               with:
                   mode: measure
                   dist_paths: ${{ inputs.dist_paths }}
@@ -215,21 +215,21 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Checkout PR base
-              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@test/shard-proof
               with:
                   ref: ${{ github.event.pull_request.base.sha }}
             - name: Resolve package manager
               id: pm
-              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@test/shard-proof
               with:
                   package-manager: ${{ inputs.package_manager }}
             - name: Setup Node
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@test/shard-proof
               with:
                   node-version: ${{ inputs.node_version }}
             - name: Install
               if: inputs.workspace_repo == ''
-              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@test/shard-proof
               env:
                   CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
               with:
@@ -245,7 +245,7 @@ jobs:
               id: install-ws
               if: inputs.workspace_repo != ''
               continue-on-error: true
-              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@test/shard-proof
               with:
                   workspace-repo: ${{ inputs.workspace_repo }}
                   workspace-path: ${{ inputs.workspace_path }}
@@ -259,7 +259,7 @@ jobs:
             - name: Restore build cache
               id: build-cache
               if: ${{ inputs.build_cache_paths != '' }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: restore
                   paths: ${{ inputs.build_cache_paths }}
@@ -317,7 +317,7 @@ jobs:
 
             - name: Save build cache
               if: ${{ steps.build.outputs.skip != 'true' && steps.build-cache.outputs.save == 'true' }}
-              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@test/shard-proof
               with:
                   mode: save
                   paths: ${{ inputs.build_cache_paths }}
@@ -325,7 +325,7 @@ jobs:
 
             - name: Measure
               if: steps.build.outputs.skip != 'true'
-              uses: CLDMV/.github/.github/actions/npm/jobs/bundle-size@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/bundle-size@test/shard-proof
               with:
                   mode: measure
                   dist_paths: ${{ inputs.dist_paths }}
@@ -348,7 +348,7 @@ jobs:
         steps:
             - name: Create App token (falls back to GITHUB_TOKEN)
               id: app-token
-              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@test/shard-proof
               with:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
@@ -373,7 +373,7 @@ jobs:
                   name: base-sizes
                   path: base-sizes
             - name: Compare and comment
-              uses: CLDMV/.github/.github/actions/npm/jobs/bundle-size@v4
+              uses: CLDMV/.github/.github/actions/npm/jobs/bundle-size@test/shard-proof
               with:
                   mode: compare
                   head_sizes: head-sizes/sizes.json
