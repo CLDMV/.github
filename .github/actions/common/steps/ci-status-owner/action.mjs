@@ -12,7 +12,14 @@
  *     on that push, so nothing has tested the SHA.
  * A release PR whose head is any other commit (a feature merge, the base→next
  * sync merge, a lint-format autofix) was tested by its push run, and running
- * the matrix again only doubles the release's wait.
+ * the matrix again only doubles the release's wait. That holds only when the
+ * push run exists: GitHub sometimes never creates the push event for a merge
+ * (seen after a merge API call timed out), and a check from a
+ * workflow_dispatch run doesn't satisfy the ruleset. So the pull_request run
+ * looks for this workflow's push run on the head SHA, polling briefly since
+ * both events fire together, and owns the check when there is none. A
+ * close/reopen of the release PR then recovers a lost push event. A failed
+ * lookup leaves it to the push run, as before, with a warning.
  *
  * The pull_request event payload doesn't carry the head commit's message, so
  * it's read from the API. A lookup failure fails safe: the run owns the
@@ -52,6 +59,50 @@ export function parsePrefixes(raw) {
 }
 
 /**
+ * The workflow file's path from GITHUB_WORKFLOW_REF
+ * (`owner/repo/.github/workflows/ci.yml@refs/...`), or "" when it can't be read.
+ *
+ * @param {string} ref
+ * @returns {string}
+ */
+export function workflowPathFromRef(ref) {
+	const match = String(ref || "").match(/^[^/]+\/[^/]+\/(.+?)@/);
+	return match ? match[1] : "";
+}
+
+/**
+ * Whether the runs include a push run of this workflow on the SHA. With no
+ * workflow path, any push run on the SHA counts.
+ *
+ * @param {{ event?: string, head_sha?: string, path?: string }[]} runs
+ * @param {string} sha
+ * @param {string} workflowPath
+ * @returns {boolean}
+ */
+export function pushRunFor(runs, sha, workflowPath) {
+	return (runs || []).some((run) => run?.event === "push" && run?.head_sha === sha && (!workflowPath || run?.path === workflowPath));
+}
+
+/**
+ * Look for the push run a few times, waiting between looks, since the push and
+ * pull_request events for one push fire together.
+ *
+ * @param {object} args
+ * @param {() => Promise<boolean>} args.list - One look; true when the push run exists.
+ * @param {(ms: number) => Promise<void>} args.sleep
+ * @param {number} args.attempts
+ * @param {number} args.interval - Milliseconds between looks.
+ * @returns {Promise<boolean>}
+ */
+export async function pollPushRun({ list, sleep, attempts, interval }) {
+	for (let attempt = 1; attempt <= attempts; attempt++) {
+		if (await list()) return true;
+		if (attempt < attempts) await sleep(interval);
+	}
+	return false;
+}
+
+/**
  * Decide ownership for an event, reading the head commit only when needed.
  *
  * @param {object} args
@@ -59,9 +110,10 @@ export function parsePrefixes(raw) {
  * @param {object} args.event - Event payload.
  * @param {string[]} args.prefixes - Bump-commit prefixes.
  * @param {(sha: string) => Promise<string>} args.readMessage - Returns the commit message for a SHA.
+ * @param {(sha: string) => Promise<boolean>} [args.hasPushRun] - Whether this workflow's push run exists for a SHA. Without it, a release PR at a non-bump head assumes the push run exists.
  * @returns {Promise<{owns: boolean, reason: string, warn?: boolean}>}
  */
-export async function decide({ eventName, event, prefixes, readMessage }) {
+export async function decide({ eventName, event, prefixes, readMessage, hasPushRun }) {
 	if (eventName !== "pull_request" && eventName !== "pull_request_target") {
 		return { owns: true, reason: `event=${eventName || "<unknown>"}: this run tests its own SHA` };
 	}
@@ -91,6 +143,24 @@ export async function decide({ eventName, event, prefixes, readMessage }) {
 	if (isBumpCommit(message, prefixes)) {
 		return { owns: true, reason: `release PR head ${sha.slice(0, 7)} is "${subject}", which the push run skips` };
 	}
+	if (hasPushRun) {
+		let found;
+		try {
+			found = await hasPushRun(sha);
+		} catch (error) {
+			return {
+				owns: false,
+				warn: true,
+				reason: `release PR head ${sha.slice(0, 7)} ("${subject}"): looking for its push run failed (${error.message}); leaving the check to the push run`
+			};
+		}
+		if (!found) {
+			return {
+				owns: true,
+				reason: `release PR head ${sha.slice(0, 7)} ("${subject}") has no push run (the push event never fired); this run reports the check`
+			};
+		}
+	}
 	return { owns: false, reason: `release PR head ${sha.slice(0, 7)} ("${subject}") was tested by its push run, which reports the check` };
 }
 
@@ -98,12 +168,23 @@ async function main() {
 	const token = getInput("github-token", { required: true });
 	const prefixes = parsePrefixes(getInput("bump_prefixes", { default: "chore: bump version" }));
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
+	const workflowPath = workflowPathFromRef(process.env.GITHUB_WORKFLOW_REF);
 
 	const { owns, reason, warn } = await decide({
 		eventName: process.env.GITHUB_EVENT_NAME || "",
 		event: getEventPayload(),
 		prefixes,
-		readMessage: async (sha) => (await api("GET", `/commits/${sha}`, null, { token, owner, repo }))?.commit?.message || ""
+		readMessage: async (sha) => (await api("GET", `/commits/${sha}`, null, { token, owner, repo }))?.commit?.message || "",
+		hasPushRun: (sha) =>
+			pollPushRun({
+				list: async () => {
+					const res = await api("GET", `/actions/runs?head_sha=${sha}&event=push&per_page=100`, null, { token, owner, repo });
+					return pushRunFor(res?.workflow_runs, sha, workflowPath);
+				},
+				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+				attempts: 4,
+				interval: 15000
+			})
 	});
 
 	if (warn) console.log(`::warning title=CI Status Owner::${reason.replace(/%/g, "%25").replace(/\r?\n/g, " ")}`);

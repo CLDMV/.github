@@ -4,7 +4,7 @@
  * Run via `npm test` from the repo root.
  */
 
-import { decide, isBumpCommit, parsePrefixes } from "./action.mjs";
+import { decide, isBumpCommit, parsePrefixes, pollPushRun, pushRunFor, workflowPathFromRef } from "./action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -72,6 +72,94 @@ r = await decide({
 	readMessage: never
 });
 eq([r.owns, r.warn], [true, true], "missing head SHA fails safe");
+
+console.log("lost push event (a push run never fired for the release PR's head):");
+const pushRun = (found) => async () => found;
+r = await decide({
+	eventName: "pull_request",
+	event: pr("next"),
+	prefixes,
+	readMessage: msg("docs: notes (#101)"),
+	hasPushRun: pushRun(true)
+});
+eq(r.owns, false, "release PR head with a push run: the push run reports the check");
+r = await decide({
+	eventName: "pull_request",
+	event: pr("next"),
+	prefixes,
+	readMessage: msg("docs: notes (#101)"),
+	hasPushRun: pushRun(false)
+});
+eq(r.owns, true, "release PR head with no push run: this run owns the check");
+eq(/no push run/.test(r.reason), true, "the reason says the push run is missing");
+r = await decide({
+	eventName: "pull_request",
+	event: pr("hotfixes"),
+	prefixes,
+	readMessage: msg("fix: y (#12)"),
+	hasPushRun: pushRun(false)
+});
+eq(r.owns, true, "hotfix release PR head with no push run owns too");
+r = await decide({ eventName: "pull_request", event: pr("next"), prefixes, readMessage: msg("docs: notes (#101)"), hasPushRun: boom });
+eq([r.owns, r.warn], [false, true], "a failed push-run lookup leaves it to the push run, with a warning");
+r = await decide({
+	eventName: "pull_request",
+	event: pr("next"),
+	prefixes,
+	readMessage: msg("chore: bump version to 1.1.4"),
+	hasPushRun: never
+});
+eq(r.owns, true, "a bump head owns without looking for a push run");
+r = await decide({ eventName: "pull_request", event: pr("feat/x"), prefixes, readMessage: never, hasPushRun: never });
+eq(r.owns, false, "a feature PR never looks for a push run");
+r = await decide({ eventName: "push", event: {}, prefixes, readMessage: never, hasPushRun: never });
+eq(r.owns, true, "a push run never looks for another push run");
+
+console.log("workflowPathFromRef / pushRunFor:");
+eq(
+	workflowPathFromRef("CLDMV/sizeofvar/.github/workflows/ci.yml@refs/pull/98/merge"),
+	".github/workflows/ci.yml",
+	"path from GITHUB_WORKFLOW_REF"
+);
+eq(workflowPathFromRef(""), "", "no ref, no path");
+eq(workflowPathFromRef("garbage"), "", "unparsable ref, no path");
+const runs = [
+	{ event: "workflow_dispatch", head_sha: SHA, path: ".github/workflows/ci.yml" },
+	{ event: "pull_request", head_sha: SHA, path: ".github/workflows/ci.yml" },
+	{ event: "push", head_sha: SHA, path: ".github/workflows/next-release.yml" }
+];
+eq(pushRunFor(runs, SHA, ".github/workflows/ci.yml"), false, "dispatch, pull_request and other workflows' push runs don't count");
+eq(
+	pushRunFor([...runs, { event: "push", head_sha: SHA, path: ".github/workflows/ci.yml" }], SHA, ".github/workflows/ci.yml"),
+	true,
+	"this workflow's push run counts"
+);
+eq(
+	pushRunFor([{ event: "push", head_sha: "f".repeat(40), path: ".github/workflows/ci.yml" }], SHA, ".github/workflows/ci.yml"),
+	false,
+	"a push run on another SHA doesn't count"
+);
+eq(
+	pushRunFor([{ event: "push", head_sha: SHA, path: ".github/workflows/next-release.yml" }], SHA, ""),
+	true,
+	"with no workflow path, any push run on the SHA counts"
+);
+
+console.log("pollPushRun:");
+let listed = 0;
+let slept = [];
+const sleep = async (ms) => void slept.push(ms);
+eq(await pollPushRun({ list: async () => (++listed, true), sleep, attempts: 4, interval: 15000 }), true, "found on the first look");
+eq([listed, slept.length], [1, 0], "no waiting once found");
+listed = 0;
+slept = [];
+let seq = [false, false, true];
+eq(await pollPushRun({ list: async () => seq[listed++], sleep, attempts: 4, interval: 15000 }), true, "found on the third look");
+eq([listed, slept], [3, [15000, 15000]], "waits between looks");
+listed = 0;
+slept = [];
+eq(await pollPushRun({ list: async () => (++listed, false), sleep, attempts: 4, interval: 15000 }), false, "never found");
+eq([listed, slept.length], [4, 3], "four looks, no wait after the last");
 
 if (failures) {
 	console.error(`\n${failures} failure(s)`);
