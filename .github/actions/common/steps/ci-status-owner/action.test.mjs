@@ -201,6 +201,7 @@ slept = [];
 eq(await pollPushRun({ list: async () => (++listed, false), sleep, attempts: 4, interval: 15000 }), false, "never found");
 eq([listed, slept.length], [4, 3], "four looks, no wait after the last");
 listed = 0;
+slept = [];
 seq = [new Error("502"), false, false, false];
 const flaky = async () => {
 	const step = seq[listed++];
@@ -208,17 +209,18 @@ const flaky = async () => {
 	return step;
 };
 eq(await pollPushRun({ list: flaky, sleep, attempts: 4, interval: 15000 }), false, "a failed look is retried; an answered 'none' stands");
+eq([listed, slept], [4, [15000, 15000, 15000]], "all four looks happen after a failed first look");
 listed = 0;
 seq = [new Error("502"), true];
 eq(await pollPushRun({ list: flaky, sleep, attempts: 4, interval: 15000 }), true, "a failed look then a hit finds it");
 listed = 0;
 let threw = "";
 try {
-	await pollPushRun({ list: async () => (++listed, Promise.reject(new Error("403"))), sleep, attempts: 4, interval: 15000 });
+	await pollPushRun({ list: async () => Promise.reject(new Error(`e${++listed}`)), sleep, attempts: 4, interval: 15000 });
 } catch (error) {
 	threw = error.message;
 }
-eq([threw, listed], ["403", 4], "every look failing throws the last error");
+eq([threw, listed], ["e4", 4], "every look failing throws the last error");
 listed = 0;
 slept = [];
 threw = "";
