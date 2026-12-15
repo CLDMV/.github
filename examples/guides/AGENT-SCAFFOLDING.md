@@ -254,6 +254,7 @@ The CLDMV-bot App needs the following permissions added (request from org admin 
 - **Repository → Administration: Write** — `v4-bootstrap.yml` (toggles auto-merge / auto-delete-branches)
 - **Organization → Custom properties: Read and write** — `v4-bootstrap.yml` (records the repo's `branch-model` property)
 - **Repository → Packages: Write** — `docker-publish.yml`
+- **Repository → Actions: Write** — `ci.yml` with `test_shards` / `coverage_shards` (deletes a run's shard artifacts once they're merged)
 
 ---
 

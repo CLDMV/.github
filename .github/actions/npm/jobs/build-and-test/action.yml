@@ -257,7 +257,7 @@ runs:
         include-hidden-files: true
         # A re-run of a failed shard uploads the same name again.
         overwrite: true
-        retention-days: 7
+        retention-days: 1
 
     # Sharded (#697): shard 1 restores the build cache here, after its tests
     # and before its build, the only step that uses it.

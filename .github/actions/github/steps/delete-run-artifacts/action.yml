@@ -1,0 +1,26 @@
+name: "Delete run artifacts"
+description: >-
+  Deletes this workflow run's artifacts whose names match the given patterns,
+  once the jobs that read them are done. Never fails the run: a token that
+  can't delete (no Actions write) or an API error is reported as a notice or
+  warning, and the artifacts' own retention removes them instead.
+
+inputs:
+  patterns:
+    description: "Newline-separated regular expressions, each matched against the whole artifact name (e.g. `test-shard-.+-[0-9]+`). Empty = nothing is deleted."
+    required: true
+  token:
+    description: "Token with Actions write on this repository."
+    required: true
+  run-id:
+    description: "The run whose artifacts to delete. Default: this run."
+    required: false
+    default: ""
+
+outputs:
+  deleted:
+    description: "How many artifacts were deleted."
+
+runs:
+  using: node24
+  main: action.mjs
