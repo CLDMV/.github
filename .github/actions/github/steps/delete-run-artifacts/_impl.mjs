@@ -1,8 +1,10 @@
 /**
- * @fileoverview Pure selection for delete-run-artifacts: which of a run's
- * artifacts match the given name patterns. Each pattern must match the whole
- * name, so `coverage-shard-[0-9]+` never takes `coverage-shard-1-extra` or
- * a `coverage-browser-*` artifact.
+ * @fileoverview Selection, error classification and the delete loop for
+ * delete-run-artifacts. Selection picks the run's artifacts whose names match
+ * the given patterns; each pattern must match the whole name, so
+ * `coverage-shard-[0-9]+` never takes `coverage-shard-1-extra` or a
+ * `coverage-browser-*` artifact. The delete loop gets the delete call passed
+ * in, so it can be tested without the API.
  * @module @cldmv/.github.github.steps.delete-run-artifacts.impl
  */
 

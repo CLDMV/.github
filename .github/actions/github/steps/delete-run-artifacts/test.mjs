@@ -1,5 +1,6 @@
 /**
- * @fileoverview Tests for delete-run-artifacts' selection. Run: node test.mjs.
+ * @fileoverview Tests for delete-run-artifacts: selection, error
+ * classification and the delete loop. Run: node test.mjs.
  * @module @cldmv/.github.github.steps.delete-run-artifacts.test
  */
 
