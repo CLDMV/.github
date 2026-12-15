@@ -1,0 +1,22 @@
+name: "Browser Test Plan"
+description: "Decide which browsers workflow-ci.yml's browser test legs run (#719): every browser in the list, minus the ones whose coverage leg runs the suite on this run. Fails on a malformed or empty list."
+inputs:
+  browsers:
+    description: "browser_test_browsers as given: a JSON list of browser names."
+    required: true
+  coverage_run:
+    description: "The browser coverage plan's `run` output: true when the coverage legs run. Empty when that plan was skipped or failed."
+    required: false
+    default: ""
+  coverage_browsers:
+    description: "The browser coverage plan's `browsers` output: a JSON list."
+    required: false
+    default: "[]"
+outputs:
+  run:
+    description: "true when at least one browser gets a test leg; false when the coverage legs run them all."
+  browsers:
+    description: "JSON list of the browsers that get a test leg."
+runs:
+  using: "node24"
+  main: "action.mjs"
