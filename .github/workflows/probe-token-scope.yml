@@ -1,0 +1,21 @@
+name: "Probe token scope (throwaway)"
+on:
+    push:
+        branches: [test/token-scope-probe]
+permissions:
+    contents: read
+jobs:
+    probe:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - name: Read runs, check suites and statuses with a contents-only token
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  sha="${GITHUB_SHA}"
+                  for path in "actions/runs?head_sha=${sha}&per_page=5" "commits/${sha}/check-suites" "commits/${sha}/check-runs" "commits/${sha}/status"; do
+                      code=$(curl -sS -o out.json -w '%{http_code}' -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${GITHUB_REPOSITORY}/${path}")
+                      echo "${path%%\?*} -> ${code} $(jq -c '{total_count, message}' out.json 2>/dev/null)"
+                  done
