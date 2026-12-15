@@ -1548,9 +1548,9 @@ jobs:
     # secrets it skips with a notice; with an App that lacks Actions write
     # the token step logs an error annotation, the run stays green, and the
     # artifacts expire.
-    # No step here fails on an API or token problem, and continue-on-error
-    # keeps the run green; a lost runner still shows a red check, as for
-    # any job. It doesn't run on cancelled runs or when the gates skipped
+    # Only the token step can fail (an App without Actions write), and
+    # continue-on-error keeps the run green; the API calls never fail the
+    # job. A lost runner still shows a red check, as for any job. It doesn't run on cancelled runs or when the gates skipped
     # the tests and coverage, since nothing was uploaded then.
     shard-artifacts:
         name: "🧹 Shard Artifacts"

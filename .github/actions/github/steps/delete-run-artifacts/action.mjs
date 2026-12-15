@@ -43,6 +43,9 @@ try {
 					`::notice::Can't delete this run's artifacts (the token has no Actions write); they expire with their retention instead.`
 				);
 				break;
+			} else if (kind === "ratelimited") {
+				console.log(`::warning::Rate-limited while deleting this run's artifacts; the rest expire with their retention instead.`);
+				break;
 			} else {
 				console.log(`::warning::Couldn't delete ${name}: ${message}`);
 			}

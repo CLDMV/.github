@@ -57,10 +57,14 @@ eq(
 eq(classifyDeleteError("DELETE /actions/artifacts/1 -> 500: oops"), "error", "500 is an error");
 eq(
 	classifyDeleteError('DELETE /actions/artifacts/1 -> 403: {"message":"You have exceeded a secondary rate limit."}'),
-	"error",
-	"a 403 secondary rate limit is an error, not missing Actions write"
+	"ratelimited",
+	"a 403 secondary rate limit is rate-limited, not missing Actions write"
 );
-eq(classifyDeleteError('DELETE /actions/artifacts/1 -> 429: {"message":"API rate limit exceeded"}'), "error", "a 429 is an error");
+eq(
+	classifyDeleteError('DELETE /actions/artifacts/1 -> 429: {"message":"API rate limit exceeded"}'),
+	"ratelimited",
+	"a 429 is rate-limited"
+);
 eq(
 	classifyDeleteError("DELETE /actions/artifacts/4040 -> 500: 403 in the body"),
 	"error",
