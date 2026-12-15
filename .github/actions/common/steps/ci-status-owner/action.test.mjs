@@ -74,7 +74,8 @@ r = await decide({
 eq([r.owns, r.warn], [true, true], "missing head SHA fails safe");
 
 console.log("lost push event (a push run never fired for the release PR's head):");
-const pushRun = (found) => async () => found;
+const asked = [];
+const pushRun = (found) => async (sha) => (asked.push(sha), found);
 r = await decide({
 	eventName: "pull_request",
 	event: pr("next"),
@@ -83,6 +84,7 @@ r = await decide({
 	hasPushRun: pushRun(true)
 });
 eq(r.owns, false, "release PR head with a push run: the push run reports the check");
+eq(asked, [SHA], "the push-run lookup is asked about the PR's head SHA");
 r = await decide({
 	eventName: "pull_request",
 	event: pr("next"),
@@ -101,7 +103,16 @@ r = await decide({
 });
 eq(r.owns, true, "hotfix release PR head with no push run owns too");
 r = await decide({ eventName: "pull_request", event: pr("next"), prefixes, readMessage: msg("docs: notes (#101)"), hasPushRun: boom });
-eq([r.owns, r.warn], [false, true], "a failed push-run lookup leaves it to the push run, with a warning");
+eq([r.owns, r.warn], [true, true], "a failed push-run lookup fails safe: owns, with a warning");
+const denied = async () => {
+	throw new Error("GET /actions/runs?head_sha=x&event=push -> 403: Resource not accessible by integration");
+};
+r = await decide({ eventName: "pull_request", event: pr("next"), prefixes, readMessage: msg("docs: notes (#101)"), hasPushRun: denied });
+eq(
+	[r.owns, r.warn, /actions: read/.test(r.reason)],
+	[true, true, true],
+	"a token that can't read runs owns, and says to grant actions: read"
+);
 r = await decide({
 	eventName: "pull_request",
 	event: pr("next"),
@@ -160,6 +171,25 @@ listed = 0;
 slept = [];
 eq(await pollPushRun({ list: async () => (++listed, false), sleep, attempts: 4, interval: 15000 }), false, "never found");
 eq([listed, slept.length], [4, 3], "four looks, no wait after the last");
+listed = 0;
+seq = [new Error("502"), false, false, false];
+const flaky = async () => {
+	const step = seq[listed++];
+	if (step instanceof Error) throw step;
+	return step;
+};
+eq(await pollPushRun({ list: flaky, sleep, attempts: 4, interval: 15000 }), false, "a failed look is retried; an answered 'none' stands");
+listed = 0;
+seq = [new Error("502"), true];
+eq(await pollPushRun({ list: flaky, sleep, attempts: 4, interval: 15000 }), true, "a failed look then a hit finds it");
+listed = 0;
+let threw = "";
+try {
+	await pollPushRun({ list: async () => (++listed, Promise.reject(new Error("403"))), sleep, attempts: 4, interval: 15000 });
+} catch (error) {
+	threw = error.message;
+}
+eq([threw, listed], ["403", 4], "every look failing throws the last error");
 
 if (failures) {
 	console.error(`\n${failures} failure(s)`);

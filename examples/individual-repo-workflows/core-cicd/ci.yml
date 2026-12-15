@@ -34,7 +34,8 @@ on:
     #     `commit-gate` job skips the matrix for that commit on the push path,
     #     so the release PR's run is the one that tests it. Any other release
     #     PR head was tested by its push run, and the pull_request run skips
-    #     CI (see the `status-owner` job).
+    #     CI (see the `status-owner` job), unless no push run exists for that
+    #     head (GitHub never created the push event); then this run tests it.
     # `branches:` includes the v4 integration branches so PRs targeting
     # `next` / `hotfixes` get CI too — feature PRs from forks would
     # otherwise get nothing. Non-fork feature PRs still skip the
@@ -190,7 +191,10 @@ jobs:
     # does only when its head commit is the bot's `chore: bump version`, which
     # the push run's commit-gate skips; any other head was already tested by
     # its push run, so running the full matrix again would only double the
-    # release's wait (CLDMV/.github#531). In-repo feature PRs never do. The
+    # release's wait (CLDMV/.github#531). When no push run of this workflow
+    # exists for that head (GitHub never created the push event), the release
+    # PR's run owns it, so a close/reopen recovers. In-repo feature PRs never
+    # do. The
     # pull_request payload doesn't carry the head commit's message, so this is
     # a job (one API read) rather than an `if:` expression. A lookup failure
     # fails safe: the run owns the status and tests the SHA.
@@ -199,6 +203,10 @@ jobs:
         runs-on: ${{ vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest') }}
         permissions:
             contents: read
+            # Lets a release PR's run see whether the push run on its head
+            # exists. Needed on private repos; without it those runs test the
+            # head again to be safe.
+            actions: read
         outputs:
             owns: ${{ steps.owner.outputs.owns }}
         steps:
@@ -212,9 +220,10 @@ jobs:
             pull-requests: write
         name: 🏗️ Continuous Integration
         # Runs when this run owns the head SHA's Required PR Check (see
-        # `status-owner`): every push, fork PRs, and release PRs whose head is
-        # the bot's `chore: bump version`. Other PRs skip; the push run on the
-        # head branch already ran CI and posted status to the SHA.
+        # `status-owner`): every push, fork PRs, release PRs whose head is the
+        # bot's `chore: bump version`, and release PRs whose head has no push
+        # run. Other PRs skip; the push run on the head branch already ran CI
+        # and posted status to the SHA.
         needs: status-owner
         if: needs.status-owner.outputs.owns == 'true'
         uses: CLDMV/.github/.github/workflows/workflow-ci.yml@v4
@@ -412,6 +421,7 @@ jobs:
         #   1. push events                                   (job needs CI run)
         #   2. fork PRs                                      (push doesn't cover forks)
         #   3. release PRs whose head is `chore: bump version` (commit-gate skips it on push)
+        #   4. release PRs whose head has no push run          (the push event never fired)
         # Push events own it even if `status-owner` failed, and a failed
         # `status-owner` on a PR claims the real name so the failure shows red
         # on the PR instead of hiding behind the no-op name.

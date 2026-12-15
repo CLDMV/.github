@@ -19,7 +19,10 @@
  * looks for this workflow's push run on the head SHA, polling briefly since
  * both events fire together, and owns the check when there is none. A
  * close/reopen of the release PR then recovers a lost push event. A failed
- * lookup leaves it to the push run, as before, with a warning.
+ * lookup fails safe like the commit read: the run owns the check. On a
+ * private repo the lookup needs `actions: read` on the job (a contents-only
+ * token can read workflow runs only on a public repo); without it every
+ * release-PR run tests its head again, and the warning says what to grant.
  *
  * The pull_request event payload doesn't carry the head commit's message, so
  * it's read from the API. A lookup failure fails safe: the run owns the
@@ -85,7 +88,8 @@ export function pushRunFor(runs, sha, workflowPath) {
 
 /**
  * Look for the push run a few times, waiting between looks, since the push and
- * pull_request events for one push fire together.
+ * pull_request events for one push fire together. A look that throws counts as
+ * "not seen yet"; it throws only when every look failed.
  *
  * @param {object} args
  * @param {() => Promise<boolean>} args.list - One look; true when the push run exists.
@@ -95,10 +99,20 @@ export function pushRunFor(runs, sha, workflowPath) {
  * @returns {Promise<boolean>}
  */
 export async function pollPushRun({ list, sleep, attempts, interval }) {
+	let lastError = null;
+	let answered = false;
 	for (let attempt = 1; attempt <= attempts; attempt++) {
-		if (await list()) return true;
+		try {
+			if (await list()) return true;
+			answered = true;
+		} catch (error) {
+			// One failed look (a 5xx, a rate limit) doesn't end the search; the
+			// API is often degraded right when a push event goes missing.
+			lastError = error;
+		}
 		if (attempt < attempts) await sleep(interval);
 	}
+	if (!answered && lastError) throw lastError;
 	return false;
 }
 
@@ -148,10 +162,13 @@ export async function decide({ eventName, event, prefixes, readMessage, hasPushR
 		try {
 			found = await hasPushRun(sha);
 		} catch (error) {
+			const denied = /-> 403\b|not accessible by integration/i.test(error.message);
 			return {
-				owns: false,
+				owns: true,
 				warn: true,
-				reason: `release PR head ${sha.slice(0, 7)} ("${subject}"): looking for its push run failed (${error.message}); leaving the check to the push run`
+				reason: denied
+					? `release PR head ${sha.slice(0, 7)} ("${subject}"): this token can't read workflow runs; running CI to be safe. Grant \`actions: read\` to the status-owner job to skip the duplicate run`
+					: `release PR head ${sha.slice(0, 7)} ("${subject}"): looking for its push run failed (${error.message}); running CI to be safe`
 			};
 		}
 		if (!found) {
