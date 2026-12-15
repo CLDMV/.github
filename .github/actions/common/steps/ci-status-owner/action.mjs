@@ -219,7 +219,11 @@ async function main() {
 		hasPushRun: (sha, branch) =>
 			pollPushRun({
 				list: async () => {
-					const res = await api("GET", `/actions/runs?head_sha=${sha}&event=push&per_page=100`, null, { token, owner, repo });
+					const res = await api("GET", `/actions/runs?head_sha=${sha}&event=push&branch=${encodeURIComponent(branch)}&per_page=100`, null, {
+						token,
+						owner,
+						repo
+					});
 					return pushRunFor(res?.workflow_runs, sha, workflowPath, branch);
 				},
 				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
