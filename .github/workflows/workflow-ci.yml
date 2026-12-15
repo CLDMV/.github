@@ -1196,8 +1196,9 @@ jobs:
                   include-hidden-files: true
                   # A re-run of a failed shard uploads the same name again.
                   overwrite: true
-                  # Long enough that re-running a failed coverage job still finds it.
-                  retention-days: 7
+                  # A day is enough to re-run a failed coverage job; after a
+                  # successful merge the shard-artifacts job deletes it (#711).
+                  retention-days: 1
 
     # Python tests, once per run on Linux (#688). Opt-in: skipped unless
     # `python_test_command` is set. Docs-only changes, master syncs and bump
@@ -1537,6 +1538,91 @@ jobs:
         secrets:
             BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+    # Shard artifacts (#711): once every job that reads them has succeeded,
+    # this run's `test-shard-*` manifests and `coverage-shard-*` blobs are
+    # deleted so they don't sit in the org's artifact storage. When a check
+    # or merge failed they're kept for debugging, and their 1-day retention
+    # removes them. Deleting needs Actions write, which the caller's
+    # GITHUB_TOKEN doesn't carry, so it uses the bot App. Without the App
+    # secrets it skips with a notice. Only the token step can fail (an App
+    # without Actions write logs an error annotation); continue-on-error
+    # keeps the run green, the API calls never fail the job, and the
+    # artifacts expire instead. A lost runner still shows a red check, as
+    # for any job. It doesn't run on cancelled runs or when the gates
+    # skipped the tests and coverage, since nothing was uploaded then.
+    shard-artifacts:
+        name: "🧹 Shard Artifacts"
+        needs: [ sync-gate, paths-gate, commit-gate, ci, coverage-shard, coverage-badge, coverage-pr-comment ]
+        if: >
+            !cancelled() &&
+            (inputs.test_shards > 1 || inputs.coverage_shards > 1) &&
+            needs.sync-gate.outputs.is_master_sync != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.commit-gate.outputs.should_skip != 'true'
+        continue-on-error: true
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        steps:
+            - name: Decide which shard artifacts are done with
+              id: plan
+              shell: bash
+              env:
+                  TEST_SHARDS: ${{ inputs.test_shards }}
+                  COVERAGE_SHARDS: ${{ inputs.coverage_shards }}
+                  CI_RESULT: ${{ needs.ci.result }}
+                  SHARD_RESULT: ${{ needs.coverage-shard.result }}
+                  BADGE_RESULT: ${{ needs.coverage-badge.result }}
+                  PR_RESULT: ${{ needs.coverage-pr-comment.result }}
+              run: |
+                  patterns=""
+                  # The 🧩 Test Shards checks run inside the ci job, so its
+                  # success means every manifest was read and passed.
+                  if [ "$TEST_SHARDS" -gt 1 ] && [ "$CI_RESULT" = success ]; then
+                      patterns="test-shard-.+-[0-9]+"
+                  fi
+                  # The coverage shards are read by the badge job and the PR
+                  # coverage job; neither may have failed, and one must have run.
+                  if [ "$COVERAGE_SHARDS" -gt 1 ] && [ "$SHARD_RESULT" = success ] \
+                      && [ "$BADGE_RESULT" != failure ] && [ "$BADGE_RESULT" != cancelled ] \
+                      && [ "$PR_RESULT" != failure ] && [ "$PR_RESULT" != cancelled ] \
+                      && { [ "$BADGE_RESULT" = success ] || [ "$PR_RESULT" = success ]; }; then
+                      patterns="${patterns:+$patterns
+                  }coverage-shard-[0-9]+"
+                  fi
+                  if [ -z "$patterns" ]; then
+                      echo "Keeping the shard artifacts (a shard job, check or merge didn't succeed, or nothing read them); they expire in a day."
+                  fi
+                  {
+                      echo "patterns<<SHARD_PATTERNS_EOF"
+                      echo "$patterns"
+                      echo "SHARD_PATTERNS_EOF"
+                  } >> "$GITHUB_OUTPUT"
+
+            - name: Generate bot token
+              id: token
+              if: steps.plan.outputs.patterns != ''
+              continue-on-error: true
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  permission_actions: "true"
+                  repositories: ${{ github.repository }}
+
+            - name: Skip without a token that can delete
+              if: steps.plan.outputs.patterns != '' && (steps.token.outcome != 'success' || steps.token.outputs.using_app_token != 'true')
+              shell: bash
+              run: echo "::notice::No bot App token with Actions write, so this run's shard artifacts are left to expire in a day."
+
+            - name: Delete the shard artifacts
+              if: steps.plan.outputs.patterns != '' && steps.token.outcome == 'success' && steps.token.outputs.using_app_token == 'true'
+              uses: CLDMV/.github/.github/actions/github/steps/delete-run-artifacts@v4
+              with:
+                  patterns: ${{ steps.plan.outputs.patterns }}
+                  token: ${{ steps.token.outputs.token }}
 
     summary:
         name: "📊 CI Summary"

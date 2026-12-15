@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.56.1 (December 2026)
+### Latest: v4.56.2 (December 2026)
 
-- **The lint and format autofix works again** — since v4.50.1 (about eight days) the autofix on `next` / `hotfixes` found the fixes but never opened its `style/autofix` pull request, because the fix job reported `true` / `false` where the publish job expects `dirty` / `clean`. It now publishes, a file it isn't allowed to change (such as `package.json` or anything under `.github/`) is left out with a warning instead of blocking every other fix, and repos without the bot secrets skip it with a notice.
-- [View full v4.56.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.1.md)
+- **A release PR whose push run never fired can recover** — GitHub sometimes doesn't create the push event for a merge into `next`, and a check from a manual run doesn't satisfy the ruleset, so the release PR couldn't merge. The release PR's own run now looks for the push run on its head and reports `✅ Required PR Check` when there is none, so closing and reopening the PR recovers it. Sharded runs also delete their shard artifacts once they've been merged, instead of keeping them for 7 days.
+- [View full v4.56.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.2.md)
 
 ### Recent Releases
 
+- **v4.56.1** (December 2026) — the lint and format autofix publishes its `style/autofix` pull request again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.1.md))
 - **v4.56.0** (December 2026) — opt-in sharding of the Node test and coverage jobs with `@cldmv/vitest-runner` 2.2.0 ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md))
 - **v4.55.0** (December 2026) — browser coverage as one job per browser, merged into the coverage badge, and the stale sweep leaves `release: deferred` issues open ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.55.0.md))
 - **v4.54.0** (December 2026) — an optional Python test job in `workflow-ci.yml`, and `release: blocker` / `release: deferred` triage labels ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md))
-- **v4.53.0** (December 2026) — the coverage badge job accepts vitest-runner 2.0's version 2 coverage index, plus dev-dependency and docs-gem security patches ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.53.0.md))
 
 ## 📋 Quick Start
 
@@ -208,6 +208,7 @@ The jobs themselves delegate to actions under `.github/actions/`
 - **[docs/conventions/branch-naming.md](docs/conventions/branch-naming.md)** — branch-prefix conventions enforced by the org ruleset.
 - **[docs/conventions/branch-model.md](docs/conventions/branch-model.md)** — the `branch-model` org custom property: where each repo's work lands (`v4`, `dev-trunk`, `legacy`, `custom`, `none`).
 - **[docs/conventions/bot-commands.md](docs/conventions/bot-commands.md)** — `@cldmv-bot <command>` PR comment commands (`rebase`).
+- **[docs/conventions/new-internal-actions.md](docs/conventions/new-internal-actions.md)** — adding a new action or reusable workflow: pin it to a `next` SHA until the release that adds it, then flip it back to `@v4`.
 - **[docs/conventions/embedded-tests-ci.md](docs/conventions/embedded-tests-ci.md)** — opt-in private-test-repo feature for `ci.yml`.
 - **[docs/conventions/build-cache.md](docs/conventions/build-cache.md)** — opt-in `build_cache_paths` / `build_cache_key_files` cache around the build steps (CI, coverage, bundle size, release PR, release).
 - **[docs/conventions/package-layout.md](docs/conventions/package-layout.md)** — library source layout: `src/index.mjs` + `src/index.cjs` entries, tsup build and the `<pkg>-dev` condition.
