@@ -1545,13 +1545,12 @@ jobs:
     # or merge failed they're kept for debugging, and their 1-day retention
     # removes them. Deleting needs Actions write, which the caller's
     # GITHUB_TOKEN doesn't carry, so it uses the bot App. Without the App
-    # secrets it skips with a notice; with an App that lacks Actions write
-    # the token step logs an error annotation, the run stays green, and the
-    # artifacts expire.
-    # Only the token step can fail (an App without Actions write), and
-    # continue-on-error keeps the run green; the API calls never fail the
-    # job. A lost runner still shows a red check, as for any job. It doesn't run on cancelled runs or when the gates skipped
-    # the tests and coverage, since nothing was uploaded then.
+    # secrets it skips with a notice. Only the token step can fail (an App
+    # without Actions write logs an error annotation); continue-on-error
+    # keeps the run green, the API calls never fail the job, and the
+    # artifacts expire instead. A lost runner still shows a red check, as
+    # for any job. It doesn't run on cancelled runs or when the gates
+    # skipped the tests and coverage, since nothing was uploaded then.
     shard-artifacts:
         name: "🧹 Shard Artifacts"
         needs: [ sync-gate, paths-gate, commit-gate, ci, coverage-shard, coverage-badge, coverage-pr-comment ]

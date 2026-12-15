@@ -10,7 +10,7 @@
 
 import { getInput, setOutput } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { classifyDeleteError, parsePatterns, selectArtifacts } from "./_impl.mjs";
+import { deleteTargets, parsePatterns, selectArtifacts } from "./_impl.mjs";
 
 try {
 	const patterns = parsePatterns(getInput("patterns"));
@@ -27,30 +27,11 @@ try {
 	}
 
 	const targets = selectArtifacts(artifacts, patterns);
-	let deleted = 0;
-	for (const { id, name } of targets) {
-		try {
-			await api("DELETE", `/actions/artifacts/${id}`, null, { token, owner, repo });
-			deleted++;
-			console.log(`🧹 deleted ${name}`);
-		} catch (error) {
-			const message = String(error.message);
-			const kind = classifyDeleteError(message);
-			if (kind === "gone") {
-				console.log(`${name} was already gone`);
-			} else if (kind === "forbidden") {
-				console.log(
-					`::notice::Can't delete this run's artifacts (the token has no Actions write); they expire with their retention instead.`
-				);
-				break;
-			} else if (kind === "ratelimited") {
-				console.log(`::warning::Rate-limited while deleting this run's artifacts; the rest expire with their retention instead.`);
-				break;
-			} else {
-				console.log(`::warning::Couldn't delete ${name}: ${message}`);
-			}
-		}
-	}
+	const { deleted } = await deleteTargets(
+		targets,
+		(id) => api("DELETE", `/actions/artifacts/${id}`, null, { token, owner, repo }),
+		(line) => console.log(line)
+	);
 	setOutput("deleted", String(deleted));
 	console.log(`Deleted ${deleted} of ${targets.length} matching artifact(s).`);
 } catch (error) {

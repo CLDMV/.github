@@ -50,3 +50,40 @@ export function classifyDeleteError(message) {
 	if (status === "403") return "forbidden";
 	return "error";
 }
+
+/**
+ * Delete the targets one by one. A 404 counts as already gone; a plain 403
+ * (no Actions write) stops with one notice and a rate limit stops with one
+ * warning, since every later delete would fail the same way; any other
+ * error warns and carries on. Never throws.
+ * @public
+ * @param {{ id: number, name: string }[]} targets
+ * @param {(id: number) => Promise<unknown>} del - deletes one artifact, throwing the api() helper's error on failure
+ * @param {(line: string) => void} log
+ * @returns {Promise<{ deleted: number, stopped: "" | "forbidden" | "ratelimited" }>}
+ */
+export async function deleteTargets(targets, del, log) {
+	let deleted = 0;
+	for (const { id, name } of targets) {
+		try {
+			await del(id);
+			deleted++;
+			log(`🧹 deleted ${name}`);
+		} catch (error) {
+			const message = String(error?.message ?? error);
+			const kind = classifyDeleteError(message);
+			if (kind === "gone") {
+				log(`${name} was already gone`);
+			} else if (kind === "forbidden") {
+				log("::notice::Can't delete this run's artifacts (the token has no Actions write); they expire with their retention instead.");
+				return { deleted, stopped: "forbidden" };
+			} else if (kind === "ratelimited") {
+				log("::warning::Rate-limited while deleting this run's artifacts; the rest expire with their retention instead.");
+				return { deleted, stopped: "ratelimited" };
+			} else {
+				log(`::warning::Couldn't delete ${name}: ${message}`);
+			}
+		}
+	}
+	return { deleted, stopped: "" };
+}
