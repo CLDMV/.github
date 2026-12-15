@@ -3,7 +3,7 @@
  * @module @cldmv/.github.github.steps.delete-run-artifacts.test
  */
 
-import { parsePatterns, selectArtifacts } from "./_impl.mjs";
+import { classifyDeleteError, parsePatterns, selectArtifacts } from "./_impl.mjs";
 
 let failures = 0;
 function eq(got, want, label) {
@@ -46,6 +46,21 @@ eq(
 );
 eq(selectArtifacts(artifacts, parsePatterns("")), [], "no patterns, nothing selected");
 eq(selectArtifacts(artifacts, parsePatterns("\n\n")), [], "blank patterns, nothing selected");
+
+// The shared api() helper throws `${method} ${path} -> ${status}: ${body}`.
+eq(classifyDeleteError('DELETE /actions/artifacts/1 -> 404: {"message":"Not Found"}'), "gone", "404 is already gone");
+eq(
+	classifyDeleteError('DELETE /actions/artifacts/1 -> 403: {"message":"Resource not accessible by integration"}'),
+	"forbidden",
+	"403 is no Actions write"
+);
+eq(classifyDeleteError("DELETE /actions/artifacts/1 -> 500: oops"), "error", "500 is an error");
+eq(
+	classifyDeleteError("DELETE /actions/artifacts/4040 -> 500: 403 in the body"),
+	"error",
+	"an id or body containing 404/403 isn't read as the status"
+);
+eq(classifyDeleteError("fetch failed"), "error", "a network error is an error");
 
 if (failures) {
 	console.log(`\n${failures} test(s) failed.`);

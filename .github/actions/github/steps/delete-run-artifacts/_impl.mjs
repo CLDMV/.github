@@ -32,3 +32,18 @@ export function selectArtifacts(artifacts, patterns) {
 	if (!patterns.length) return [];
 	return artifacts.filter((a) => !a.expired && patterns.some((re) => re.test(a.name))).map(({ id, name }) => ({ id, name }));
 }
+
+/**
+ * Classify a failed delete from the shared api() helper's error message
+ * (`DELETE <path> -> <status>: <body>`): `gone` for 404 (already deleted),
+ * `forbidden` for 403 (the token has no Actions write), `error` otherwise.
+ * @public
+ * @param {string} message
+ * @returns {"gone" | "forbidden" | "error"}
+ */
+export function classifyDeleteError(message) {
+	const status = String(message).match(/ -> (\d{3}):/)?.[1];
+	if (status === "404") return "gone";
+	if (status === "403") return "forbidden";
+	return "error";
+}

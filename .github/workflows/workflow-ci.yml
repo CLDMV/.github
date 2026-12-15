@@ -1546,11 +1546,20 @@ jobs:
     # removes them. Deleting needs Actions write, which the caller's
     # GITHUB_TOKEN doesn't carry, so it uses the bot App; without that (no
     # secrets, or an App without Actions write) it skips with a notice.
-    # Nothing here can fail the run.
+    # No step here fails on an API or token problem, and continue-on-error
+    # keeps the run green; a lost runner still shows a red check, as for
+    # any job. It doesn't run on cancelled runs or when the gates skipped
+    # the tests and coverage, since nothing was uploaded then.
     shard-artifacts:
         name: "🧹 Shard Artifacts"
-        needs: [ ci, coverage-shard, coverage-badge, coverage-pr-comment ]
-        if: always() && (inputs.test_shards > 1 || inputs.coverage_shards > 1)
+        needs: [ sync-gate, paths-gate, commit-gate, ci, coverage-shard, coverage-badge, coverage-pr-comment ]
+        if: >
+            !cancelled() &&
+            (inputs.test_shards > 1 || inputs.coverage_shards > 1) &&
+            needs.sync-gate.outputs.is_master_sync != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.commit-gate.outputs.should_skip != 'true'
         continue-on-error: true
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:

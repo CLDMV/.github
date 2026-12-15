@@ -10,7 +10,7 @@
 
 import { getInput, setOutput } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { parsePatterns, selectArtifacts } from "./_impl.mjs";
+import { classifyDeleteError, parsePatterns, selectArtifacts } from "./_impl.mjs";
 
 try {
 	const patterns = parsePatterns(getInput("patterns"));
@@ -35,9 +35,10 @@ try {
 			console.log(`🧹 deleted ${name}`);
 		} catch (error) {
 			const message = String(error.message);
-			if (/-> 404/.test(message)) {
+			const kind = classifyDeleteError(message);
+			if (kind === "gone") {
 				console.log(`${name} was already gone`);
-			} else if (/-> 403/.test(message)) {
+			} else if (kind === "forbidden") {
 				console.log(
 					`::notice::Can't delete this run's artifacts (the token has no Actions write); they expire with their retention instead.`
 				);

@@ -65,14 +65,27 @@ const job = lines.slice(jobStart, jobEnd).join("\n");
 console.log("shard-artifacts job:");
 ok("the job exists", jobStart !== -1);
 const needs = (job.match(/needs: \[([^\]]*)\]/)?.[1] ?? "").split(",").map((s) => s.trim());
-for (const reader of ["ci", "coverage-shard", "coverage-badge", "coverage-pr-comment"]) {
+for (const reader of ["sync-gate", "paths-gate", "commit-gate", "ci", "coverage-shard", "coverage-badge", "coverage-pr-comment"]) {
 	ok(`it waits for ${reader}`, needs.includes(reader), needs.join(", "));
 }
+const jobIf = job.match(/\n {8}if: >\n([\s\S]*?)\n {8}continue-on-error/)?.[1] ?? "";
+ok("it runs whatever the readers did, but not on a cancelled run", /!cancelled\(\)/.test(jobIf) && !/always\(\)/.test(jobIf), jobIf);
+ok("it runs only when sharding is on", /\(inputs\.test_shards > 1 \|\| inputs\.coverage_shards > 1\)/.test(jobIf), jobIf);
+for (const gate of [
+	"needs.sync-gate.outputs.is_master_sync != 'true'",
+	"needs.paths-gate.outputs.docs_only != 'true'",
+	"needs.paths-gate.outputs.no_node != 'true'",
+	"needs.commit-gate.outputs.should_skip != 'true'"
+]) {
+	ok(`it skips when the gates skipped the tests (${gate})`, jobIf.includes(gate), jobIf);
+}
+const deleteStep = job.slice(job.indexOf("- name: Delete the shard artifacts"));
 ok(
-	"it runs whatever the readers did (always())",
-	/if: always\(\) && \(inputs\.test_shards > 1 \|\| inputs\.coverage_shards > 1\)/.test(job)
+	"it deletes only with a minted App token",
+	/if: .*steps\.token\.outcome == 'success' && steps\.token\.outputs\.using_app_token == 'true'/.test(deleteStep),
+	deleteStep.split("\n")[1]
 );
-ok("it can never fail the run", /continue-on-error: true/.test(job.split("steps:")[0]));
+ok("a step failure can't fail the run", /continue-on-error: true/.test(job.split("steps:")[0]));
 ok(
 	"it asks the bot App for Actions write on this repo only",
 	/permission_actions: "true"/.test(job) && /repositories: \$\{\{ github\.repository \}\}/.test(job)
@@ -150,6 +163,16 @@ ok(
 );
 got = plan({ ...all, CI_RESULT: "failure" });
 ok("a failed test shard or check keeps the test manifests", same(got, ["coverage-shard-1", "coverage-shard-3"]), got.join(", "));
+got = plan({ ...all, CI_RESULT: "skipped" });
+ok("a skipped ci job keeps the test manifests", same(got, ["coverage-shard-1", "coverage-shard-3"]), got.join(", "));
+got = plan({ ...all, CI_RESULT: "cancelled" });
+ok("a cancelled ci job keeps the test manifests", same(got, ["coverage-shard-1", "coverage-shard-3"]), got.join(", "));
+got = plan({ ...all, PR_RESULT: "failure" });
+ok(
+	"a failed PR coverage merge keeps the coverage shards even when the badge merge passed",
+	same(got, ["test-shard-22-1", "test-shard-24-2"]),
+	got.join(", ")
+);
 got = plan({ ...all, BADGE_RESULT: "failure" });
 ok("a failed coverage merge keeps the coverage shards", same(got, ["test-shard-22-1", "test-shard-24-2"]), got.join(", "));
 got = plan({ ...all, PR_RESULT: "cancelled" });
