@@ -1544,8 +1544,10 @@ jobs:
     # deleted so they don't sit in the org's artifact storage. When a check
     # or merge failed they're kept for debugging, and their 1-day retention
     # removes them. Deleting needs Actions write, which the caller's
-    # GITHUB_TOKEN doesn't carry, so it uses the bot App; without that (no
-    # secrets, or an App without Actions write) it skips with a notice.
+    # GITHUB_TOKEN doesn't carry, so it uses the bot App. Without the App
+    # secrets it skips with a notice; with an App that lacks Actions write
+    # the token step logs an error annotation, the run stays green, and the
+    # artifacts expire.
     # No step here fails on an API or token problem, and continue-on-error
     # keeps the run green; a lost runner still shows a red check, as for
     # any job. It doesn't run on cancelled runs or when the gates skipped

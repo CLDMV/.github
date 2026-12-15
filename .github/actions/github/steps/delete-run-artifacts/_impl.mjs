@@ -36,7 +36,8 @@ export function selectArtifacts(artifacts, patterns) {
 /**
  * Classify a failed delete from the shared api() helper's error message
  * (`DELETE <path> -> <status>: <body>`): `gone` for 404 (already deleted),
- * `forbidden` for 403 (the token has no Actions write), `error` otherwise.
+ * `forbidden` for a 403 that isn't a rate limit (the token has no Actions
+ * write), `error` otherwise, including 403/429 rate-limit responses.
  * @public
  * @param {string} message
  * @returns {"gone" | "forbidden" | "error"}
@@ -44,6 +45,6 @@ export function selectArtifacts(artifacts, patterns) {
 export function classifyDeleteError(message) {
 	const status = String(message).match(/ -> (\d{3}):/)?.[1];
 	if (status === "404") return "gone";
-	if (status === "403") return "forbidden";
+	if (status === "403" && !/rate limit/i.test(String(message))) return "forbidden";
 	return "error";
 }
