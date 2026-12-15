@@ -74,22 +74,45 @@ export function workflowPathFromRef(ref) {
 }
 
 /**
- * Whether the runs include a push run of this workflow on the SHA. With no
- * workflow path, any push run on the SHA counts.
+ * Whether the runs include a push run of this workflow on the SHA, pushed to
+ * the given branch. With no workflow path or branch, that filter is skipped.
+ * The branch matters because a feature branch cut at the same commit has its
+ * own push run, which may have been cancelled by that branch's next push.
  *
- * @param {{ event?: string, head_sha?: string, path?: string }[]} runs
+ * @param {{ event?: string, head_sha?: string, path?: string, head_branch?: string }[]} runs
  * @param {string} sha
  * @param {string} workflowPath
+ * @param {string} [branch]
  * @returns {boolean}
  */
-export function pushRunFor(runs, sha, workflowPath) {
-	return (runs || []).some((run) => run?.event === "push" && run?.head_sha === sha && (!workflowPath || run?.path === workflowPath));
+export function pushRunFor(runs, sha, workflowPath, branch = "") {
+	return (runs || []).some(
+		(run) =>
+			run?.event === "push" &&
+			run?.head_sha === sha &&
+			(!workflowPath || run?.path === workflowPath) &&
+			(!branch || run?.head_branch === branch)
+	);
+}
+
+/**
+ * Whether an API error can't go away by asking again: a 4xx other than a
+ * rate limit (429, or a 403 that says "rate limit").
+ *
+ * @param {Error} error
+ * @returns {boolean}
+ */
+export function isPermanentError(error) {
+	const message = String(error?.message || "");
+	return /-> 4\d\d\b/.test(message) && !/-> 429\b/.test(message) && !/rate limit/i.test(message);
 }
 
 /**
  * Look for the push run a few times, waiting between looks, since the push and
  * pull_request events for one push fire together. A look that throws counts as
- * "not seen yet"; it throws only when every look failed.
+ * "not seen yet", unless the error is permanent (a 403 for lack of
+ * `actions: read`), which is thrown at once; otherwise it throws only when
+ * every look failed.
  *
  * @param {object} args
  * @param {() => Promise<boolean>} args.list - One look; true when the push run exists.
@@ -108,6 +131,7 @@ export async function pollPushRun({ list, sleep, attempts, interval }) {
 		} catch (error) {
 			// One failed look (a 5xx, a rate limit) doesn't end the search; the
 			// API is often degraded right when a push event goes missing.
+			if (isPermanentError(error)) throw error;
 			lastError = error;
 		}
 		if (attempt < attempts) await sleep(interval);
@@ -124,7 +148,7 @@ export async function pollPushRun({ list, sleep, attempts, interval }) {
  * @param {object} args.event - Event payload.
  * @param {string[]} args.prefixes - Bump-commit prefixes.
  * @param {(sha: string) => Promise<string>} args.readMessage - Returns the commit message for a SHA.
- * @param {(sha: string) => Promise<boolean>} [args.hasPushRun] - Whether this workflow's push run exists for a SHA. Without it, a release PR at a non-bump head assumes the push run exists.
+ * @param {(sha: string, branch: string) => Promise<boolean>} [args.hasPushRun] - Whether this workflow's push run exists for a SHA on the PR's head branch. Without it, a release PR at a non-bump head assumes the push run exists.
  * @returns {Promise<{owns: boolean, reason: string, warn?: boolean}>}
  */
 export async function decide({ eventName, event, prefixes, readMessage, hasPushRun }) {
@@ -160,9 +184,9 @@ export async function decide({ eventName, event, prefixes, readMessage, hasPushR
 	if (hasPushRun) {
 		let found;
 		try {
-			found = await hasPushRun(sha);
+			found = await hasPushRun(sha, headRef);
 		} catch (error) {
-			const denied = /-> 403\b|not accessible by integration/i.test(error.message);
+			const denied = /-> 403\b|not accessible by integration/i.test(error.message) && !/rate limit/i.test(error.message);
 			return {
 				owns: true,
 				warn: true,
@@ -192,11 +216,11 @@ async function main() {
 		event: getEventPayload(),
 		prefixes,
 		readMessage: async (sha) => (await api("GET", `/commits/${sha}`, null, { token, owner, repo }))?.commit?.message || "",
-		hasPushRun: (sha) =>
+		hasPushRun: (sha, branch) =>
 			pollPushRun({
 				list: async () => {
 					const res = await api("GET", `/actions/runs?head_sha=${sha}&event=push&per_page=100`, null, { token, owner, repo });
-					return pushRunFor(res?.workflow_runs, sha, workflowPath);
+					return pushRunFor(res?.workflow_runs, sha, workflowPath, branch);
 				},
 				sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 				attempts: 4,

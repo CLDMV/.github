@@ -194,10 +194,9 @@ jobs:
     # release's wait (CLDMV/.github#531). When no push run of this workflow
     # exists for that head (GitHub never created the push event), the release
     # PR's run owns it, so a close/reopen recovers. In-repo feature PRs never
-    # do. The
-    # pull_request payload doesn't carry the head commit's message, so this is
-    # a job (one API read) rather than an `if:` expression. A lookup failure
-    # fails safe: the run owns the status and tests the SHA.
+    # do. The pull_request payload doesn't carry the head commit's message, so
+    # this is a job (API reads) rather than an `if:` expression. A lookup
+    # failure fails safe: the run owns the status and tests the SHA.
     status-owner:
         name: 🧭 CI Status Owner
         runs-on: ${{ vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest') }}

@@ -4,7 +4,7 @@
  * Run via `npm test` from the repo root.
  */
 
-import { decide, isBumpCommit, parsePrefixes, pollPushRun, pushRunFor, workflowPathFromRef } from "./action.mjs";
+import { decide, isBumpCommit, isPermanentError, parsePrefixes, pollPushRun, pushRunFor, workflowPathFromRef } from "./action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -75,7 +75,7 @@ eq([r.owns, r.warn], [true, true], "missing head SHA fails safe");
 
 console.log("lost push event (a push run never fired for the release PR's head):");
 const asked = [];
-const pushRun = (found) => async (sha) => (asked.push(sha), found);
+const pushRun = (found) => async (sha, branch) => (asked.push([sha, branch]), found);
 r = await decide({
 	eventName: "pull_request",
 	event: pr("next"),
@@ -84,7 +84,7 @@ r = await decide({
 	hasPushRun: pushRun(true)
 });
 eq(r.owns, false, "release PR head with a push run: the push run reports the check");
-eq(asked, [SHA], "the push-run lookup is asked about the PR's head SHA");
+eq(asked, [[SHA, "next"]], "the push-run lookup is asked about the PR's head SHA and branch");
 r = await decide({
 	eventName: "pull_request",
 	event: pr("next"),
@@ -120,11 +120,11 @@ r = await decide({
 	readMessage: msg("chore: bump version to 1.1.4"),
 	hasPushRun: never
 });
-eq(r.owns, true, "a bump head owns without looking for a push run");
+eq([r.owns, r.warn], [true, undefined], "a bump head owns without looking for a push run");
 r = await decide({ eventName: "pull_request", event: pr("feat/x"), prefixes, readMessage: never, hasPushRun: never });
 eq(r.owns, false, "a feature PR never looks for a push run");
 r = await decide({ eventName: "push", event: {}, prefixes, readMessage: never, hasPushRun: never });
-eq(r.owns, true, "a push run never looks for another push run");
+eq([r.owns, r.warn], [true, undefined], "a push run never looks for another push run");
 
 console.log("workflowPathFromRef / pushRunFor:");
 eq(
@@ -155,6 +155,35 @@ eq(
 	true,
 	"with no workflow path, any push run on the SHA counts"
 );
+
+eq(
+	pushRunFor(
+		[{ event: "push", head_sha: SHA, path: ".github/workflows/ci.yml", head_branch: "feat/x" }],
+		SHA,
+		".github/workflows/ci.yml",
+		"next"
+	),
+	false,
+	"a push run on another branch at the same SHA doesn't count"
+);
+eq(
+	pushRunFor(
+		[{ event: "push", head_sha: SHA, path: ".github/workflows/ci.yml", head_branch: "next" }],
+		SHA,
+		".github/workflows/ci.yml",
+		"next"
+	),
+	true,
+	"a push run on the PR's head branch counts"
+);
+
+console.log("isPermanentError:");
+eq(isPermanentError(new Error("GET /x -> 403: Resource not accessible by integration")), true, "a permission 403 is permanent");
+eq(isPermanentError(new Error("GET /x -> 404: Not Found")), true, "a 404 is permanent");
+eq(isPermanentError(new Error("GET /x -> 403: You have exceeded a secondary rate limit")), false, "a rate-limit 403 isn't");
+eq(isPermanentError(new Error("GET /x -> 429: Too Many Requests")), false, "a 429 isn't");
+eq(isPermanentError(new Error("GET /x -> 502: Bad Gateway")), false, "a 5xx isn't");
+eq(isPermanentError(new Error("fetch failed")), false, "a network error isn't");
 
 console.log("pollPushRun:");
 let listed = 0;
@@ -190,6 +219,30 @@ try {
 	threw = error.message;
 }
 eq([threw, listed], ["403", 4], "every look failing throws the last error");
+listed = 0;
+slept = [];
+threw = "";
+try {
+	await pollPushRun({
+		list: async () => (++listed, Promise.reject(new Error("GET /actions/runs -> 403: Resource not accessible by integration"))),
+		sleep,
+		attempts: 4,
+		interval: 15000
+	});
+} catch (error) {
+	threw = error.message;
+}
+eq([/403/.test(threw), listed, slept.length], [true, 1, 0], "a permission 403 stops after one look, with no waiting");
+r = await decide({
+	eventName: "pull_request",
+	event: pr("next"),
+	prefixes,
+	readMessage: msg("docs: notes (#101)"),
+	hasPushRun: async () => {
+		throw new Error("GET /actions/runs -> 403: You have exceeded a secondary rate limit");
+	}
+});
+eq([r.owns, /actions: read/.test(r.reason)], [true, false], "a rate-limit 403 owns without advising actions: read");
 
 if (failures) {
 	console.error(`\n${failures} failure(s)`);
