@@ -1,7 +1,7 @@
 #
 # @Project: @cldmv/.github
 # @Filename: /.github/workflows/local-mark-implemented-dev.yml
-# @Date: 2026-12-18 00:00:00 -07:00 (1797577200)
+# @Date: 2026-12-18 00:00:00 -08:00 (1797580800)
 # @Author: Nate Corcoran <CLDMV>
 # @Email: <Shinrai@users.noreply.github.com>
 # @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
@@ -11,13 +11,14 @@
 # repo (relative uses:, so a dispatch from a branch tests that branch's
 # version).
 #
-# Part of the STANDARD v4 set — every v4 repo carries this file. The template
-# callers copy is examples/individual-repo-workflows/release-companions/
+# Part of the STANDARD v4 set — every v4 repo carries this file. The caller
+# template is examples/individual-repo-workflows/release-companions/
 # mark-implemented-dev.yml. On a push to `dev` it moves every open issue the
 # push resolves to `status: implemented - dev` — "built, not yet on the
-# integration branch". A repo with no `dev` branch never triggers it, so there
-# it does nothing. The issue stays open; it moves to `status: implemented`
-# when the work is promoted and closes when the release ships.
+# integration branch". A repo with no `dev` branch never auto-triggers it (a
+# manual dispatch still runs it). The issue stays open; it moves to
+# `status: implemented` when the work is promoted and closes when the release
+# ships.
 name: 🏷️ Mark Implemented on Dev
 
 on:

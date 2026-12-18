@@ -1,7 +1,7 @@
 #
 # @Project: @cldmv/.github
 # @Filename: /examples/individual-repo-workflows/release-companions/mark-implemented-dev.yml
-# @Date: 2026-12-06 00:00:00 -07:00 (1796688000)
+# @Date: 2026-12-06 00:00:00 -08:00 (1796544000)
 # @Author: Nate Corcoran <CLDMV>
 # @Email: <Shinrai@users.noreply.github.com>
 # @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
@@ -12,8 +12,8 @@
 # Part of the standard v4 set: every v4 repo carries it, staging repos
 # included. On a push to `dev` it moves every open issue the push resolves to
 # `status: implemented - dev` — "built, not yet on the integration branch". A
-# repo with no `dev` branch never triggers it, so there it does nothing. The
-# `next`/`hotfixes` equivalent ships inside next-release.yml /
+# repo with no `dev` branch never auto-triggers it (a manual dispatch still
+# runs it). The `next`/`hotfixes` equivalent ships inside next-release.yml /
 # hotfixes-release.yml. The issue stays open; it moves to `status: implemented`
 # when the work is promoted and closes when the release ships. See
 # reusable-mark-implemented-dev.yml for the mechanics.
