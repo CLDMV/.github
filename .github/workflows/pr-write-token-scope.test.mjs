@@ -154,6 +154,38 @@ for (const name of fs
 	ok(`${name}: PR-writing jobs carry pull-requests write`, problems.length === 0, problems.join("\n     "));
 }
 
+console.log("mark-implemented-dev dispatch gate");
+// Static rows pinning reusable-mark-implemented-dev.yml's job gate: a push
+// runs as before, and a workflow_dispatch runs only when it was dispatched
+// from the dev branch itself. On a dispatch `after` falls back to the
+// dispatched ref's tip, so a dispatch from any other branch would treat that
+// branch's own commits as dev work and mislabel its issues.
+{
+	const reusableJob = jobsOf(fs.readFileSync(path.join(here, "reusable-mark-implemented-dev.yml"), "utf8")).find(
+		(job) => job.name === "mark-implemented-dev"
+	);
+	ok("the mark-implemented-dev job exists", Boolean(reusableJob));
+	const gate = reusableJob?.body.match(/^ {8}if: (.*)$/m)?.[1] ?? "";
+	ok("the push half is ungated (unchanged)", gate.startsWith("github.event_name == 'push' ||"));
+	ok(
+		"the dispatch half requires the dev branch",
+		gate.includes("github.event_name == 'workflow_dispatch' && github.ref_name == inputs.branch")
+	);
+	// Evaluate the real gate against the trigger shapes it must split.
+	const evaluateGate = (expression, context) => {
+		const js = expression.replace(/'[^']*'|\b(?:github|inputs)(?:\.[\w-]+)+/g, (token) => {
+			if (token.startsWith("'")) return token;
+			const value = token.split(".").reduce((acc, key) => acc?.[key], context);
+			return JSON.stringify(value ?? "");
+		});
+		return Function(`"use strict"; return (${js});`)();
+	};
+	const gateContext = (eventName, refName) => ({ github: { event_name: eventName, ref_name: refName }, inputs: { branch: "dev" } });
+	ok("dispatch from dev runs", evaluateGate(gate, gateContext("workflow_dispatch", "dev")) === true);
+	ok("dispatch from another branch skips", evaluateGate(gate, gateContext("workflow_dispatch", "feature/x")) === false);
+	ok("push to dev runs unchanged", evaluateGate(gate, gateContext("push", "dev")) === true);
+}
+
 if (failures) {
 	console.error(`\n${failures} check(s) failed`);
 	process.exit(1);

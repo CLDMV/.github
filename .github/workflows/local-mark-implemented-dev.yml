@@ -8,8 +8,8 @@
 #
 
 # Dogfood: runs this repo's own mark-implemented-dev reusable against this
-# repo (relative uses:, so a dispatch from a branch tests that branch's
-# version).
+# repo. A manual dispatch runs only from the `dev` branch itself (the reusable
+# gates the dispatch event on the dispatched branch being `inputs.branch`).
 #
 # Part of the STANDARD v4 set — every v4 repo carries this file. The caller
 # template is examples/individual-repo-workflows/release-companions/
