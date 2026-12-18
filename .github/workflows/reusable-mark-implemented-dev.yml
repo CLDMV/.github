@@ -62,12 +62,13 @@ permissions:
 jobs:
     mark-implemented-dev:
         name: "🏷️ Mark implemented issues (dev)"
-        # Push (the range is github.event.before..after) or dispatch (a
-        # backfill: no `before`, so the whole branch's unreleased queue is
-        # walked). The dispatch half requires the dispatched ref to be the dev
-        # branch itself: on a dispatch `after` falls back to the dispatched
-        # ref's tip, so a dispatch from any other branch would treat that
-        # branch's own commits as dev work and mislabel its issues.
+        # Push or dispatch — the action always walks the whole unreleased
+        # range on the branch (a dispatch backfills), regardless of
+        # github.event.before (which is logged only). The dispatch half
+        # requires the dispatched ref to be the dev branch itself: on a
+        # dispatch `after` falls back to the dispatched ref's tip, so a
+        # dispatch from any other branch would treat that branch's own
+        # commits as dev work and mislabel its issues.
         # Best-effort like the next/hotfixes job — labeling can never turn a
         # dev push red.
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref_name == inputs.branch)
