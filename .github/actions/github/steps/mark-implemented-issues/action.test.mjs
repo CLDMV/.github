@@ -2,8 +2,7 @@
 /**
  * @fileoverview Unit tests for mark-implemented-issues pure helpers — source-PR
  * extraction, merged-PR selection, the status-label plan,
- * the issue comment, and the run-summary formatters (commitsSummary,
- * markedSummary). Run: `node action.test.mjs`.
+ * and the issue comment. Run: `node action.test.mjs`.
  */
 
 import {
