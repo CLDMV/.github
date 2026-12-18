@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { parseBranchModel, readBranchModel, branchModelSkipReason, branchModelPatchBody } from "./branch-model.mjs";
-import { branchModelForceWarning } from "./branch-model.mjs";
+import {
+	branchModelForceWarning,
+	branchModelPatchBody,
+	branchModelSkipReason,
+	parseBranchModel,
+	readBranchModel
+} from "./branch-model.mjs";
 
 // parseBranchModel
 assert.equal(parseBranchModel(""), "");
@@ -48,6 +53,8 @@ assert.equal(branchModelSkipReason({ current: "fork", requested: "v4", force: tr
 
 // branchModelForceWarning
 assert.match(branchModelForceWarning({ current: "v4", requested: "fork" }), /requested `fork`/);
+assert.equal(branchModelForceWarning({ current: "v4", requested: "v4" }), "");
+assert.match(branchModelForceWarning({ current: "legacy", requested: "custom" }), /current `legacy` and requested `custom`/);
 
 // branchModelPatchBody
 assert.deepEqual(branchModelPatchBody("x", "dev-trunk"), {
