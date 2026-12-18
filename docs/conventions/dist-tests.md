@@ -1,0 +1,61 @@
+# Testing against dist
+
+By default the CI test suite runs against `src/`, before the build, with `NODE_ENV` and `NODE_OPTIONS --conditions=<test_environment>` set. That is the safe default: it is what every repo ships today, and the coverage jobs keep working that way. It does not test what consumers get, though — the published package is `dist/`, resolved through the package's export conditions, and a suite that imports `src/` directly never exercises those conditions.
+
+`test_target: dist` opts a repo's CI into running the suite against the built output instead. It stays opt-in for now; a later release will consider flipping the default (see the note at the end).
+
+## What dist mode does
+
+In the build-and-test job, `test_target: dist` changes the step order:
+
+| Step                         | src mode (default) | dist mode                                                |
+| ---------------------------- | ------------------ | -------------------------------------------------------- |
+| install, restore build cache | same               | same                                                     |
+| tests                        | before the build   | —                                                        |
+| build, save build cache      | after the tests    | before the tests                                         |
+| hide `src/`                  | —                  | `src/` moves to `$RUNNER_TEMP`                           |
+| tests                        | —                  | `test_command` (or `dist_test_command`)                  |
+| restore `src/`               | —                  | `src/` moves back, `if: always()` — even on a failed run |
+| satellites, pack, upload     | same               | same                                                     |
+
+The build cache is saved before `src/` is hidden — a repo may key its cache on files under `src/`. The restore step runs `always()`, so a failed test run still hands the checkout back intact for the later steps.
+
+The hide step assumes the fleet `src/` convention: it hides `src/` in a single-package checkout. A repo whose source lives somewhere else gets a `::warning::` instead, and its dist run effectively tests the full tree.
+
+## The test environment
+
+The dist run gets `CLDMV_TEST_TARGET=dist` in its environment, so a suite (or runner config) can tell which mode it is in. `NODE_ENV` is left unset and no `--conditions` flag is added to `NODE_OPTIONS`: the package then resolves through its published conditions, exactly as a consumer's `require`/`import` would. `test_environment` has no effect in dist mode.
+
+A script that hard-codes its own `--conditions=<pkg>-dev` defeats the point: the dev condition re-enables the `src/` entry points, so the suite never resolves what consumers get. CI prints a `::warning::` when the test command carries `--conditions=`. Drop the condition from the command and let the dist run resolve the published conditions — for vitest repos, that is the `--mode=dist` wiring described in [package-layout.md](package-layout.md) (`test:dist`), minus any dev condition.
+
+## Inputs
+
+| Input               | Default | Meaning                                                                                                                            |
+| ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `test_target`       | `src`   | `src` (default) or `dist`; a non-empty value other than these fails the run, an empty value uses the default.                      |
+| `dist_test_command` | `""`    | Command to run instead of `test_command` in dist mode, for a suite that needs a different invocation. Empty reuses `test_command`. |
+
+The inputs flow `ci.yml` → `workflow-ci.yml` → `reusable-build-and-test.yml` → the build-and-test composite, and `publish.yml` → `workflow-publish.yml` → the same reusable; the `extra_build_os` legs call the composite directly and get them too.
+
+## Fallbacks to src mode
+
+dist mode needs a build in the leg that tests. When there is none, the leg falls back to src mode with a `::notice::` saying why, and the summary reports `src (no build to test)`:
+
+- `build_command` is empty (the skip-build path).
+- The run is sharded (`test_shards > 1`): only shard 1 builds, and a mix of dist and src legs would test different things per Node version, so every leg runs src mode.
+
+Sharding is a src-mode feature; dist mode runs the whole suite in the build leg.
+
+## What is not covered
+
+- **Satellite packages are not tested separately.** A `build_subpackages_command` carves them into `dist-packages/` after the tests; they ride the same artifact. A repo that wants its satellites tested wires that into `test_command` / `dist_test_command` itself.
+- **The browser-test job is unchanged.** `browser_test_command` still runs once, against `src/` with the `coverage_build_command` build (falling back to `build_command`), whatever `test_target` says.
+- **Coverage stays on src.** The coverage-badge and coverage-PR-comment jobs run `coverage_command` against `src/` with the dev condition, whatever `test_target` says, so coverage attribution and thresholds don't change.
+
+## The summary
+
+The build-and-test summary prints the target and why it was chosen: `dist (src hidden)`, `src (default)`, `src (test_target=src)`, `src (no build to test)` or `src (resolver did not run)` when the job failed before the resolver ran — or `invalid (failed validation)` when the `test_target` value failed validation.
+
+## Future default
+
+A later release may flip the default to dist. When that happens, repos that resolve their test entry points through `@cldmv/configs`' `devCondition()` must be honoured by that release — the flip has to keep the src-mode path working for suites that are not dist-ready, exactly as `test_target: src` does today, and the rollout has to land the `devCondition()`-aware wiring in the same release so a default dist run doesn't strand repos whose vitest config still points at `src/`.

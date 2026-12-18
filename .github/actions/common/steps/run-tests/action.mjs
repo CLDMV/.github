@@ -9,12 +9,14 @@
 import { getInput, exec } from "../../../common/common/core.mjs";
 import { resolvePackageManager, pmCommand } from "../../../npm/utilities/detect-package-manager/resolve.mjs";
 import { enableCorepack } from "../../../npm/utilities/corepack/enable.mjs";
+import { resolveTestEnv } from "./env.mjs";
 
 try {
 	const pm = resolvePackageManager(getInput("package-manager", { default: "auto" }), ".");
 	const rawTestCommand = getInput("test-command", { required: true });
 	const testCommand = pmCommand(pm, rawTestCommand);
 	const environment = getInput("environment", { default: "development" });
+	const testTarget = getInput("test-target", { default: "src" });
 
 	// Provision pnpm/yarn via corepack (installed from npm on Node 25+, where it isn't bundled).
 	if (pm !== "npm") enableCorepack();
@@ -25,21 +27,22 @@ try {
 	// "input" is misleading when diagnosing why a command ran under pnpm/yarn.
 	console.log(`🔍 DEBUG: test-command input = '${rawTestCommand}' (resolved for ${pm}: '${testCommand}')`);
 	console.log(`🔍 DEBUG: environment input = '${environment}'`);
+	console.log(`🔍 DEBUG: test-target input = '${testTarget}'`);
 
-	const hasNodeEnv = testCommand.includes("NODE_ENV=");
-	const hasNodeOptions = testCommand.includes("NODE_OPTIONS=");
-	console.log(`🔍 DEBUG: HAS_NODE_ENV = ${hasNodeEnv}`);
-	console.log(`🔍 DEBUG: HAS_NODE_OPTIONS = ${hasNodeOptions}`);
+	const { env } = resolveTestEnv({ testTarget, environment, command: testCommand });
 
-	if (hasNodeEnv || hasNodeOptions) {
+	if (Object.keys(env).length === 0) {
 		// The command provides its own env vars — run it untouched.
 		console.log("🔍 DEBUG: Using command as-is (user provided env vars)");
 		exec(testCommand);
 	} else {
-		// No NODE_* vars in the command — apply our defaults.
-		console.log(`🔍 DEBUG: Setting environment variables - NODE_ENV='${environment}' NODE_OPTIONS='--conditions=${environment}'`);
+		// Apply the resolved environment (src defaults, or the dist run).
+		const envText = Object.entries(env)
+			.map(([key, value]) => `${key}='${value}'`)
+			.join(" ");
+		console.log(`🔍 DEBUG: Setting environment variables - ${envText}`);
 		console.log(`🔍 DEBUG: About to run: ${testCommand}`);
-		exec(testCommand, { NODE_ENV: environment, NODE_OPTIONS: `--conditions=${environment}` });
+		exec(testCommand, env);
 	}
 } catch (error) {
 	console.error(`::error::${error.message}`);
