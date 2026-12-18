@@ -66,6 +66,22 @@ export function branchModelSkipReason({ current, requested, force }) {
 }
 
 /**
+ * Warning for a forced run that overrides a protected branch model. Fires
+ * when EITHER the current OR the requested value is protected, so a
+ * protected requested value with an unset current value is still surfaced.
+ *
+ * @param {{ current: string|null, requested: string }} opts
+ * @returns {string} The warning message, or "" when nothing is protected.
+ */
+export function branchModelForceWarning({ current, requested }) {
+	const sides = [
+		PROTECTED_MODELS.includes(current) ? `current \`${current}\`` : null,
+		PROTECTED_MODELS.includes(requested) ? `requested \`${requested}\`` : null
+	].filter(Boolean);
+	return sides.length > 0 ? `branch-model ${sides.join(" and ")} protected with force set — applying the v4 baseline anyway` : "";
+}
+
+/**
  * Body for `PATCH /orgs/{org}/properties/values` setting one repo's branch model.
  *
  * @param {string} repo - Repo name.

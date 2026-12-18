@@ -50,10 +50,10 @@ import { api } from "../../api/_api/core.mjs";
 import { createOrphanBadgesBranch } from "./badges-branch.mjs";
 import {
 	BRANCH_MODEL_PROPERTY,
-	PROTECTED_MODELS,
 	parseBranchModel,
 	readBranchModel,
 	branchModelSkipReason,
+	branchModelForceWarning,
 	branchModelPatchBody
 } from "./branch-model.mjs";
 import { parseRefuseForks, forkGuard } from "./fork-guard.mjs";
@@ -213,8 +213,9 @@ async function main() {
 	}
 	const skipReason = branchModelSkipReason({ current: branchModelRead.value, requested: branchModel, force });
 	if (skipReason) return finish("skipped", skipReason);
-	if (force && PROTECTED_MODELS.includes(branchModelRead.value)) {
-		warn(`branch-model is \`${branchModelRead.value}\` but force is set — applying the v4 baseline anyway`);
+	if (force) {
+		const forceWarning = branchModelForceWarning({ current: branchModelRead.value, requested: branchModel });
+		if (forceWarning) warn(forceWarning);
 	}
 
 	// ── PULL_REQUEST_TARGET EVENT POLICY ─────────────────────────────────

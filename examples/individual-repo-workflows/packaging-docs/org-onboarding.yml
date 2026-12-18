@@ -22,7 +22,9 @@
 # (it doesn't pass `branch_model`), but the action still skips any target
 # whose property is `legacy`, `custom` or `fork`. Record or change the
 # property per repo with v4-bootstrap.yml or the branch-model backfill
-# instead.
+# instead; for `fork`, a one-time org-admin step must add `fork` to the
+# property's allowed values first, otherwise the property write fails and
+# the bootstrap only warns.
 #
 # RUN THIS FROM A PRIVATE REPOSITORY ONLY. Every matrix job is named after
 # its target repo, and the plan step writes the full target list to the run
