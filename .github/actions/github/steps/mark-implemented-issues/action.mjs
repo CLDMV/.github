@@ -136,6 +136,39 @@ export function implementedComment({ label, source, branch }) {
 }
 
 /**
+ * The one-line summary of how many unreleased commits the run found. When at
+ * least one base branch compared, the commits are "not yet on" those bases.
+ * When no base could be compared, the run walked the push's own range — the
+ * commits ARE that range, so the line says so instead of the misleading
+ * "not yet on this push's range". Pure.
+ * @public
+ */
+export function commitsSummary({ count, branch, compared, pushed }) {
+	const bases = Array.isArray(compared) ? compared : [];
+	return bases.length
+		? `📋 ${count} unreleased commit(s) on ${branch} not yet on ${bases.join(", ")} (this push: ${pushed}).`
+		: `📋 ${count} commit(s) in this push's range (${pushed}); no base branch could be compared.`;
+}
+
+/**
+ * The closing summary line. Skipped candidates (a pull request, a closed
+ * issue, or an issue already at or above the target status) are counted and
+ * listed, so a "Marked 0" that skipped everything doesn't read like a miss.
+ * Errored candidates are counted and listed too — the ⚠️ log lines above
+ * carry the details — so the line never implicitly claims completeness.
+ * Pure.
+ * @public
+ */
+export function markedSummary(marked, skipped, errored = []) {
+	const markedList = (marked || []).map((n) => `#${n}`).join(", ") || "<none>";
+	const skippedNote = (skipped || []).length
+		? ` ${skipped.length} skipped (already labeled, closed or a pull request): ${skipped.map((n) => `#${n}`).join(", ")}.`
+		: "";
+	const erroredNote = (errored || []).length ? ` ${errored.length} errored (see ⚠️ above): ${errored.map((n) => `#${n}`).join(", ")}.` : "";
+	return `✅ Marked ${(marked || []).length} issue(s): ${markedList}.${skippedNote}${erroredNote}`;
+}
+
+/**
  * From one commit list per base branch, keep the commits present in EVERY
  * list (same sha in all of them): the commits on the head that no base
  * already contains. The first list fixes the order. With a single list this
@@ -262,9 +295,7 @@ async function main() {
 	}
 	const pushed = before && !ZERO_SHA_RE.test(before) ? `${before.slice(0, 7)}..${after.slice(0, 7)}` : `<new>..${after.slice(0, 7)}`;
 	const compared = results.filter((r) => r.ok).map((r) => r.base);
-	console.log(
-		`📋 ${commits.length} unreleased commit(s) on ${branch} not yet on ${compared.length ? compared.join(", ") : "this push's range"} (this push: ${pushed}).`
-	);
+	console.log(commitsSummary({ count: commits.length, branch, compared, pushed }));
 	if (commits.length === 0) {
 		setOutput("marked", "");
 		return;
@@ -316,20 +347,25 @@ async function main() {
 	await ensureLabel(label, labelColor, ctx);
 
 	const marked = [];
+	const skipped = [];
+	const errored = [];
 	for (const [issueNumber, source] of [...issueSources.entries()].sort((a, b) => a[0] - b[0])) {
 		try {
 			const issue = await api("GET", `/issues/${issueNumber}`, null, ctx);
 			if (issue?.pull_request) {
 				console.log(`⏭️ #${issueNumber} is a pull request — skipping.`);
+				skipped.push(issueNumber);
 				continue;
 			}
 			if (!issue || issue.state !== "open") {
 				console.log(`⏭️ #${issueNumber} already ${issue?.state || "missing"} — skipping.`);
+				skipped.push(issueNumber);
 				continue;
 			}
 			const plan = planLabelChange(issue.labels, label);
 			if (plan.skip) {
 				console.log(`⏭️ #${issueNumber} ${plan.reason} — skipping.`);
+				skipped.push(issueNumber);
 				continue;
 			}
 			for (const name of plan.remove) {
@@ -343,10 +379,11 @@ async function main() {
 			);
 		} catch (err) {
 			console.log(`⚠️ Could not mark #${issueNumber}: ${err.message}`);
+			errored.push(issueNumber);
 		}
 	}
 
-	console.log(`✅ Marked ${marked.length} issue(s): ${marked.map((n) => `#${n}`).join(", ") || "<none>"}.`);
+	console.log(markedSummary(marked, skipped, errored));
 	setOutput("marked", marked.join(","));
 }
 

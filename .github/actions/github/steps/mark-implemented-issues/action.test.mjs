@@ -2,7 +2,8 @@
 /**
  * @fileoverview Unit tests for mark-implemented-issues pure helpers — source-PR
  * extraction, merged-PR selection, the status-label plan,
- * and the issue comment. Run: `node action.test.mjs`.
+ * the issue comment, and the run-summary formatters (commitsSummary,
+ * markedSummary). Run: `node action.test.mjs`.
  */
 
 import {
@@ -10,6 +11,8 @@ import {
 	pickMergedInto,
 	planLabelChange,
 	implementedComment,
+	commitsSummary,
+	markedSummary,
 	exclusiveCommits,
 	compareBases,
 	selectCommits
@@ -241,6 +244,37 @@ eq(
 	}),
 	[c("b")],
 	"when bases compare, the intersection wins (only the commit ahead of both) and before is ignored"
+);
+
+console.log("\ncommitsSummary — the fallback says the commits ARE the push range:");
+eq(
+	commitsSummary({ count: 3, branch: "dev", compared: ["next"], pushed: "aaa1111..bbb2222" }),
+	"📋 3 unreleased commit(s) on dev not yet on next (this push: aaa1111..bbb2222).",
+	"a compared base keeps the existing wording"
+);
+eq(
+	commitsSummary({ count: 3, branch: "dev", compared: [], pushed: "aaa1111..bbb2222" }),
+	"📋 3 commit(s) in this push's range (aaa1111..bbb2222); no base branch could be compared.",
+	"no compared base → the commits are the push range, not 'not yet on' it"
+);
+
+console.log("\nmarkedSummary — skips are counted, not read as a miss:");
+eq(markedSummary([12, 13], []), "✅ Marked 2 issue(s): #12, #13.", "no skips → the line is unchanged");
+eq(markedSummary([], []), "✅ Marked 0 issue(s): <none>.", "nothing marked and nothing skipped → the line is unchanged");
+eq(
+	markedSummary([], [1188, 1194, 1195, 1199, 1041]),
+	"✅ Marked 0 issue(s): <none>. 5 skipped (already labeled, closed or a pull request): #1188, #1194, #1195, #1199, #1041.",
+	"every candidate skipped → the line says so and lists the numbers"
+);
+eq(
+	markedSummary([12], [13]),
+	"✅ Marked 1 issue(s): #12. 1 skipped (already labeled, closed or a pull request): #13.",
+	"mixed marked and skipped → both halves of the real-world shape"
+);
+eq(
+	markedSummary([12], [13], [14]),
+	"✅ Marked 1 issue(s): #12. 1 skipped (already labeled, closed or a pull request): #13. 1 errored (see ⚠️ above): #14.",
+	"marked, skipped and errored all present → errored are counted, not silently dropped"
 );
 
 if (failures) {
