@@ -10,10 +10,10 @@
 # Individual repo: .github/workflows/mark-implemented-dev.yml
 #
 # Part of the standard v4 set: every v4 repo carries it, staging repos
-# included. On a push to `dev` it moves every open issue the push resolves to
-# `status: implemented - dev` — "built, not yet on the integration branch". A
-# repo with no `dev` branch never auto-triggers it, and a manual dispatch runs
-# only from the `dev` branch itself. The `next`/`hotfixes` equivalent ships inside next-release.yml /
+# included. On a push to `dev` it moves each open issue whose fix is in dev's
+# unreleased commits to `status: implemented - dev` — "built, not yet on the
+# integration branch". A repo with no `dev` branch never auto-triggers it, and
+# a manual dispatch runs only from the `dev` branch itself. The `next`/`hotfixes` equivalent ships inside next-release.yml /
 # hotfixes-release.yml. The issue stays open; it moves to `status: implemented`
 # when the work is promoted and closes when the release ships. See
 # reusable-mark-implemented-dev.yml for the mechanics.

@@ -10,15 +10,18 @@
 # Dogfood: runs this repo's own mark-implemented-dev reusable against this
 # repo. A manual dispatch runs only from the `dev` branch itself (the reusable
 # gates the dispatch event on the dispatched branch being `inputs.branch`).
+# The relative `uses:` loads this branch's copy of the reusable YAML, but the
+# reusable calls create-app-token@v4 and mark-implemented-issues@v4, so it
+# does not exercise changes to those actions' code.
 #
 # Part of the STANDARD v4 set — every v4 repo carries this file. The caller
 # template is examples/individual-repo-workflows/release-companions/
-# mark-implemented-dev.yml. On a push to `dev` it moves every open issue the
-# push resolves to `status: implemented - dev` — "built, not yet on the
-# integration branch". A repo with no `dev` branch never auto-triggers it (a
-# manual dispatch still runs it). The issue stays open; it moves to
-# `status: implemented` when the work is promoted and closes when the release
-# ships.
+# mark-implemented-dev.yml. On a push to `dev` it moves each open issue whose
+# fix is in dev's unreleased commits to `status: implemented - dev` — "built,
+# not yet on the integration branch". A repo with no `dev` branch never
+# auto-triggers it, and a manual dispatch runs only from the `dev` branch.
+# The issue stays open; it moves to `status: implemented` when the work is
+# promoted and closes when the release ships.
 name: 🏷️ Mark Implemented on Dev
 
 on:
