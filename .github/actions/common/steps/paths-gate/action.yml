@@ -2,7 +2,7 @@ name: "Paths Gate"
 description: "Decide whether a triggering change is entirely covered by paths-ignore globs, so the Required PR Check can green-light docs-only PRs without skipping the workflow at the trigger level."
 inputs:
   paths_ignore:
-    description: "Multiline list of GitHub paths-ignore-style globs. A change is `docs_only` only when every changed file matches at least one of these patterns. Empty (or all-blank) opts out — the action emits `docs_only=false` without an API round-trip."
+    description: "Multiline list of GitHub paths-ignore-style globs. A change is `docs_only` only when every changed file matches at least one of these patterns. An empty (or all-blank) list just means nothing counts as docs-only (`docs_only=false`); it does not save the API round-trip any more, because the same changed-file list also decides `test_skip` — the action lists the changed files whenever the test-skip paths are non-empty."
     required: false
     default: ""
   test_skip_paths:
@@ -14,9 +14,9 @@ inputs:
     required: false
     default: ""
   test_skip_default:
-    description: "Apply the built-in default test-skip paths (**.md, *.md, docs/**, LICENSE, .gitignore, tools/dev/** and .github/** except .github/workflows/**). Set false to skip tests only for the paths the repo declares itself."
+    description: "Apply the built-in default test-skip paths (**.md, *.md, docs/**, LICENSE, .gitignore, tools/dev/** and .github/** except .github/workflows/**). Off by default so callers that only want docs-only gating (CodeQL, docs-only gating) don't pick the test-skip behavior up; the CI workflow passes true explicitly, so docs and dev-tool changes stop running the test matrix fleet-wide without any repo configuring anything. Set false to skip tests only for the paths the repo declares itself."
     required: false
-    default: true
+    default: false
   test_skip_summary:
     description: "Write the ⏭️ CI test legs skipped section to the run summary when test_skip=true. Opt-in: the CI workflow sets it; other consumers of this action (CodeQL gating, docs-only gating) leave it off so their runs don't describe a Build & Test matrix they don't have."
     required: false

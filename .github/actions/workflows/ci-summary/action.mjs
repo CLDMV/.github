@@ -42,7 +42,7 @@ if (runFailed === "true" || ciResult === "failure" || ciResult === "cancelled") 
 	appendSummary("⏭️ **Overall Status**: CI test legs skipped — every changed file matched the declared test-skip paths (#723)");
 	appendSummary("");
 	appendSummary(
-		"The Build & Test matrix, coverage and browser legs did not run; the type check ran unless it was skipped or the repo has no Node project, and lint/format runs on integration-branch pushes. See the 🧭 Paths Gate job for the matched files. Extend `test_skip_paths` / `CLDMV_TEST_SKIP_PATHS` or set `default_test_skip_paths: false` if this change should have been tested."
+		"The Build & Test matrix, coverage and browser legs did not run; the type check ran unless it was skipped or the repo has no Node project, and lint/format runs on integration-branch pushes. See the 🧭 Paths Gate job for the matched files. If this change should have been tested, add a `!` exclusion for it in `test_skip_paths` / `CLDMV_TEST_SKIP_PATHS` (or set `default_test_skip_paths: false`)."
 	);
 } else {
 	appendSummary("❌ **Overall Status**: CI workflow failed");
