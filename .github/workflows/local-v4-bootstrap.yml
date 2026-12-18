@@ -59,7 +59,7 @@ on:
                 required: false
                 default: ""
             branch_model:
-                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow, fork = a fork of an upstream repo (bootstrap skips legacy / custom / fork unless forced — v4 rulesets on a fork would be wrong), none = no release flow."
+                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow, fork = a fork of an upstream repo (bootstrap skips legacy / custom / fork unless forced — v4 rulesets on a fork would be wrong), none = no release flow. `fork` is not a choice here — it is set through the org custom property or the backfill, not this dropdown."
                 type: choice
                 required: false
                 default: "v4"
@@ -68,7 +68,6 @@ on:
                     - "dev-trunk"
                     - "legacy"
                     - "custom"
-                    - "fork"
                     - "none"
             force:
                 description: "Bootstrap even when the repo's branch-model is legacy, custom or fork. Those repos run their own flow (a fork tracks its upstream's), which the v4 rulesets and settings would break."
