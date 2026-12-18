@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.56.2 (December 2026)
+### Latest: v4.57.0 (December 2026)
 
-- **A release PR whose push run never fired can recover** — GitHub sometimes doesn't create the push event for a merge into `next`, and a check from a manual run doesn't satisfy the ruleset, so the release PR couldn't merge. The release PR's own run now looks for the push run on its head and reports `✅ Required PR Check` when there is none, so closing and reopening the PR recovers it. Sharded runs also delete their shard artifacts once they've been merged, instead of keeping them for 7 days.
-- [View full v4.56.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.2.md)
+- **Browser tests as one job per browser, on every CI run** — set `browser_test_browsers` (for example `'["chromium", "firefox", "webkit"]'`) next to `browser_test_command`, and each browser gets its own parallel `🌐 Browser Tests` job wherever the Node matrix runs, pull requests included, with or without coverage. On coverage runs, a browser whose coverage job already runs the suite isn't tested twice. A failed browser fails the required check like a Node leg. Opt-in: leave the list unset and nothing changes.
+- [View full v4.57.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.57.0.md)
 
 ### Recent Releases
 
+- **v4.56.2** (December 2026) — a release PR whose push run never fired recovers with a close and reopen, and sharded runs delete their shard artifacts ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.2.md))
 - **v4.56.1** (December 2026) — the lint and format autofix publishes its `style/autofix` pull request again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.1.md))
 - **v4.56.0** (December 2026) — opt-in sharding of the Node test and coverage jobs with `@cldmv/vitest-runner` 2.2.0 ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md))
 - **v4.55.0** (December 2026) — browser coverage as one job per browser, merged into the coverage badge, and the stale sweep leaves `release: deferred` issues open ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.55.0.md))
-- **v4.54.0** (December 2026) — an optional Python test job in `workflow-ci.yml`, and `release: blocker` / `release: deferred` triage labels ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.54.0.md))
 
 ## 📋 Quick Start
 

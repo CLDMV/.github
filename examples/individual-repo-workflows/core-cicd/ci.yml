@@ -289,6 +289,10 @@ jobs:
             # A failure blocks the PR like a failed matrix leg. Leave unset to skip.
             # browser_test_command: "npm run test:browser"
             # browser_install_command: "npx playwright install --with-deps chromium-headless-shell"  # optional, runs before the build
+            # One 🌐 Browser Tests (<browser>) job per browser instead, with TEST_BROWSER
+            # set to its name, on PRs and pushes. A browser whose coverage leg runs on
+            # the same run gets no test leg.
+            # browser_test_browsers: '["chromium", "firefox", "webkit"]'
             # Browser coverage legs (opt-in): one 🌐 Browser Coverage job per browser,
             # on the coverage events only. The coverage job waits for them,
             # downloads each leg's browser_coverage_path to ./coverage-browser-<browser>/

@@ -110,7 +110,12 @@ on:
                 required: false
                 type: string
                 default: ""
-                description: "Command that runs the browser test suite (e.g. `npm run test:browser`). Runs once, on the latest LTS Node, in its own 🌐 Browser Tests job after install and build. A failure fails the run like a failed matrix leg. Empty (default) skips the job."
+                description: "Command that runs the browser test suite (e.g. `npm run test:browser`). Runs once, on the latest LTS Node, in its own 🌐 Browser Tests job after install and build. A failure fails the run like a failed matrix leg. Empty (default) skips the job. With `browser_test_browsers` it runs once per browser instead, with TEST_BROWSER set."
+            browser_test_browsers:
+                required: false
+                type: string
+                default: "[]"
+                description: "JSON list of browsers to run `browser_test_command` for, e.g. '[\"chromium\", \"firefox\", \"webkit\"]'. Each gets its own 🌐 Browser Tests (<browser>) job, all in parallel, with TEST_BROWSER set to its name for `browser_install_command`, the build and `browser_test_command`. They run wherever the Node matrix does, PRs included, whether or not coverage runs. On a run with browser coverage legs, a browser also in `browser_coverage_browsers` gets no test leg, since its coverage leg runs the suite. Default `[]` (off) keeps the single 🌐 Browser Tests job; only exactly `[]` or empty means off. Not JSON, not a list of names, an empty list like `[ ]`, or a name with characters other than letters, digits, `.`, `_` and `-` fails the run. Ignored when `browser_test_command` is empty."
             extra_build_os:
                 required: false
                 type: string
@@ -709,6 +714,7 @@ jobs:
         if: |
             !cancelled() &&
             inputs.browser_test_command != '' &&
+            (inputs.browser_test_browsers == '' || inputs.browser_test_browsers == '[]') &&
             needs.commit-gate.outputs.should_skip != 'true' &&
             needs.paths-gate.outputs.docs_only != 'true' &&
             needs.paths-gate.outputs.no_node != 'true' &&
@@ -716,6 +722,133 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:
             contents: read
+        steps:
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            - name: Resolve package manager
+              id: pm
+              uses: CLDMV/.github/.github/actions/npm/utilities/detect-package-manager@v4
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Setup Node.js
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              with:
+                  node-version: "lts/*"
+
+            - name: Install dependencies
+              if: inputs.workspace_repo == ''
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              env:
+                  CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+              with:
+                  package-manager: ${{ steps.pm.outputs.package-manager }}
+
+            # Umbrella workspace mode (opt-in): assemble the umbrella pnpm
+            # workspace around this checkout and install frozen from its lockfile.
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            # Run as written: `npx playwright install` resolves the repo's own
+            # playwright under every package manager, while a `pnpm dlx`
+            # rewrite would fetch the latest one and install the wrong browsers.
+            - name: Install browsers
+              if: inputs.browser_install_command != ''
+              shell: bash
+              env:
+                  CMD: ${{ inputs.browser_install_command }}
+              run: |
+                  echo "▶ $CMD"
+                  eval "$CMD"
+
+            - name: Build
+              if: ${{ !(inputs.skip_build == true || inputs.skip_build == 'true') }}
+              shell: bash
+              env:
+                  PM: ${{ steps.pm.outputs.package-manager }}
+                  CMD: ${{ inputs.coverage_build_command != '' && inputs.coverage_build_command || inputs.build_command }}
+              run: |
+                  cmd="$CMD"
+                  script=$(printf '%s' "$cmd" | sed -nE 's/^(npm|pnpm|yarn) run ([^ ]+).*/\2/p')
+                  if [ -n "$script" ] && ! node -e 'process.exit(require("./package.json").scripts?.[process.argv[1]] ? 0 : 1)' "$script"; then
+                    echo "::notice::No \"$script\" script in package.json; skipping the build."
+                    exit 0
+                  fi
+                  if [ "$PM" != "npm" ]; then
+                    case "$cmd" in
+                      "npm "*) cmd="$PM ${cmd#npm }" ;;
+                      "npx "*) if [ "$PM" = "pnpm" ]; then cmd="pnpm dlx ${cmd#npx }"; fi ;;
+                    esac
+                  fi
+                  echo "▶ $cmd"
+                  eval "$cmd"
+
+            - name: Run browser tests
+              uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
+              with:
+                  test-command: ${{ inputs.browser_test_command }}
+                  package-manager: ${{ steps.pm.outputs.package-manager }}
+                  environment: ${{ inputs.test_environment }}
+
+    # Browser test plan (#719). Only when `browser_test_browsers` is set: checks
+    # the list and leaves out the browsers whose coverage leg runs the suite on
+    # this run. It waits for the browser coverage plan, which is skipped on runs
+    # without coverage; a skipped or failed plan leaves every browser in.
+    browser-test-plan:
+        name: "🌐 Browser Test Plan"
+        needs: [sync-gate, paths-gate, commit-gate, browser-coverage-plan]
+        if: |
+            !cancelled() &&
+            inputs.browser_test_command != '' &&
+            inputs.browser_test_browsers != '' &&
+            inputs.browser_test_browsers != '[]' &&
+            needs.commit-gate.outputs.should_skip != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.sync-gate.outputs.is_master_sync != 'true'
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            run: ${{ steps.plan.outputs.run }}
+            browsers: ${{ steps.plan.outputs.browsers }}
+        steps:
+            - name: Plan browser tests
+              id: plan
+              uses: CLDMV/.github/.github/actions/common/steps/browser-test-plan@v4
+              with:
+                  browsers: ${{ inputs.browser_test_browsers }}
+                  coverage_run: ${{ needs.browser-coverage-plan.outputs.run }}
+                  coverage_browsers: ${{ needs.browser-coverage-plan.outputs.browsers }}
+
+    # Browser test legs (#719): `browser-test`'s steps, one job per browser from
+    # the plan. A failed leg fails this reusable's result, like a Node leg.
+    browser-test-legs:
+        name: "🌐 Browser Tests (${{ matrix.browser }})"
+        needs: [browser-test-plan]
+        if: ${{ !cancelled() && needs.browser-test-plan.outputs.run == 'true' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                # The fallback only keeps the expression valid when the plan
+                # didn't run; the job's `if:` skips it then.
+                browser: ${{ fromJson(needs.browser-test-plan.outputs.run == 'true' && needs.browser-test-plan.outputs.browsers || '["none"]') }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        env:
+            TEST_BROWSER: ${{ matrix.browser }}
         steps:
             - name: Checkout code
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
@@ -1626,7 +1759,7 @@ jobs:
 
     summary:
         name: "📊 CI Summary"
-        needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, extra-os, lint-format, coverage-badge, coverage-pr-comment ]
+        needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, browser-test-plan, browser-test-legs, extra-os, lint-format, coverage-badge, coverage-pr-comment ]
         # `always()` is already there so skipped gates don't suppress the
         # summary; the sync-gate / paths-gate / commit-gate output checks
         # then decide whether the summary is meaningful enough to produce.
@@ -1640,7 +1773,7 @@ jobs:
                   node-version: ${{ inputs.node_version }}
                   package-manager: ${{ inputs.package_manager }}
                   ci-result: ${{ needs.ci.result }}
-                  browser-test-result: ${{ inputs.browser_test_command != '' && needs.browser-test.result || '' }}
+                  browser-test-result: ${{ inputs.browser_test_command != '' && ((inputs.browser_test_browsers == '' || inputs.browser_test_browsers == '[]') && needs.browser-test.result || ((needs.browser-test-plan.result != 'success' && needs.browser-test-plan.result != 'skipped') && 'failure' || needs.browser-test-legs.result)) || '' }}
                   enable-coverage-badge: ${{ inputs.enable_coverage_badge }}
                   badges-branch: ${{ inputs.badges_branch }}
                   coverage-badge-result: ${{ needs.coverage-badge.result }}

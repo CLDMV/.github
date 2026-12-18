@@ -108,6 +108,36 @@ export function scriptName(command, context = {}) {
 const truthy = (value) => ["1", "true"].includes(String(value || "").trim().toLowerCase());
 
 /**
+ * Parse a JSON list of browser names: trimmed, empty names dropped, and
+ * deduplicated without regard to case, since the names become job and artifact
+ * names and two that differ only in case would collide.
+ *
+ * @param {string} raw - the list as given
+ * @param {string} input - the workflow input's name, for the error message
+ * @returns {{list: string[], error?: string}}
+ */
+export function parseBrowsers(raw, input) {
+	let list;
+	try {
+		list = JSON.parse(String(raw).trim() || "[]");
+	} catch {
+		return { list: [], error: `${input} is not valid JSON: ${raw}` };
+	}
+	if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) {
+		return { list: [], error: `${input} must be a JSON list of browser names, got: ${raw}` };
+	}
+	const seen = new Set();
+	list = list
+		.map((entry) => entry.trim())
+		.filter((entry) => entry && !seen.has(entry.toLowerCase()) && seen.add(entry.toLowerCase()));
+	const bad = list.find((entry) => !/^[A-Za-z0-9._-]+$/.test(entry));
+	if (bad) {
+		return { list: [], error: `${input} entry "${bad}" may only use letters, digits, ".", "_" and "-" (it names the job and the artifact).` };
+	}
+	return { list };
+}
+
+/**
  * @param {object} options
  * @param {string} options.browsers - the JSON list as given
  * @param {string} options.command - browser_coverage_command
@@ -135,25 +165,9 @@ export function plan({ browsers, command, mergeCommand, skip, skipVariable, scri
 	if (truthy(skip)) return skipped("skip_browser_coverage is set; skipping the browser coverage legs.");
 	if (truthy(skipVariable)) return skipped("CLDMV_SKIP_BROWSER_COVERAGE is set; skipping the browser coverage legs.");
 
-	let list;
-	try {
-		list = JSON.parse(raw.trim() || "[]");
-	} catch {
-		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers is not valid JSON: ${browsers}` };
-	}
-	if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) {
-		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers must be a JSON list of browser names, got: ${browsers}` };
-	}
-	// Deduplicated without regard to case: the names become job and artifact
-	// names, and two that differ only in case would collide.
-	const seen = new Set();
-	list = list
-		.map((entry) => entry.trim())
-		.filter((entry) => entry && !seen.has(entry.toLowerCase()) && seen.add(entry.toLowerCase()));
-	const bad = list.find((entry) => !/^[A-Za-z0-9._-]+$/.test(entry));
-	if (bad) {
-		return { run: false, browsers: [], skipMerge: true, error: `browser_coverage_browsers entry "${bad}" may only use letters, digits, ".", "_" and "-" (it names the job and the artifact).` };
-	}
+	const parsed = parseBrowsers(raw, "browser_coverage_browsers");
+	if (parsed.error) return { run: false, browsers: [], skipMerge: true, error: parsed.error };
+	const list = parsed.list;
 	if (list.length === 0) return skipped("browser_coverage_browsers lists no browsers; skipping the browser coverage legs.");
 
 	// package.json is read only from here on, so a skip never depends on it.
