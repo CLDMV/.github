@@ -49,7 +49,10 @@ function parseSimpleYaml(text) {
 	return result;
 }
 
-/** Convert a glob pattern to a RegExp. Supports `**`, `*`, `?`, character classes. */
+/** Convert a glob pattern to a RegExp. Supports `**`, `*`, `?`, character
+ * classes. Note: the paths-gate matcher (test-skip paths, #723) uses GitHub
+ * paths-ignore segment semantics (a `**` followed by a slash crosses whole
+ * segments) and is deliberately stricter than this one. */
 function globToRegex(glob) {
 	let re = "^";
 	let i = 0;

@@ -9,6 +9,19 @@
  * Moving the decision inside the workflow lets us short-circuit heavy jobs
  * while still posting a green Required PR Check on docs-only PRs.
  *
+ * Test-skip paths (#723): the same changed-file set also decides `test_skip` —
+ * every changed file matching the built-in default categories (docs, dev
+ * tooling, non-workflow `.github` content), the caller's `test_skip_paths`
+ * input or its `CLDMV_TEST_SKIP_PATHS` variable means the Build & Test matrix,
+ * coverage and browser legs don't run, while the type check runs unless it is
+ * skipped or the repo has no Node project and lint/format runs on
+ * integration-branch pushes. The skip is written to the run summary when the caller opts in
+ * (`test_skip_summary`), so a CI run is never silent about it.
+ * Patterns starting with `!` exclude a file from a test-skip list (the
+ * built-in default keeps `.github/workflows/**` out of its `.github/**`
+ * skip); `paths_ignore` has no negation and matches a leading `!` literally,
+ * as it always has.
+ *
  * Event handling:
  *   - pull_request / pull_request_target → GET /pulls/{n}/files (paginated)
  *   - push to a feature branch           → GET /compare/{base}...{after}, where
@@ -42,20 +55,32 @@
  *     (a force-push back to an older commit diffs as empty → docs_only=true).
  *   - a failure listing a pull request's files.
  *
- * Glob semantics mirror GitHub's `paths-ignore`: `*` matches non-slash, `**`
- * matches any (including slashes). Patterns are anchored at the path root.
+ * Glob semantics mirror GitHub's `paths-ignore`: `*` matches non-slash, a
+ * `**` followed by a slash crosses whole path segments (`**` glued to text
+ * matches anything mid-pattern; at the end of a pattern it needs its own
+ * segment boundary — see globMatch). Patterns are anchored at the path
+ * root.
  *
  * @module @cldmv/.github.common.steps.paths-gate
  */
 
-import { getInput, getEventPayload, setOutputs } from "../../../common/common/core.mjs";
+import { getInput, getEventPayload, setOutputs, appendSummary } from "../../../common/common/core.mjs";
 import { api, paginate, parseRepo } from "../../../github/api/_api/core.mjs";
 
 /**
  * Convert a paths-ignore glob to an anchored RegExp.
- * `**` matches any (including `/`), `*` matches non-`/`, `?` matches a single
- * non-`/`. Other regex metacharacters are escaped. Mirrors the matcher used
- * in branch-retention so behavior is consistent across actions.
+ * A `**` followed by a slash matches zero or more whole leading path
+ * segments, a `**` at the end matches zero or more whole trailing segments,
+ * `*` matches non-slash and `?` matches a single non-slash. A `**` glued to
+ * other characters (e.g. `**.md`) matches anything; at the end of a
+ * pattern, though, a glued `**` needs its own segment boundary (`src**`
+ * matches `src/a` but not `srcfile`). Other regex
+ * metacharacters are escaped. This mirrors GitHub's `paths-ignore` segment
+ * semantics: `**` + `/generated/**` matches `src/generated/out.ts` but not
+ * `src/regenerated-helper.ts`, and `dist/**` does not match `distfoo`.
+ * Patterns are anchored at the path root. The branch-retention and
+ * compute-path-labels matchers still match `**` as any characters — keep
+ * the difference in mind when copying globs between them.
  *
  * @param {string} name - Filename to test (forward-slash separated).
  * @param {string} pattern - Glob pattern.
@@ -67,9 +92,21 @@ function globMatch(name, pattern) {
 	while (i < pattern.length) {
 		const c = pattern[i];
 		if (c === "*" && pattern[i + 1] === "*") {
-			re += ".*";
-			i += 2;
-			if (pattern[i] === "/") i++;
+			if (pattern[i + 2] === "/") {
+				// `**/` — zero or more whole leading segments
+				re += "(?:[^/]*/)*";
+				i += 3;
+			} else if (i + 2 === pattern.length) {
+				// `**` at the end — everything after what came before: a `**`
+				// right after a `/` (or at the pattern start) takes any
+				// remainder, otherwise it needs its own segment boundary.
+				re += re === "^" || pattern[i - 1] === "/" ? ".*" : "(?:/.*)?";
+				i += 2;
+			} else {
+				// `**` glued to other characters (e.g. `**.md`) — anything
+				re += ".*";
+				i += 2;
+			}
 			continue;
 		}
 		if (c === "*") re += "[^/]*";
@@ -81,8 +118,63 @@ function globMatch(name, pattern) {
 	return new RegExp(re + "$").test(name);
 }
 
+/**
+ * Split a glob list into positive patterns and negated (`!`) exclusions.
+ * A file matches such a list when it matches at least one positive pattern
+ * and no negated one — the exclusion always wins. GitHub's own
+ * paths-ignore has no negation; this is a local extension the built-in
+ * test-skip default uses to keep `.github/workflows/**` out of a `.github/**`
+ * skip.
+ *
+ * @param {string} raw - Multiline glob list, `#` comments allowed.
+ * @returns {{include: string[], exclude: string[]}}
+ */
+function compilePatterns(raw) {
+	const include = [];
+	const exclude = [];
+	for (const s of raw
+		.split("\n")
+		.map((s) => s.trim())
+		.filter((s) => s && !s.startsWith("#"))) {
+		if (s.startsWith("!")) exclude.push(s.slice(1));
+		else include.push(s);
+	}
+	return { include, exclude };
+}
+
+/**
+ * Does a file match a compiled pattern list?
+ *
+ * @param {string} file
+ * @param {{include: string[], exclude: string[]}} set
+ * @returns {boolean}
+ */
+function matchesAny(file, { include, exclude }) {
+	if (exclude.some((p) => globMatch(file, p))) return false;
+	return include.some((p) => globMatch(file, p));
+}
+
 /** Prefixes feature-pr.yml routes into `next`. Keep in step with its case arms. */
 const NEXT_PREFIXES = ["feat", "feature", "fix", "docs", "chore", "deps", "refactor", "ci", "perf", "test", "style", "release"];
+
+/**
+ * Built-in default test-skip paths (#723): categories whose changes have no
+ * covering tests in a typical repo — docs, the repo's own metadata, dev
+ * tooling and non-workflow `.github` content. Opt out with
+ * `test_skip_default: false`; extend with `test_skip_paths` and the
+ * caller's `CLDMV_TEST_SKIP_PATHS` variable. The negation keeps CI
+ * configuration (workflow edits change what CI even runs) out of the skip.
+ */
+const DEFAULT_TEST_SKIP_PATHS = [
+	"**.md",
+	"*.md",
+	"docs/**",
+	"LICENSE",
+	".gitignore",
+	"tools/dev/**",
+	".github/**",
+	"!.github/workflows/**"
+];
 
 /**
  * The compare API lists at most 300 files. A diff that reaches the cap may be
@@ -219,49 +311,102 @@ async function collectChangedFiles({ token, owner, repo }) {
 	return { files: null, reason: `event=${eventName} has no diff context` };
 }
 
-try {
-	const patternsRaw = getInput("paths_ignore");
-	const patterns = patternsRaw
-		.split("\n")
-		.map((s) => s.trim())
-		.filter((s) => s && !s.startsWith("#"));
+/**
+ * Merge compiled pattern lists into one (later exclusions apply globally).
+ *
+ * @param {...{include: string[], exclude: string[]}} sets
+ * @returns {{include: string[], exclude: string[]}}
+ */
+function mergeSets(...sets) {
+	return {
+		include: sets.flatMap((s) => s.include),
+		exclude: sets.flatMap((s) => s.exclude)
+	};
+}
 
-	if (patterns.length === 0) {
-		console.log("ℹ️ paths_ignore is empty — opting out (docs_only=false).");
-		setOutputs({ docs_only: "false" });
+/**
+ * Write the test-skip section to the run summary. Only called when the skip
+ * is the actual reason the heavy legs didn't run — a docs-only change skips
+ * everything anyway and needs no second explanation.
+ *
+ * @param {string[]} files
+ * @param {string} reason - Where the changed-file list came from.
+ */
+function writeSkipSummary(files, reason) {
+	appendSummary("## ⏭️ CI test legs skipped");
+	appendSummary("");
+	appendSummary(
+		`Every changed file matches the declared test-skip paths (source: ${reason}) — the Build & Test matrix, coverage and browser legs did not run. The type check runs unless it is skipped or the repo has no Node project; lint/format runs on integration-branch pushes.`
+	);
+	appendSummary("");
+	for (const f of files) appendSummary(`- \`${f}\``);
+}
+
+try {
+	// Legacy behaviour for paths_ignore: a plain glob list, no `!` negation —
+	// a leading `!` was always an inert literal pattern here. The `!`
+	// exclusion extension applies to the test-skip lists only (#723).
+	const ignoreSet = {
+		include: getInput("paths_ignore")
+			.split("\n")
+			.map((s) => s.trim())
+			.filter((s) => s && !s.startsWith("#")),
+		exclude: []
+	};
+	const skipSet = mergeSets(
+		getInput("test_skip_default") !== "false" ? compilePatterns(DEFAULT_TEST_SKIP_PATHS.join("\n")) : { include: [], exclude: [] },
+		compilePatterns(getInput("test_skip_paths")),
+		compilePatterns(getInput("test_skip_paths_variable"))
+	);
+
+	if (ignoreSet.include.length === 0 && skipSet.include.length === 0) {
+		console.log("ℹ️ paths_ignore and the test-skip paths are empty — opting out (docs_only=false, test_skip=false).");
+		setOutputs({ docs_only: "false", test_skip: "false" });
 		process.exit(0);
 	}
 
 	const token = getInput("github-token", { required: true });
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
 
-	console.log("📑 Patterns:");
-	for (const p of patterns) console.log(`  ${p}`);
+	console.log("📑 Ignore patterns:");
+	for (const p of ignoreSet.include) console.log(`  ${p}`);
+	console.log("⏭️ Test-skip patterns:");
+	for (const p of skipSet.include) console.log(`  ${p}`);
+	for (const p of skipSet.exclude) console.log(`  !${p}`);
 
 	const { files, reason, fallback } = await collectChangedFiles({ token, owner, repo });
 
 	if (fallback) {
 		// Workflow commands are single-line; `%` must be escaped as `%25`.
 		const message = reason.replace(/%/g, "%25").replace(/\s*[\r\n]+\s*/g, " ");
-		console.log(`::notice title=Paths Gate::Running full CI (docs_only=false): ${message}`);
-		setOutputs({ docs_only: "false" });
+		console.log(`::notice title=Paths Gate::Running full CI (docs_only=false, test_skip=false): ${message}`);
+		setOutputs({ docs_only: "false", test_skip: "false" });
 	} else if (files === null) {
-		console.log(`ℹ️ No diff context (${reason}) — emitting empty docs_only.`);
-		setOutputs({ docs_only: "" });
+		console.log(`ℹ️ No diff context (${reason}) — emitting empty docs_only and test_skip.`);
+		setOutputs({ docs_only: "", test_skip: "" });
 	} else if (files.length === 0) {
-		console.log("ℹ️ Empty diff — treating as docs_only.");
-		setOutputs({ docs_only: "true" });
+		console.log("ℹ️ Empty diff — treating as docs_only and test_skip.");
+		setOutputs({ docs_only: "true", test_skip: "true" });
 	} else {
 		console.log(`📂 Changed files (${files.length}, source: ${reason}):`);
 		let tracked = 0;
+		let skippable = 0;
 		for (const f of files) {
-			const ignored = patterns.some((p) => globMatch(f, p));
+			const ignored = matchesAny(f, ignoreSet);
+			const skipped = matchesAny(f, skipSet);
 			if (!ignored) tracked++;
-			console.log(`  ${ignored ? "✓ ignored" : "✗ tracked"}  ${f}`);
+			if (!skipped) skippable++;
+			console.log(`  ${ignored ? "✓ ignored" : skipped ? "⏭️ skip" : "✗ tracked"}  ${f}`);
 		}
 		const docsOnly = tracked === 0 ? "true" : "false";
+		const testSkip = skippable === 0 ? "true" : "false";
 		console.log(`📌 docs_only=${docsOnly} (${tracked} tracked / ${files.length} total)`);
-		setOutputs({ docs_only: docsOnly });
+		console.log(`📌 test_skip=${testSkip} (${skippable} with tests / ${files.length} total)`);
+		// The summary section is opt-in (#723): the CI workflow sets it;
+		// other consumers of this action (CodeQL gating, docs-only gating)
+		// don't describe a Build & Test matrix they don't have.
+		if (testSkip === "true" && docsOnly !== "true" && getInput("test_skip_summary") === "true") writeSkipSummary(files, reason);
+		setOutputs({ docs_only: docsOnly, test_skip: testSkip });
 	}
 } catch (error) {
 	console.error(`::error::${error.message}`);

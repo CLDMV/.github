@@ -144,6 +144,7 @@ These `workflow-*.yml` files are what consumer repos invoke via `uses: CLDMV/.gi
 - **Triggers** (in the consumer repo's `ci.yml`): push to feature/release branches, `pull_request` for fork PRs.
 - **Usage**: `CLDMV/.github/.github/workflows/workflow-ci.yml@v4`
 - **Optional**: `enable_embedded_tests: true` runs a private test suite from a separate private repo linked via an anonymous gitlink (typically at `tests/`). See [`docs/conventions/embedded-tests-ci.md`](docs/conventions/embedded-tests-ci.md).
+- **Test-skip paths**: changes touching only docs, dev tooling or non-workflow `.github/` content skip the Build & Test matrix by default; declare extra globs with `test_skip_paths` or the `CLDMV_TEST_SKIP_PATHS` Actions variable. See [`docs/conventions/test-skip-paths.md`](docs/conventions/test-skip-paths.md).
 
 ### Publish Workflow (`workflow-publish.yml`)
 

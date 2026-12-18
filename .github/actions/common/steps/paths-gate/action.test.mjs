@@ -3,9 +3,12 @@
  * @fileoverview Tests for the paths-gate action: the docs_only decision on a
  * normal diff, and the fall-back-to-full-CI paths when the diff can't be
  * trusted (zero/missing `before`, `404 No common ancestor`, a `before` removed
- * by a force-push, a non-ancestor `before`). Each case runs action.mjs as a
- * subprocess, exactly as the Actions runner invokes it, with `fetch` replaced
- * by a preloaded mock that answers from a canned route table.
+ * by a force-push, a non-ancestor `before`). Also the test_skip decision
+ * (#723): the built-in default categories, the negation that keeps
+ * .github/workflows/** out of a .github/** skip, the caller's extra globs and
+ * the CLDMV_TEST_SKIP_PATHS variable, and the default opt-out. Each case runs
+ * action.mjs as a subprocess, exactly as the Actions runner invokes it, with
+ * `fetch` replaced by a preloaded mock that answers from a canned route table.
  * Run via `npm test` from the repo root.
  */
 
@@ -64,9 +67,12 @@ globalThis.fetch = async (url) => {
  * @param {string} opts.eventName - GITHUB_EVENT_NAME.
  * @param {object} opts.event - Event payload written to GITHUB_EVENT_PATH.
  * @param {object} [opts.routes] - Mock fetch route table.
- * @returns {{ status: number|null, stdout: string, stderr: string, docsOnly: string|undefined, notices: string[], errors: string[] }}
+ * @param {object} [opts.inputs] - Extra INPUT_* env vars (INPUT_PATHS_IGNORE
+ *        defaults to PATTERNS; pass `inputs: { INPUT_PATHS_IGNORE: "" }` to
+ *        override).
+ * @returns {{ status: number|null, stdout: string, stderr: string, docsOnly: string|undefined, testSkip: string|undefined, notices: string[], errors: string[] }}
  */
-function run({ eventName, event, routes = {} }) {
+function run({ eventName, event, routes = {}, inputs = {} }) {
 	const eventFile = path.join(scratch, "event.json");
 	const outFile = path.join(scratch, "output.txt");
 	fs.writeFileSync(eventFile, JSON.stringify(event));
@@ -83,17 +89,20 @@ function run({ eventName, event, routes = {} }) {
 			GITHUB_OUTPUT: outFile,
 			GITHUB_SHA: AFTER,
 			GITHUB_REF: "",
-			MOCK_ROUTES: JSON.stringify(routes)
+			MOCK_ROUTES: JSON.stringify(routes),
+			...inputs
 		}
 	});
 	const out = fs.existsSync(outFile) ? fs.readFileSync(outFile, "utf8") : "";
-	const m = out.match(/^docs_only=(.*)$/m);
+	const docs = out.match(/^docs_only=(.*)$/m);
+	const skip = out.match(/^test_skip=(.*)$/m);
 	const lines = `${r.stdout}\n${r.stderr}`.split("\n");
 	return {
 		status: r.status,
 		stdout: r.stdout,
 		stderr: r.stderr,
-		docsOnly: m ? m[1] : undefined,
+		docsOnly: docs ? docs[1] : undefined,
+		testSkip: skip ? skip[1] : undefined,
 		notices: lines.filter((l) => l.startsWith("::notice")),
 		errors: lines.filter((l) => l.startsWith("::error"))
 	};
@@ -329,6 +338,196 @@ try {
 	eq(r.status, 0, "workflow_dispatch exits 0");
 	eq(r.docsOnly, "", "workflow_dispatch → empty docs_only");
 	eq(r.notices, [], "no notice");
+
+	console.log("test_skip — built-in defaults (#723):");
+	// The slothlet#1596 shape: a docs file plus a dev-tool script.
+	r = run({
+		eventName: "push",
+		event: push(),
+		routes: {
+			[compareRoute]: {
+				status: 200,
+				body: { status: "ahead", files: [{ filename: "CONTRIBUTING.md" }, { filename: "tools/dev/precommit-headers.mjs" }] }
+			}
+		}
+	});
+	eq(r.docsOnly, "false", "a dev-tool file means not docs_only (the old gate ran the full matrix)");
+	eq(r.testSkip, "true", "docs + dev-tool diff → test_skip=true (built-in defaults)");
+	eq(r.notices, [], "a plain skip emits no fallback notice");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: ".github/dependabot.yml" }] } } }
+	});
+	eq(r.docsOnly, "false", "non-workflow .github file is not docs_only");
+	eq(r.testSkip, "true", "non-workflow .github file → test_skip=true");
+	eq(r.stdout.includes("CI test legs skipped"), false, "the summary section is absent without test_skip_summary (opt-in)");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_SUMMARY: "true" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: ".github/dependabot.yml" }] } } }
+	});
+	eq(r.stdout.includes("CI test legs skipped"), true, "the summary section is written when test_skip_summary=true");
+	eq(r.stdout.includes("unless it is skipped"), true, "the summary section qualifies the type-check claim");
+	eq(r.stdout.includes("the repo has no Node project"), true, "the summary section qualifies the cheap-legs claim");
+	eq(r.stdout.includes("lint/format runs on integration-branch pushes"), true, "the summary section states lint/format's push-only scope");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: ".github/workflows/ci.yml" }] } } }
+	});
+	eq(r.testSkip, "false", ".github/workflows/** is excluded from the built-in .github/** skip");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		routes: {
+			[compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "README.md" }, { filename: "src/index.mjs" }] } }
+		}
+	});
+	eq(r.testSkip, "false", "any file with tests → test_skip=false");
+
+	console.log("test_skip — caller-declared globs:");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "dist/**\ncoverage/**" },
+		routes: {
+			[compareRoute]: {
+				status: 200,
+				body: { status: "ahead", files: [{ filename: "dist/bundle.js" }, { filename: "coverage/lcov.info" }] }
+			}
+		}
+	});
+	eq(r.testSkip, "true", "repo-declared globs skip their paths");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "dist/**" },
+		routes: {
+			[compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "dist/bundle.js" }, { filename: "src/index.mjs" }] } }
+		}
+	});
+	eq(r.testSkip, "false", "a file outside the declared globs → test_skip=false");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS_VARIABLE: "generated/**" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "generated/schema.ts" }] } } }
+	});
+	eq(r.testSkip, "true", "the CLDMV_TEST_SKIP_PATHS variable content is unioned in");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "!tools/dev/vitest-runner/**" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "tools/dev/vitest-runner/plan.mjs" }] } } }
+	});
+	eq(r.testSkip, "false", "a `!` exclusion beats the built-in default that would match the file");
+
+	console.log("test_skip — glob segment semantics (GitHub paths-ignore):");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "**/generated/**" },
+		routes: {
+			[compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "src/regenerated-helper.ts" }] } }
+		}
+	});
+	eq(r.testSkip, "false", "`**/generated/**` does not match a name that merely contains the segment");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "**/generated/**" },
+		routes: {
+			[compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "src/generated/out.ts" }] } }
+		}
+	});
+	eq(r.testSkip, "true", "`**/generated/**` matches the segment at any depth");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "dist/**" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "distfoo/index.mjs" }] } } }
+	});
+	eq(r.testSkip, "false", "`dist/**` does not match a sibling whose name starts with `dist`");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "**/**" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "a/b" }] } } }
+	});
+	eq(r.testSkip, "true", "`**/**` matches everything (a `**` right after a `**/` group still takes any remainder)");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_PATHS: "src**" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "srcfile.ts" }] } } }
+	});
+	eq(r.testSkip, "false", "an end-anchored glued `**` needs its own segment boundary (`src**` does not match `srcfile.ts`)");
+
+	console.log("test_skip — default opt-out:");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_DEFAULT: "false" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "README.md" }] } } }
+	});
+	eq(r.docsOnly, "true", "opting out of the defaults leaves docs_only untouched");
+	eq(r.testSkip, "false", "opting out of the defaults → test_skip=false for the same diff");
+
+	console.log("test_skip — independent of paths_ignore:");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_PATHS_IGNORE: "" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "tools/dev/x.mjs" }] } } }
+	});
+	eq(r.docsOnly, "false", "empty paths_ignore → docs_only=false");
+	eq(r.testSkip, "true", "the built-in defaults still apply with paths_ignore empty");
+
+	console.log("paths_ignore — legacy semantics (no `!` negation):");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_PATHS_IGNORE: "!README.md" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "README.md" }] } } }
+	});
+	eq(r.docsOnly, "false", "a leading `!` in paths_ignore is an inert literal pattern, not an exclusion");
+
+	console.log("test_skip — full opt-out early-exits without the API:");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_PATHS_IGNORE: "", INPUT_TEST_SKIP_DEFAULT: "false" }
+	});
+	eq(r.status, 0, "both lists empty exits 0");
+	eq(r.docsOnly, "false", "both lists empty → docs_only=false");
+	eq(r.testSkip, "false", "both lists empty → test_skip=false");
+
+	console.log("test_skip — fallback and no-diff-context carry over:");
+	r = run({ eventName: "push", event: push(ZERO) });
+	eq(r.testSkip, "false", "zero-SHA fallback → test_skip=false");
+
+	r = run({ eventName: "workflow_dispatch", event: {} });
+	eq(r.testSkip, "", "workflow_dispatch → empty test_skip");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		routes: { [compareRoute]: { status: 200, body: { status: "identical", files: [] } } }
+	});
+	eq(r.testSkip, "true", "identical compare (empty diff) → test_skip=true, as before");
 } finally {
 	fs.rmSync(scratch, { recursive: true, force: true });
 }
