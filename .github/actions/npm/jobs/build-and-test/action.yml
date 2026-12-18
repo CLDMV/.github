@@ -21,11 +21,11 @@ inputs:
     description: "What the test suite runs against: src (default) or dist. With dist
       the build runs first, src/ is moved to $RUNNER_TEMP for the test step (and
       restored afterwards, always), and the run gets CLDMV_TEST_TARGET=dist with
-      NODE_ENV and the NODE_OPTIONS --conditions flag left unset, so the suite
+      no NODE_ENV or NODE_OPTIONS --conditions injection, so the suite
       resolves the package's published conditions. Falls back to src mode with a
-      notice when there is no build to test (empty build-command, or a sharded
-      run — every leg falls back to src so the legs stay consistent; only shard
-      1 builds). See docs/conventions/dist-tests.md."
+      warning when there is no build to test (empty build-command) or the run
+      is sharded (every leg falls back to src so the legs stay consistent; only
+      shard 1 builds). See docs/conventions/dist-tests.md."
     required: false
     default: "src"
   dist-test-command:
@@ -192,7 +192,7 @@ runs:
     # Resolve what the test suite runs against (docs/conventions/dist-tests.md):
     # `src` (the default, today's order) or `dist` (the build runs first, src/
     # is hidden for the test step). dist mode needs a build in THIS leg, so it
-    # falls back to src with a notice when the build is skipped (empty
+    # falls back to src with a warning when the build is skipped (empty
     # build-command) or the run is sharded (every leg falls back to src so the
     # legs stay consistent; only shard 1 builds).
     - name: Resolve test target
@@ -204,10 +204,7 @@ runs:
         SHARD: ${{ inputs.shard }}
       run: |
         target="$TEST_TARGET_INPUT"
-        if [ -z "$target" ]; then
-          target="src"
-          reason="src (default)"
-        elif [ "$target" != "src" ] && [ "$target" != "dist" ]; then
+        if [ -n "$target" ] && [ "$target" != "src" ] && [ "$target" != "dist" ]; then
           echo "::error title=Invalid test-target::test-target must be 'src' or 'dist', got '$target'" >&2
           # The always() summary still reads these outputs — say what happened
           # instead of falling back to "src (default)".
@@ -216,18 +213,22 @@ runs:
           exit 1
         elif [ "$target" = "dist" ]; then
           if [ -z "$BUILD_COMMAND" ]; then
-            echo "::notice title=Test target::test-target: dist was requested, but there is no build to test (empty build-command); running the tests against src/ instead." >&2
+            echo "::warning title=Test target::test-target: dist was requested, but there is no build to test (empty build-command); running the tests against src/ instead." >&2
             target="src"
             reason="src (no build to test)"
           elif [ -n "$SHARD" ]; then
-            echo "::notice title=Test target::test-target: dist was requested, but this is a sharded run (shard $SHARD) — only shard 1 builds, so dist mode can't cover every leg; running the tests against src/ instead." >&2
+            echo "::warning title=Test target::test-target: dist was requested, but this is a sharded run (shard $SHARD) — only shard 1 builds, so dist mode can't cover every leg; running the tests against src/ instead." >&2
             target="src"
-            reason="src (no build to test)"
+            reason="src (sharded run)"
           else
             reason="dist (src hidden)"
           fi
         else
-          reason="src (test_target=src)"
+          # Both an unset input and an explicit "src" are the default; the
+          # reusable workflows always pass "src" through explicitly, so the
+          # summary reports one reason for either.
+          target="src"
+          reason="src (default)"
         fi
         echo "target=$target" >> "$GITHUB_OUTPUT"
         echo "reason=$reason" >> "$GITHUB_OUTPUT"
@@ -364,10 +365,13 @@ runs:
 
     # ── dist mode (opt-in, docs/conventions/dist-tests.md) ───────────────
     # test-target: dist: the suite runs HERE, after the build and the cache
-    # save (the cache keys hash src/, so it must be saved while src/ is still
-    # in place), against the built output only. src/ is moved to $RUNNER_TEMP
-    # for the test step and restored afterwards, always — even when the tests
-    # fail — so the later steps (satellites, pack) see the checkout intact.
+    # save, against the built output only. The cache save sits here because it
+    # writes under the key the restore step already computed — the ordering is
+    # not about the key; it only matters when build-cache-paths themselves
+    # live under src/, which must still exist when the save runs. src/ is
+    # moved to $RUNNER_TEMP for the test step and restored afterwards, always
+    # — even when the tests fail — so the later steps (rebuild, satellites,
+    # pack) see the checkout intact.
     - name: Hide src for the dist test run
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
@@ -379,10 +383,13 @@ runs:
           echo "::warning title=Dist test run::test-target is dist but no src/ directory exists — the tests will see the full checkout; dist mode assumes the fleet src/ convention." >&2
         fi
 
-    # A command that carries its own --conditions=<pkg>-dev defeats the dist
+    # A command that carries its own conditions flag (--conditions=<pkg>-dev,
+    # the space form --conditions <value>, or -C <value>) defeats the dist
     # run: the dev condition re-enables the src entry points, so the suite
     # would resolve src/ (were it visible) and the published conditions never
-    # get exercised. Say so loudly, but let the run continue.
+    # get exercised. Say so loudly, but let the run continue. This reads the
+    # command string only — conditions set inside an npm script, or in a
+    # vitest config through devCondition(), are invisible here.
     - name: Warn on a hard-coded dev condition
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
@@ -391,8 +398,8 @@ runs:
         TEST_COMMAND: ${{ inputs.test-command }}
       run: |
         cmd="${DIST_TEST_COMMAND:-$TEST_COMMAND}"
-        if [[ "$cmd" == *--conditions=* ]]; then
-          echo "::warning title=Dist test run::The test command sets --conditions=, which defeats the dist run: the -dev condition re-enables the src entry points instead of the published conditions. Drop it so the suite resolves what consumers get." >&2
+        if [[ "$cmd" == *--conditions=* || "$cmd" == *" --conditions "* || "$cmd" == *" -C "* ]]; then
+          echo "::warning title=Dist test run::The test command sets --conditions (either the --conditions= form, the space form, or -C), which defeats the dist run: the -dev condition re-enables the src entry points instead of the published conditions. Drop it so the suite resolves what consumers get." >&2
         fi
 
     - name: Run tests against dist
@@ -411,9 +418,37 @@ runs:
       shell: bash
       run: |
         if [ -d "$RUNNER_TEMP/src-hidden" ]; then
+          # A src/ recreated while the original was hidden would turn the
+          # restore into src/src-hidden — fail loudly instead of "succeeding"
+          # with the tree mangled.
+          if [ -e src ]; then
+            echo "::error title=Restore src failed::src/ exists again while the hidden copy is still in \$RUNNER_TEMP — refusing to overwrite it. Check what recreated src/, then move \$RUNNER_TEMP/src-hidden back into src/ by hand." >&2
+            exit 1
+          fi
           mv "$RUNNER_TEMP/src-hidden" src
           echo "Restored src/ after the dist test run."
         fi
+
+    # A dist-mode test run sits between the build and npm pack / the artifact
+    # upload, so a test that writes a fixture, snapshot or temp file under
+    # the build output would ship to npm: the pack-time build runs over the
+    # existing output without clearing it, and publishing uploads this tree
+    # as built. Wipe the build output and rebuild before anything stages it.
+    # The dirs are the ones this composite publishes (the artifact-path list
+    # below): dist/, lib/, build/ and the satellite carve dist-packages/.
+    - name: Clean the build output for pack
+      if: steps.test-target.outputs.target == 'dist'
+      shell: bash
+      run: |
+        rm -rf dist lib build dist-packages
+        echo "Removed the build output so the pack-time build starts clean."
+
+    - name: Rebuild the build output for pack
+      if: steps.test-target.outputs.target == 'dist'
+      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
+      with:
+        build-command: ${{ inputs.build-command }}
+        environment: production
 
     # Carve satellite packages from the build output into dist-packages/<name>/.
     # Optional; satellites also supported by folding the carve into build-command.

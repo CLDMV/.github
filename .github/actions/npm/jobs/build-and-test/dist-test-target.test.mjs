@@ -2,7 +2,8 @@
  * @fileoverview Static check: the opt-in dist test run (`test_target: dist`,
  * docs/conventions/dist-tests.md) is wired end to end and ordered correctly.
  * The composite's dist-mode sequence must run the build and the cache save
- * before src/ is hidden, then tests, then an always() restore of src/; no
+ * before src/ is hidden, then tests, then an always() restore of src/, then a
+ * clean rebuild of the build output before the satellites and pack; no
  * NODE_ENV / --conditions injection reaches the dist run; and every hop
  * (workflow-ci, reusable-build-and-test, workflow-publish, the extra-os legs)
  * forwards both inputs.
@@ -74,17 +75,18 @@ ok("the resolver validates the input", Boolean(resolver && resolver.includes("mu
 ok("the resolver outputs the effective target", Boolean(resolver && resolver.includes('echo "target=$target"')));
 ok("the resolver outputs the summary reason", Boolean(resolver && resolver.includes('echo "reason=$reason"')));
 ok(
-	"the resolver lists all four summary reasons",
+	"the resolver lists the summary reasons",
 	Boolean(
 		resolver &&
-		["dist (src hidden)", "src (default)", "src (test_target=src)", "src (no build to test)"].every((reason) => resolver.includes(reason))
+		["dist (src hidden)", "src (default)", "src (no build to test)", "src (sharded run)"].every((reason) => resolver.includes(reason))
 	)
 );
+ok("the resolver reports an explicit src as the default", Boolean(resolver && !resolver.includes("test_target=src")));
 ok(
-	"the resolver falls back to src with a notice when there is no build",
+	"the resolver falls back to src with a warning when there is no build",
 	Boolean(
 		resolver &&
-		resolver.includes("::notice title=Test target::") &&
+		resolver.includes("::warning title=Test target::") &&
 		resolver.includes("no build to test") &&
 		resolver.includes("BUILD_COMMAND")
 	)
@@ -103,11 +105,13 @@ const hide = indexOf("Hide src for the dist test run");
 const warn = indexOf("Warn on a hard-coded dev condition");
 const postTests = indexOf("Run tests against dist");
 const restore = indexOf("Restore src after the dist test run");
+const clean = indexOf("Clean the build output for pack");
+const rebuild = indexOf("Rebuild the build output for pack");
 const satellites = indexOf("Build satellite packages");
 
 ok(
 	"every dist-mode step exists",
-	[preTests, saveCache, hide, warn, postTests, restore, satellites].every((index) => index !== -1)
+	[preTests, saveCache, hide, warn, postTests, restore, clean, rebuild, satellites].every((index) => index !== -1)
 );
 ok("pre-build tests run before the build (src order unchanged)", preTests < saveCache);
 ok("dist mode: the cache save comes before src/ is hidden", saveCache !== -1 && saveCache < hide);
@@ -115,6 +119,15 @@ ok("dist mode: src/ is hidden before the tests", hide < postTests);
 ok("dist mode: the dev-condition warning comes before the tests", warn < postTests);
 ok("dist mode: the tests come before the src/ restore", postTests < restore);
 ok("dist mode: src/ is restored before the satellites run", restore < satellites);
+ok(
+	"dist mode: the build output is cleaned and rebuilt after the restore and before the satellites",
+	restore < clean && clean < rebuild && rebuild < satellites
+);
+ok(
+	"the clean step removes the published build output dirs",
+	Boolean(steps[clean] && steps[clean].includes("rm -rf dist lib build dist-packages"))
+);
+ok("the rebuild reruns the build command", withValue(steps[rebuild], "build-command") === "${{ inputs.build-command }}");
 
 const preTestsStep = steps[preTests];
 const postTestsStep = steps[postTests];
@@ -143,8 +156,21 @@ ok(
 );
 ok("the hide step moves src/ to RUNNER_TEMP", Boolean(steps[hide] && steps[hide].includes('mv src "$RUNNER_TEMP/src-hidden"')));
 ok("the restore step moves src/ back from RUNNER_TEMP", Boolean(restoreStep && restoreStep.includes('mv "$RUNNER_TEMP/src-hidden" src')));
+ok("the restore step refuses a recreated src/", Boolean(restoreStep && restoreStep.includes("if [ -e src ]")));
 
 // ── No --conditions injection in the dist run ───────────────────────────────
+
+const warnStep = steps[warn];
+ok(
+	"the dev-condition warning matches the --conditions= form",
+	Boolean(warnStep && warnStep.includes("*--conditions=*")),
+	"the warn step must catch the inline form"
+);
+ok(
+	"the dev-condition warning matches the space form and -C",
+	Boolean(warnStep && warnStep.includes('" --conditions "') && warnStep.includes('" -C "')),
+	"the warn step must catch both split forms"
+);
 
 ok(
 	"run-tests decides the env through the pure helper",
