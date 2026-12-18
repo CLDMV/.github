@@ -132,9 +132,11 @@ on:
                 description: "Value of NODE_ENV and of the NODE_OPTIONS --conditions flag
                     for the tests in src mode (the default): development (default) sets
                     NODE_ENV=development and --conditions=development. In dist mode
-                    (test_target: dist) neither is set — the suite resolves the
-                    package's published conditions — so this input has no effect
-                    there. See docs/conventions/dist-tests.md."
+                    (test_target: dist) the action injects no NODE_ENV and no
+                    --conditions flag, so the suite resolves the package's
+                    published conditions (a test command that sets its own still
+                    applies) — this input has no effect there. See
+                    docs/conventions/dist-tests.md."
                 required: false
                 type: string
                 default: "development"

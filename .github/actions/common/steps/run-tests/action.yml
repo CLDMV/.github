@@ -12,7 +12,8 @@ inputs:
   environment:
     description: "Environment to run tests in (development, production, test). Used
       for NODE_ENV and the NODE_OPTIONS --conditions flag in src mode (the
-      default). Ignored in dist mode (test-target: dist), where neither is set."
+      default). Ignored in dist mode (test-target: dist), where the action
+      injects no NODE_ENV and no --conditions flag."
     required: false
     default: "development"
   test-target:
