@@ -294,7 +294,7 @@ if (noNodeExpr) {
 		evaluate(inner, withJobs(base({}, { "commit-subjects": { result: "success", outputs: { ok: "false" } } }))) === "false"
 	);
 	ok(
-		"no_node=false when a test-skipped run was cancelled before the cheap legs started (their !cancelled() ifs skip them, so the leg fold can't see it — the type-check-skipped fold does; old mirrors read no_node before CI_RESULT and fall through to the cancelled result, red)",
+		"no_node=false when a test-skipped run was cancelled before the cheap legs started (their !cancelled() ifs skip them, so the leg fold can't see it — the type-check-skipped fold does; old mirrors read no_node before CI_RESULT and fall through past the skip branches to the non-success result, red)",
 		evaluate(
 			inner,
 			withJobs(
