@@ -40,7 +40,7 @@ on:
                 required: false
                 default: "npm"
             test_environment:
-                description: "Environment for tests in src mode (the default): sets NODE_ENV and the NODE_OPTIONS --conditions flag. No effect in dist mode (test_target: dist), where neither is set. See docs/conventions/dist-tests.md."
+                description: "Environment for tests in src mode (the default): sets NODE_ENV and the NODE_OPTIONS --conditions flag. No effect in dist mode (test_target: dist), where the action injects no NODE_ENV and no --conditions flag (a test command that sets its own still applies). See docs/conventions/dist-tests.md."
                 type: string
                 required: false
                 default: "development"

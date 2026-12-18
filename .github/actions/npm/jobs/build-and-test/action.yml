@@ -68,8 +68,10 @@ inputs:
     description: "Value of NODE_ENV and of the NODE_OPTIONS --conditions flag for the
       tests in src mode (the default): development (default) sets
       NODE_ENV=development and --conditions=development. In dist mode
-      (test-target: dist) neither is set — the suite resolves the package's
-      published conditions — so this input has no effect there."
+      (test-target: dist) the action injects no NODE_ENV and no --conditions
+      flag, so the suite resolves the package's published conditions (a test
+      command that sets its own still applies) — this input has no effect
+      there."
     required: false
     default: "development"
   enable-embedded-tests:
@@ -384,12 +386,13 @@ runs:
         fi
 
     # A command that carries its own conditions flag (--conditions=<pkg>-dev,
-    # the space form --conditions <value>, or -C <value>) defeats the dist
-    # run: the dev condition re-enables the src entry points, so the suite
-    # would resolve src/ (were it visible) and the published conditions never
-    # get exercised. Say so loudly, but let the run continue. This reads the
-    # command string only — conditions set inside an npm script, or in a
-    # vitest config through devCondition(), are invisible here.
+    # the space form --conditions <value> or -C <value>, or an attached form
+    # -C=<value> / -C<value>) defeats the dist run: the dev condition
+    # re-enables the src entry points, so the suite would resolve src/ (were
+    # it visible) and the published conditions never get exercised. Say so
+    # loudly, but let the run continue. This reads the command string only —
+    # conditions set inside an npm script, or in a vitest config through
+    # devCondition(), are invisible here.
     - name: Warn on a hard-coded dev condition
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
@@ -398,8 +401,9 @@ runs:
         TEST_COMMAND: ${{ inputs.test-command }}
       run: |
         cmd="${DIST_TEST_COMMAND:-$TEST_COMMAND}"
-        if [[ "$cmd" == *--conditions=* || "$cmd" == *" --conditions "* || "$cmd" == *" -C "* ]]; then
-          echo "::warning title=Dist test run::The test command sets --conditions (either the --conditions= form, the space form, or -C), which defeats the dist run: the -dev condition re-enables the src entry points instead of the published conditions. Drop it so the suite resolves what consumers get." >&2
+        attached_conditions=' -C[0-9A-Za-z]'
+        if [[ "$cmd" == *--conditions=* || "$cmd" == *" --conditions "* || "$cmd" == *" -C "* || "$cmd" == *" -C="* || "$cmd" =~ $attached_conditions ]]; then
+          echo "::warning title=Dist test run::The test command sets --conditions (the --conditions= form, a space form (--conditions <value> or -C <value>), or an attached -C form (-C=<value> or -C<value>)), which defeats the dist run: the -dev condition re-enables the src entry points instead of the published conditions. Drop it so the suite resolves what consumers get." >&2
         fi
 
     - name: Run tests against dist

@@ -128,6 +128,16 @@ ok(
 	Boolean(steps[clean] && steps[clean].includes("rm -rf dist lib build dist-packages"))
 );
 ok("the rebuild reruns the build command", withValue(steps[rebuild], "build-command") === "${{ inputs.build-command }}");
+ok(
+	"the rebuild runs with environment production (as the original Build package step does)",
+	withValue(steps[rebuild], "environment") === "production",
+	withValue(steps[rebuild], "environment")
+);
+ok(
+	"the rebuild is gated on dist mode like the other dist steps",
+	stepIf(steps[rebuild]) === "steps.test-target.outputs.target == 'dist'",
+	stepIf(steps[rebuild])
+);
 
 const preTestsStep = steps[preTests];
 const postTestsStep = steps[postTests];
@@ -170,6 +180,11 @@ ok(
 	"the dev-condition warning matches the space form and -C",
 	Boolean(warnStep && warnStep.includes('" --conditions "') && warnStep.includes('" -C "')),
 	"the warn step must catch both split forms"
+);
+ok(
+	"the dev-condition warning matches the attached -C forms",
+	Boolean(warnStep && warnStep.includes('" -C="*') && warnStep.includes("attached_conditions=' -C[0-9A-Za-z]'")),
+	"the warn step must catch -C=<value> and -C<value>"
 );
 
 ok(
