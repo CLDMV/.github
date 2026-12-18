@@ -257,23 +257,33 @@ eq(
 	"📋 3 commit(s) in this push's range (aaa1111..bbb2222); no base branch could be compared.",
 	"no compared base → the commits are the push range, not 'not yet on' it"
 );
+eq(
+	commitsSummary({ count: 3, branch: "dev", compared: ["next", "hotfixes"], pushed: "aaa1111..bbb2222" }),
+	"📋 3 unreleased commit(s) on dev not yet on next, hotfixes (this push: aaa1111..bbb2222).",
+	"several compared bases join with ', '"
+);
+eq(
+	commitsSummary({ count: 3, branch: "dev", compared: "next", pushed: "aaa1111..bbb2222" }),
+	"📋 3 commit(s) in this push's range (aaa1111..bbb2222); no base branch could be compared.",
+	"a non-array compared falls back to the push-range wording"
+);
 
 console.log("\nmarkedSummary — skips are counted, not read as a miss:");
 eq(markedSummary([12, 13], []), "✅ Marked 2 issue(s): #12, #13.", "no skips → the line is unchanged");
 eq(markedSummary([], []), "✅ Marked 0 issue(s): <none>.", "nothing marked and nothing skipped → the line is unchanged");
 eq(
 	markedSummary([], [1188, 1194, 1195, 1199, 1041]),
-	"✅ Marked 0 issue(s): <none>. 5 skipped (already labeled, closed or a pull request): #1188, #1194, #1195, #1199, #1041.",
+	"✅ Marked 0 issue(s): <none>. 5 skipped (already at or above the target status, closed or a pull request): #1188, #1194, #1195, #1199, #1041.",
 	"every candidate skipped → the line says so and lists the numbers"
 );
 eq(
 	markedSummary([12], [13]),
-	"✅ Marked 1 issue(s): #12. 1 skipped (already labeled, closed or a pull request): #13.",
+	"✅ Marked 1 issue(s): #12. 1 skipped (already at or above the target status, closed or a pull request): #13.",
 	"mixed marked and skipped → both halves of the real-world shape"
 );
 eq(
 	markedSummary([12], [13], [14]),
-	"✅ Marked 1 issue(s): #12. 1 skipped (already labeled, closed or a pull request): #13. 1 errored (see ⚠️ above): #14.",
+	"✅ Marked 1 issue(s): #12. 1 skipped (already at or above the target status, closed or a pull request): #13. 1 errored — may be partly updated (see ⚠️ above): #14.",
 	"marked, skipped and errored all present → errored are counted, not silently dropped"
 );
 

@@ -162,9 +162,11 @@ export function commitsSummary({ count, branch, compared, pushed }) {
 export function markedSummary(marked, skipped, errored = []) {
 	const markedList = (marked || []).map((n) => `#${n}`).join(", ") || "<none>";
 	const skippedNote = (skipped || []).length
-		? ` ${skipped.length} skipped (already labeled, closed or a pull request): ${skipped.map((n) => `#${n}`).join(", ")}.`
+		? ` ${skipped.length} skipped (already at or above the target status, closed or a pull request): ${skipped.map((n) => `#${n}`).join(", ")}.`
 		: "";
-	const erroredNote = (errored || []).length ? ` ${errored.length} errored (see ⚠️ above): ${errored.map((n) => `#${n}`).join(", ")}.` : "";
+	const erroredNote = (errored || []).length
+		? ` ${errored.length} errored — may be partly updated (see ⚠️ above): ${errored.map((n) => `#${n}`).join(", ")}.`
+		: "";
 	return `✅ Marked ${(marked || []).length} issue(s): ${markedList}.${skippedNote}${erroredNote}`;
 }
 
