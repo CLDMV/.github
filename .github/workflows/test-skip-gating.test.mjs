@@ -293,6 +293,72 @@ if (noNodeExpr) {
 		"no_node=false when commit subjects failed",
 		evaluate(inner, withJobs(base({}, { "commit-subjects": { result: "success", outputs: { ok: "false" } } }))) === "false"
 	);
+	ok(
+		"no_node=false when a test-skipped run was cancelled before the cheap legs started (their !cancelled() ifs skip them, so the leg fold can't see it — the type-check-skipped fold does; old mirrors read no_node before CI_RESULT and fall through to the cancelled result, red)",
+		evaluate(
+			inner,
+			withJobs(
+				base(
+					{ python_test_command: "", node_project: true },
+					{
+						"paths-gate": { result: "success", outputs: { test_skip: "true" } },
+						"type-check": { result: "skipped" },
+						"lint-format": { result: "skipped" },
+						ci: { result: "skipped" },
+						summary: { result: "skipped" }
+					}
+				)
+			)
+		) === "false"
+	);
+	ok(
+		"the cancellation fold only fires for a real test-skip (a docs-only change keeps no_node=true — its type check is skipped by design)",
+		evaluate(
+			inner,
+			withJobs(
+				base(
+					{ python_test_command: "", node_project: true },
+					{
+						"paths-gate": { result: "success", outputs: { test_skip: "true", docs_only: "true" } },
+						"type-check": { result: "skipped" },
+						"lint-format": { result: "skipped" },
+						ci: { result: "skipped" },
+						summary: { result: "skipped" }
+					}
+				)
+			)
+		) === "true"
+	);
+	ok(
+		"the cancellation fold does not fire when skip_type_check explains the skipped type check",
+		evaluate(
+			inner,
+			withJobs(
+				base(
+					{ python_test_command: "", node_project: true, skip_type_check: true },
+					{
+						"paths-gate": { result: "success", outputs: { test_skip: "true" } },
+						"type-check": { result: "skipped" },
+						"lint-format": { result: "skipped" },
+						ci: { result: "skipped" },
+						summary: { result: "skipped" }
+					}
+				)
+			)
+		) === "true"
+	);
+	ok(
+		"the cancellation fold does not fire when the type check ran (a completed cheap leg means the run wasn't cancelled before it)",
+		evaluate(
+			inner,
+			withJobs(
+				base(
+					{ python_test_command: "", node_project: true },
+					{ "paths-gate": { result: "success", outputs: { test_skip: "true" } }, "type-check": { result: "success" } }
+				)
+			)
+		) === "true"
+	);
 } else {
 	ok("the no_node output expression was found", false, `could not extract the value line: ${noNodeLine}`);
 }

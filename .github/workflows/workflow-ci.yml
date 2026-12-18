@@ -625,8 +625,19 @@ jobs:
             # and failed gates red-light old mirrors too instead of
             # green-lighting an incomplete run (a failed paths-gate emits no
             # outputs, and the expression would otherwise compute no_node
-            # from the inputs alone).
-            no_node: ${{ ((needs.ci.result != 'success' && needs.ci.result != 'skipped' || needs.type-check.result != 'success' && needs.type-check.result != 'skipped' || needs.lint-format.result != 'success' && needs.lint-format.result != 'skipped' || needs.commit-subjects.result != 'success' && needs.commit-subjects.result != 'skipped' || needs.summary.result != 'success' && needs.summary.result != 'skipped' || needs.paths-gate.result != 'success' && needs.paths-gate.result != 'skipped' || needs.sync-gate.result != 'success' && needs.sync-gate.result != 'skipped' || needs.commit-gate.result != 'success' && needs.commit-gate.result != 'skipped') && 'false' || (needs.commit-subjects.outputs.ok == 'false' && 'false' || ((inputs.python_test_command != '' && needs.paths-gate.outputs.test_skip != 'true') && 'false' || ((inputs.node_project == false || inputs.node_project == 'false' || needs.paths-gate.outputs.test_skip == 'true') && 'true' || 'false')))) }}
+            # from the inputs alone). A run cancelled BEFORE a cheap leg
+            # starts is the one shape that fold can't see: the leg's own
+            # `!cancelled()` if then skips it, so it ends `skipped` —
+            # indistinguishable from the designed skip of a test-skipped
+            # change. The second arm closes that hole: on a test-skipped Node
+            # run with no skip reason for the type check (not docs-only, not
+            # a master sync, not a bump commit, no skip_type_check), the type
+            # check always runs, so a `skipped` type check means the run was
+            # cancelled — fold no_node to false there too, and old mirrors
+            # (which read no_node before CI_RESULT) fall through to the
+            # cancelled result and go red instead of green-lighting an
+            # incomplete run.
+            no_node: ${{ ((needs.ci.result != 'success' && needs.ci.result != 'skipped' || needs.type-check.result != 'success' && needs.type-check.result != 'skipped' || needs.lint-format.result != 'success' && needs.lint-format.result != 'skipped' || needs.commit-subjects.result != 'success' && needs.commit-subjects.result != 'skipped' || needs.summary.result != 'success' && needs.summary.result != 'skipped' || needs.paths-gate.result != 'success' && needs.paths-gate.result != 'skipped' || needs.sync-gate.result != 'success' && needs.sync-gate.result != 'skipped' || needs.commit-gate.result != 'success' && needs.commit-gate.result != 'skipped') && 'false' || ((needs.paths-gate.outputs.test_skip == 'true' && needs.paths-gate.outputs.docs_only != 'true' && needs.sync-gate.outputs.is_master_sync != 'true' && needs.commit-gate.outputs.should_skip != 'true' && !(inputs.skip_type_check == true || inputs.skip_type_check == 'true') && !(inputs.node_project == false || inputs.node_project == 'false') && needs.type-check.result == 'skipped') && 'false' || (needs.commit-subjects.outputs.ok == 'false' && 'false' || ((inputs.python_test_command != '' && needs.paths-gate.outputs.test_skip != 'true') && 'false' || ((inputs.node_project == false || inputs.node_project == 'false' || needs.paths-gate.outputs.test_skip == 'true') && 'true' || 'false'))))) }}
         steps:
             - name: Roll up
               run: echo "🧾 Rolled up the Required PR Check outputs (see this job's outputs)."
