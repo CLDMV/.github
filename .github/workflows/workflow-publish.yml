@@ -175,8 +175,8 @@ on:
                     --conditions=<test_environment> set) or dist (the suite runs after
                     the build against the built output, with src/ hidden in $RUNNER_TEMP
                     for the test step and restored afterwards; the run gets
-                    CLDMV_TEST_TARGET=dist and no NODE_* env, so the package resolves
-                    its published conditions). Falls back to src with a notice when
+                    CLDMV_TEST_TARGET=dist and no NODE_* env injected, so the package resolves
+                    its published conditions). Falls back to src with a warning when
                     there is no build to test (empty build_command, or a sharded run
                     — every leg falls back to src so the legs stay consistent; only
                     shard 1 builds). Coverage jobs stay on src regardless.

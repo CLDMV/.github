@@ -12,9 +12,9 @@ const packageManager = resolvePackageManager(process.env.PACKAGE_MANAGER || "aut
 const preTestsOutcome = process.env.PRE_TESTS_OUTCOME || "";
 const buildOutcome = process.env.BUILD_OUTCOME || "";
 // What the tests ran against (docs/conventions/dist-tests.md): the resolver
-// step's reason, e.g. "dist (src hidden)", "src (default)", "src
-// (test_target=src)" or "src (no build to test)". Empty means the job failed
-// before the resolver ran, so no target was decided.
+// step's reason, e.g. "dist (src hidden)", "src (default)", "src (no build to
+// test)" or "src (sharded run)". Empty means the job failed before the
+// resolver ran, so no target was decided.
 const testTarget = process.env.TEST_TARGET || "src (resolver did not run)";
 const ranAgainstDist = testTarget.startsWith("dist");
 // Opt-in sharding (#697): only shard 1 builds, so the other shards are judged on their tests alone.

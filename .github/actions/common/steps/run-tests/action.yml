@@ -18,7 +18,7 @@ inputs:
   test-target:
     description: "What the suite runs against: src (default) sets NODE_ENV and
       NODE_OPTIONS --conditions=<environment>; dist sets CLDMV_TEST_TARGET=dist
-      and leaves NODE_ENV and the --conditions flag unset, so the package
+      and injects no NODE_ENV and no --conditions flag, so the package
       resolves its published conditions. See docs/conventions/dist-tests.md."
     required: false
     default: "src"

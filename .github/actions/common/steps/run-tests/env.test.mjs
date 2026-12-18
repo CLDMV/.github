@@ -59,7 +59,7 @@ const ok = (name, cond, detail = "") => {
 {
 	const { env } = resolveTestEnv({ testTarget: "dist", environment: "test", command: "NODE_ENV=test npm test" });
 	ok(
-		"dist overrides a command's NODE_ENV= (no env injection at all)",
+		"dist injects no env on top of a command's own NODE_ENV= (nothing overridden)",
 		env.CLDMV_TEST_TARGET === "dist" && Object.keys(env).length === 1,
 		JSON.stringify(env)
 	);
