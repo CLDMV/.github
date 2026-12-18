@@ -5,7 +5,7 @@ import { parseBranchModel, readBranchModel, branchModelSkipReason, branchModelPa
 assert.equal(parseBranchModel(""), "");
 assert.equal(parseBranchModel(undefined), "");
 assert.equal(parseBranchModel(" Dev-Trunk "), "dev-trunk");
-for (const v of ["v4", "dev-trunk", "legacy", "custom", "none"]) assert.equal(parseBranchModel(v), v);
+for (const v of ["v4", "dev-trunk", "legacy", "custom", "fork", "none"]) assert.equal(parseBranchModel(v), v);
 assert.throws(() => parseBranchModel("v3"), /Invalid branch_model/);
 
 // readBranchModel
@@ -39,8 +39,11 @@ assert.equal(branchModelSkipReason({ current: "none", requested: "", force: fals
 assert.match(branchModelSkipReason({ current: "legacy", requested: "", force: false }), /legacy/);
 assert.match(branchModelSkipReason({ current: "custom", requested: "v4", force: false }), /custom/);
 assert.match(branchModelSkipReason({ current: null, requested: "custom", force: false }), /custom/);
+assert.match(branchModelSkipReason({ current: "fork", requested: "", force: false }), /fork/);
+assert.match(branchModelSkipReason({ current: null, requested: "fork", force: false }), /fork/);
 assert.equal(branchModelSkipReason({ current: "custom", requested: "v4", force: true }), "");
 assert.equal(branchModelSkipReason({ current: null, requested: "legacy", force: true }), "");
+assert.equal(branchModelSkipReason({ current: "fork", requested: "v4", force: true }), "");
 
 // branchModelPatchBody
 assert.deepEqual(branchModelPatchBody("x", "dev-trunk"), {

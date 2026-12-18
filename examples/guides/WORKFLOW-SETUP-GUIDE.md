@@ -221,7 +221,7 @@ One-shot setup, run once per repo via the Actions tab. Thin wrapper around the s
 - Replaces the four rulesets (`Protect Master/Next/Hotfixes` and `Branch Naming`) with the org canonical defaults from `data/rulesets/*.json` (or, equivalently, what the [browser ruleset generator](https://cldmv.github.io/.github/tools/ruleset-generator/) emits with default options).
 - Records the repo's `branch-model` org custom property from the `branch_model` input (default `v4`; pass `dev-trunk` for a dev-trunk onboarding). See [branch-model.md](../../docs/conventions/branch-model.md).
 
-Repos whose `branch-model` is `legacy` or `custom` are skipped entirely, because their own flow would break under the v4 rulesets and settings. Set the `force` input to bootstrap one anyway.
+Repos whose `branch-model` is `legacy`, `custom` or `fork` are skipped entirely, because their own flow (a fork tracks its upstream's) would break under the v4 rulesets and settings. Set the `force` input to bootstrap one anyway.
 
 **Not managed — one manual UI toggle required:** Settings → General → Pull Requests → **"Auto-close issues with merged linked pull requests"** (recommended ON). GitHub doesn't expose this setting via REST, GraphQL, or `gh repo edit` ([community/community#188598](https://github.com/community/community/discussions/188598)), so the bootstrap prints it as a reminder line in the run summary's "Manual one-time toggles" section every run.
 

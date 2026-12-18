@@ -17,8 +17,8 @@
  *     entries override (`variables` phase; needs the App's "Variables:
  *     Read and write" repository permission)
  *   - record the repo's `branch-model` org custom property (`settings` phase,
- *     only when `branch_model` is passed). Repos whose property is `legacy`
- *     or `custom` are skipped entirely unless `force` is set.
+ *     only when `branch_model` is passed). Repos whose property is `legacy`,
+ *     `custom` or `fork` are skipped entirely unless `force` is set.
  *
  * Opt-in paid-on-private security products (3-way: off | public-only | all,
  * default off; both are free on public, paid on private):
@@ -48,7 +48,14 @@ import { resolve } from "node:path";
 import { getInput, setOutput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../api/_api/core.mjs";
 import { createOrphanBadgesBranch } from "./badges-branch.mjs";
-import { BRANCH_MODEL_PROPERTY, parseBranchModel, readBranchModel, branchModelSkipReason, branchModelPatchBody } from "./branch-model.mjs";
+import {
+	BRANCH_MODEL_PROPERTY,
+	PROTECTED_MODELS,
+	parseBranchModel,
+	readBranchModel,
+	branchModelSkipReason,
+	branchModelPatchBody
+} from "./branch-model.mjs";
 import { parseRefuseForks, forkGuard } from "./fork-guard.mjs";
 import { evaluatePolicies } from "./prt-policy.mjs";
 import { buildAll, DEFAULT_OPTS } from "../../../../../docs/tools/ruleset-generator/builders.mjs";
@@ -193,19 +200,20 @@ async function main() {
 
 	// ── BRANCH MODEL GUARD ────────────────────────────────────────────────
 	// Runs before any phase: `legacy` / `custom` repos keep their own flow,
-	// which the v4 rulesets and settings would break.
+	// and a `fork` would get the upstream's — none of which the v4 rulesets
+	// and settings are right for.
 	const orgCall = (method, path, body) => api(method, path, body, { token });
 	const branchModelRead = await readBranchModel(orgCall, owner, repo);
 	if (branchModelRead.error) {
 		warn(
-			`could not read the \`${BRANCH_MODEL_PROPERTY}\` custom property (${branchModelRead.error}) — the legacy/custom guard can't run; proceeding`
+			`could not read the \`${BRANCH_MODEL_PROPERTY}\` custom property (${branchModelRead.error}) — the legacy/custom/fork guard can't run; proceeding`
 		);
 	} else {
 		note(`${BRANCH_MODEL_PROPERTY} property: ${branchModelRead.value ?? "(unset)"}`);
 	}
 	const skipReason = branchModelSkipReason({ current: branchModelRead.value, requested: branchModel, force });
 	if (skipReason) return finish("skipped", skipReason);
-	if (force && (branchModelRead.value === "legacy" || branchModelRead.value === "custom")) {
+	if (force && PROTECTED_MODELS.includes(branchModelRead.value)) {
 		warn(`branch-model is \`${branchModelRead.value}\` but force is set — applying the v4 baseline anyway`);
 	}
 
