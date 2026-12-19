@@ -41,8 +41,8 @@
 //     well as workflow_call, and list-form triggers count as run-from-commit;
 //   - a workflow without workflow_call counts as absent (on v4, in the tree,
 //     or via ./);
-//   - inputs to ./ reusable workflows are errors, and inputs the working
-//     tree dropped from a reusable v4 still declares are warnings;
+//   - inputs to ./ reusable workflows, and inputs the working tree dropped
+//     from a reusable v4 still declares, are errors;
 //   - the same gaps are errors on the release-PR opener path: the two
 //     workflow-*-release.yml entry points, their local-* callers and what
 //     those reach;
@@ -618,7 +618,7 @@ console.log("which files the pin rule covers:");
 {
 	// v4's copy of a reusable declares an input the working tree dropped:
 	// a call from a file that runs from the pushed commit fails once a
-	// release moves v4, so it warns.
+	// release moves v4.
 	const withInput =
 		"on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
 	write(upstream, ".github/workflows/old-reusable.yml", withInput);
@@ -633,8 +633,8 @@ console.log("which files the pin rule covers:");
 	);
 	const r = runAsIs(full);
 	ok(
-		"an input v4 declares but the working tree dropped warns",
-		r.code === 0 && /::warning .*\[invalid-input\].*x:.*no longer an input/.test(r.out),
+		"an input v4 declares but the working tree dropped fails",
+		r.code === 1 && /\[invalid-input\].*x:.*no longer an input/.test(r.out),
 		r.out
 	);
 	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaA);
@@ -891,6 +891,65 @@ console.log("the release-PR opener path:");
 	cleanup();
 	write(full, ".github/workflows/old-reusable.yml", reusable);
 
+	// A composite the opener loads @v4 comes from the tag, so reaching it that
+	// way doesn't put it on the path; a ./ call from a CI workflow keeps its
+	// gap a warning.
+	const oldAction = fs.readFileSync(path.join(full, ".github/actions/old/action.yml"), "utf8");
+	write(
+		full,
+		".github/actions/old/action.yml",
+		"name: old\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: CLDMV/.github/.github/actions/new@v4\n"
+	);
+	write(full, ".github/workflows/workflow-next-release.yml", nextRelease("      - uses: CLDMV/.github/.github/actions/old@v4\n"));
+	write(
+		full,
+		".github/workflows/local-next-release.yml",
+		"on: push\njobs:\n  call:\n    uses: ./.github/workflows/workflow-next-release.yml\n"
+	);
+	write(
+		full,
+		".github/workflows/other.yml",
+		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/old\n"
+	);
+	r = runAsIs(full);
+	ok(
+		"a composite reached @v4 from the opener and ./ from CI keeps the warning",
+		r.code === 0 && /::warning .*actions\/old\/action\.yml.*\[not-on-release-tag\]/.test(r.out) && !openerError.test(r.out),
+		r.out
+	);
+	cleanup();
+	write(full, ".github/actions/old/action.yml", oldAction);
+
+	// A dropped input is an error on the opener path too, with its own message.
+	const droppedInput =
+		"on:\n  workflow_call:\n    inputs:\n      x:\n        type: string\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
+	write(upstream, ".github/workflows/old-reusable.yml", droppedInput);
+	git(upstream, "add", "-A");
+	git(upstream, "commit", "-q", "--no-gpg-sign", "-m", "L");
+	const shaL = git(upstream, "rev-parse", "HEAD");
+	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaL);
+	write(
+		full,
+		".github/workflows/workflow-next-release.yml",
+		"on:\n  workflow_call:\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n    with:\n      x: hi\n"
+	);
+	write(
+		full,
+		".github/workflows/local-next-release.yml",
+		"on: push\njobs:\n  call:\n    uses: ./.github/workflows/workflow-next-release.yml\n"
+	);
+	r = runAsIs(full);
+	ok(
+		"a dropped input is an error on the opener path, saying the call breaks once a release moves v4",
+		r.code === 1 &&
+			/::error .*\[invalid-input\].*x:.*no longer an input.*breaks once a release moves v4/.test(r.out) &&
+			!/re-run the failed jobs/.test(r.out),
+		r.out
+	);
+	cleanup();
+	git(upstream, "tag", "--no-sign", "-f", "-a", "-m", "v4", "v4", shaA);
+	git(upstream, "reset", "-q", "--hard", shaB);
+
 	// A workflow that isn't on the opener path keeps the warning.
 	write(
 		full,
@@ -901,6 +960,29 @@ console.log("the release-PR opener path:");
 	ok("the same reference elsewhere is only a warning", r.code === 0 && /::warning .*other\.yml.*\[not-on-release-tag\]/.test(r.out), r.out);
 	ok("without the opener wording", !openerError.test(r.out), r.out);
 	cleanup();
+}
+
+console.log("scan scope:");
+{
+	const pinned = `CLDMV/.github/.github/actions/old@${shaA}`;
+	// *.yaml files under .github are scanned.
+	write(full, ".github/workflows/pinned.yaml", `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${pinned}\n`);
+	let r = runAsIs(full);
+	ok("a SHA pin in a .yaml workflow is an error", r.code === 1 && /pinned\.yaml.*\[sha-pin\]/.test(r.out), r.out);
+	fs.rmSync(path.join(full, ".github/workflows/pinned.yaml"), { force: true });
+	// examples/ templates get the sha-pin check.
+	write(full, "examples/team/wf.yml", `on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@${shaA}\n`);
+	r = runAsIs(full);
+	ok("a SHA pin in an examples/ template is an error", r.code === 1 && /examples\/team\/wf\.yml.*\[sha-pin\]/.test(r.out), r.out);
+	write(full, "examples/team/wf.yml", "on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/old-reusable.yml@v4\n");
+	write(
+		full,
+		"examples/team/other.yaml",
+		"on: push\njobs:\n  call:\n    uses: CLDMV/.github/.github/workflows/missing-one.yml@v4\n    with:\n      bogus: x\n"
+	);
+	r = runAsIs(full);
+	ok("@v4 templates pass, and no other check runs on them", r.code === 0 && !/examples\//.test(r.out.replace(/no findings/g, "")), r.out);
+	fs.rmSync(path.join(full, "examples"), { recursive: true, force: true });
 }
 
 console.log("the repo as it stands:");

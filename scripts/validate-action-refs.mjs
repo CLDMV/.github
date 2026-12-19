@@ -44,7 +44,7 @@
  * @module @cldmv/.github.scripts.validate-action-refs
  */
 
-import { readFileSync, existsSync, appendFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, appendFileSync, openSync, writeSync, closeSync, renameSync, rmSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -91,7 +91,19 @@ function runChild(cmd, args, opts = {}) {
 
 /** List every workflow + action.yml file in the repo. */
 function listYamlFiles() {
-	const res = runChild("find", [`${REPO_ROOT}/.github/workflows`, `${REPO_ROOT}/.github/actions`, "-name", "*.yml", "-type", "f"]);
+	const res = runChild("find", [
+		`${REPO_ROOT}/.github/workflows`,
+		`${REPO_ROOT}/.github/actions`,
+		"(",
+		"-name",
+		"*.yml",
+		"-o",
+		"-name",
+		"*.yaml",
+		")",
+		"-type",
+		"f"
+	]);
 	if (!res.ok) throw new Error(`find failed: ${res.err}`);
 	return res.out.split("\n").filter(Boolean);
 }
@@ -546,23 +558,16 @@ const RUNS_FROM_COMMIT = new Set();
  * The release-PR opener: `workflow-next-release.yml` and
  * `workflow-hotfixes-release.yml` must run for anything to ship, so they can't
  * wait for a release to heal them. The files below, the `local-*` callers of
- * them, and everything those reach through `./` or a self-reference at the
- * release tag, are held to a stricter rule: a gap that is only a warning
+ * them, and everything those reach through `./`, are held to a stricter rule: a gap that is only a warning
  * elsewhere is an error here.
  */
 const OPENER_ENTRY_POINTS = [".github/workflows/workflow-next-release.yml", ".github/workflows/workflow-hotfixes-release.yml"];
 
-/** The files a `uses:` value leads to in the working tree: a `./` path or a self-reference at the release tag. */
+/** The files a `uses:` value leads to in the working tree through a `./` path. */
 function filesReachedBy(uses) {
-	if (uses.startsWith("./")) {
-		const target = join(REPO_ROOT, uses.slice(2).replace(/\/+$/, ""));
-		if (/\.ya?ml$/.test(target)) return existsSync(target) ? [target] : [];
-		return ["action.yml", "action.yaml"].map((name) => join(target, name)).filter((file) => existsSync(file));
-	}
-	const self = resolveRef(uses)?.self;
-	if (!self || self.ref !== RELEASE_TAG) return [];
-	const target = join(REPO_ROOT, self.path);
-	if (self.kind === "workflow") return existsSync(target) ? [target] : [];
+	if (!uses.startsWith("./")) return [];
+	const target = join(REPO_ROOT, uses.slice(2).replace(/\/+$/, ""));
+	if (/\.ya?ml$/.test(target)) return existsSync(target) ? [target] : [];
 	return ["action.yml", "action.yaml"].map((name) => join(target, name)).filter((file) => existsSync(file));
 }
 
@@ -608,6 +613,37 @@ const OPENER_NOTE = `the release-PR opener can't wait for a release to heal it: 
 function releaseGap(rel, kind, line, message) {
 	const opener = OPENER_PATH.has(rel);
 	(opener ? findings : warnings).push({ kind, file: rel, line, message: `${message}; ${opener ? OPENER_NOTE : OWN_RUN_NOTE}` });
+}
+
+// Templates under examples/ are copied into consumers, so they get the
+// sha-pin check (and only that one).
+function listExampleFiles(dir) {
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) return listExampleFiles(full);
+		return /\.ya?ml$/.test(entry.name) ? [full] : [];
+	});
+}
+for (const file of listExampleFiles(join(REPO_ROOT, "examples"))) {
+	const rel = file.replace(REPO_ROOT + "/", "");
+	let blocks;
+	try {
+		blocks = extractUsesBlocks(file, false);
+	} catch {
+		continue;
+	}
+	for (const block of blocks) {
+		const ref = resolveRef(block.uses);
+		if (ref?.self && ref.self.ref !== RELEASE_TAG) {
+			findings.push({
+				kind: "sha-pin",
+				file: rel,
+				line: block.line,
+				message: `\`uses: ${block.uses}\` — CLDMV/.github references are always @${RELEASE_TAG}; never pin a SHA, branch or other tag. See ${NOTE_PATH}`
+			});
+		}
+	}
 }
 
 for (const file of files) {
@@ -732,12 +768,12 @@ for (const file of files) {
 						// Still on v4 but dropped from the working tree: once a
 						// release moves v4, GitHub rejects the call.
 						if (workflow && !inTreeInputs.has(name)) {
-							releaseGap(
-								rel,
-								"invalid-input",
-								inpLine,
-								`\`${name}:\` passed to \`uses: ${block.uses}\` is no longer an input of that reusable workflow here, so GitHub rejects the call once a release moves ${at}`
-							);
+							findings.push({
+								kind: "invalid-input",
+								file: rel,
+								line: inpLine,
+								message: `\`${name}:\` passed to \`uses: ${block.uses}\` is no longer an input of that reusable workflow here, so the call breaks once a release moves ${at}. Drop the input from the call or restore it in the reusable`
+							});
 						}
 						continue;
 					}
