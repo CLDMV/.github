@@ -4,17 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.59.1 (December 2026)
+### Latest: v4.59.2 (December 2026)
 
-- **Publishing works again** — v4.59.0's publish workflow called the build-and-test workflow at a commit that only existed on a deleted branch, so every repo's publish failed before any job ran. The call is back on `@v4`. A release that merged while v4.59.0 was current needs its failed publish run re-run, or `publish.yml` run by hand on `master`.
-- [View full v4.59.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.1.md)
+- **Never pin CLDMV/.github references** — every internal reference is `@v4`, and `validate-action-refs` fails a SHA, branch or other-tag reference in any workflow, action or `examples/` template. A gap that the next release closes is now a warning: the run is re-run once `v4` moves. The release-PR opener stays strict.
+- **Docker publish works for callers** — `workflow-docker-publish.yml` loads its image-name step from `@v4` instead of a `./` path that pointed into the caller's repo.
+- [View full v4.59.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.2.md)
 
 ### Recent Releases
 
+- **v4.59.1** (December 2026) — publishing works again after v4.59.0's publish workflow pointed at a commit that was gone ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.1.md))
 - **v4.59.0** (December 2026) — skip the test matrix for changes no test covers, and run the tests against the built `dist/` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.0.md))
 - **v4.58.0** (December 2026) — the org bootstrap and label sync can refuse forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md))
 - **v4.57.0** (December 2026) — browser tests as one job per browser on every CI run, pull requests included ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.57.0.md))
-- **v4.56.2** (December 2026) — a release PR whose push run never fired recovers with a close and reopen, and sharded runs delete their shard artifacts ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.2.md))
 
 ## 📋 Quick Start
 
