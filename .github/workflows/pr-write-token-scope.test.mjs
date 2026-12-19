@@ -184,6 +184,12 @@ console.log("mark-implemented-dev dispatch gate");
 	ok("dispatch from dev runs", evaluateGate(gate, gateContext("workflow_dispatch", "dev")) === true);
 	ok("dispatch from another branch skips", evaluateGate(gate, gateContext("workflow_dispatch", "feature/x")) === false);
 	ok("push to dev runs unchanged", evaluateGate(gate, gateContext("push", "dev")) === true);
+	// `gateContext` pins the branch input to "dev"; a custom input follows the
+	// same shape — the dispatched ref just has to match that input.
+	ok(
+		"dispatch from a custom branch input runs on that branch",
+		evaluateGate(gate, { github: { event_name: "workflow_dispatch", ref_name: "trunk" }, inputs: { branch: "trunk" } }) === true
+	);
 }
 
 if (failures) {

@@ -63,9 +63,11 @@ jobs:
     mark-implemented-dev:
         name: "🏷️ Mark implemented issues (dev)"
         # Push or dispatch — the action walks the whole unreleased range
-        # when a base branch compares; with no comparable base it falls
-        # back to the push's own before..after range (a dispatch
-        # backfills). The dispatch half requires the dispatched ref to be
+        # when a base branch compares; that base walk is how a dispatch
+        # backfills, since a dispatch has no `before`, while with no
+        # comparable base the only range is the push's own before..after
+        # (a dispatch there logs "nothing to mark"). The dispatch half
+        # requires the dispatched ref to be
         # the dev branch itself: on a dispatch `after` falls back to the
         # dispatched ref's tip, so a dispatch from any other branch would
         # treat that branch's own commits as dev work and mislabel its
