@@ -311,18 +311,14 @@ ok("workflow-publish declares dist_test_command", /^ {12}dist_test_command:\n/m.
 ok("workflow-publish forwards test_target", workflowPublish.includes("test_target: ${{ inputs.test_target }}"));
 ok("workflow-publish forwards dist_test_command", workflowPublish.includes("dist_test_command: ${{ inputs.dist_test_command }}"));
 
-// workflow-publish runs from the pushed commit on this repo, but its
-// reusable-build-and-test call resolves @v4 to the release tag, whose copy
-// predates test_target/dist_test_command ("Pin, then flip" in
-// docs/conventions/new-internal-actions.md). The call must stay pinned to a
-// next SHA — with the pin comment — until a release moves v4, then flip back.
-const publishBuildAndTestUses = workflowPublish.match(
-	/^ *# pinned until the next release, then @v4\n *uses: CLDMV\/\.github\/\.github\/workflows\/reusable-build-and-test\.yml@([0-9a-f]{40})$/m
-);
+// workflow-publish runs from the pushed commit on this repo, and its
+// reusable-build-and-test call resolves @v4 to the release tag. CLDMV/.github
+// references are always @v4, never a SHA (docs/conventions/new-internal-actions.md).
+const publishBuildAndTestUses = workflowPublish.match(/^ *uses: CLDMV\/\.github\/\.github\/workflows\/reusable-build-and-test\.yml@v4$/m);
 ok(
-	"workflow-publish pins the reusable-build-and-test call to a SHA with the pin comment",
+	"workflow-publish calls the reusable-build-and-test at @v4",
 	publishBuildAndTestUses !== null,
-	publishBuildAndTestUses ? "" : "expected '# pinned until the next release, then @v4' above a 40-char-SHA uses line"
+	publishBuildAndTestUses ? "" : "expected 'uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@v4'"
 );
 
 // local-publish.yml mirrors workflow-publish's with: keys (the drift test
