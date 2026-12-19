@@ -139,6 +139,16 @@ ok(
 	steps[restoreOutput]
 );
 ok(
+	"a failed snapshot copy fails the job instead of skipping the dir in the manifest",
+	Boolean(steps[snapshot] && steps[snapshot].includes("Snapshot build output failed")),
+	steps[snapshot]
+);
+ok(
+	"a failed restore copy fails the job instead of leaving a partial dir that passes the existence guard",
+	Boolean(steps[restoreOutput] && steps[restoreOutput].includes("could not copy the snapshot")),
+	steps[restoreOutput]
+);
+ok(
 	"the restore fails when a snapshotted dir is missing after the restore",
 	Boolean(steps[restoreOutput] && steps[restoreOutput].includes("was snapshotted but is missing")),
 	steps[restoreOutput]

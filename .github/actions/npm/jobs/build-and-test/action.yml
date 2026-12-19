@@ -396,7 +396,13 @@ runs:
         : > "$snapshot/dirs.list"
         for dir in dist lib build dist-packages; do
           if [ -e "$dir" ]; then
-            cp -a "$dir" "$snapshot/$dir"
+            # A failed copy must fail the job, not leave the dir out of the
+            # manifest: then the restore would skip it and its test-touched
+            # tree would ship unguarded.
+            if ! cp -a "$dir" "$snapshot/$dir"; then
+              echo "::error title=Snapshot build output failed::could not copy $dir/ to \$RUNNER_TEMP — refusing to continue with an unguarded pack-time tree." >&2
+              exit 1
+            fi
             echo "$dir" >> "$snapshot/dirs.list"
             echo "Snapshotted $dir/ to \$RUNNER_TEMP."
           else
@@ -466,9 +472,8 @@ runs:
     # After the tests, replace the test-touched build output with the snapshot
     # taken right after the build, so what npm pack and the artifact upload
     # stage is byte-identical to the first build and a test cannot corrupt
-    # what ships. Same gating as the old clean/rebuild steps: dist mode and
-    # success only — a failed or cancelled run has nothing left to protect,
-    # and must not restore over anything.
+    # what ships. Dist mode and success only — a failed or cancelled run has
+    # nothing left to protect, and must not restore over anything.
     - name: Restore the build output for pack
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
@@ -480,7 +485,12 @@ runs:
         fi
         while IFS= read -r dir; do
           rm -rf "$dir"
-          cp -a "$snapshot/$dir" "$dir"
+          # A failed copy must fail the job, not leave a partial dir that
+          # passes the existence guard below and ships incomplete.
+          if ! cp -a "$snapshot/$dir" "$dir"; then
+            echo "::error title=Restore build output failed::could not copy the snapshot of $dir/ back into the checkout." >&2
+            exit 1
+          fi
         done < "$snapshot/dirs.list"
         # What ships is this tree: a snapshotted dir that did not come back
         # would pack an incomplete build. Fail instead of staging a partial
