@@ -18,6 +18,7 @@
 
 import { appendFileSync, readFileSync } from "fs";
 import { validateLabelCatalog } from "./validate-catalog.mjs";
+import { parseSkipForks, parseRepoNames, splitForks, checkExplicitRepos, checkDiagnosticRepo } from "./fork-filter.mjs";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -26,6 +27,8 @@ const ORG = process.env.ORG;
 const DRY_RUN = process.env.DRY_RUN === "true";
 const DEBUG = process.env.DEBUG === "true";
 const REPOS = (process.env.REPOS || "").trim();
+// Opt-in: leave forks alone. The value can arrive as the string "true".
+const SKIP_FORKS = parseSkipForks(process.env.SKIP_FORKS);
 const LABELS_JSON_PATH = process.env.LABELS_JSON_PATH;
 const SUMMARY_FILE = process.env.GITHUB_STEP_SUMMARY;
 
@@ -56,7 +59,7 @@ function authHeaders() {
  * whether the token is an app installation token and what
  * permissions the installation was granted.
  */
-async function validateToken() {
+async function validateToken({ writeCheck = true } = {}) {
 	console.log("::group::🔑 Token diagnostics");
 
 	// ── 1. Rate-limit check ─────────────────────────────────────────────
@@ -87,6 +90,13 @@ async function validateToken() {
 		console.log(`Install    : ✅ Valid installation token — ${instBody.total_count ?? "unknown"} repos accessible`);
 	} else {
 		console.log(`Install    : ❌ GET /installation/repositories → ${instRes.status} (not an installation token?)`);
+	}
+
+	// With skip_forks on and the org's .github repo unreadable, the write check is skipped (nothing is written there).
+	if (!writeCheck) {
+		console.log("Label write: skipped (the org .github repo could not be read)");
+		console.log("::endgroup::");
+		return;
 	}
 
 	// ── 3. Targeted label write test ────────────────────────────────────
@@ -137,7 +147,47 @@ if (catalogProblems.length > 0) {
 	process.exit(1);
 }
 
-await validateToken();
+// Fail before any write: log the error, add a summary line, exit 1.
+function failForks(message) {
+	console.error(`::error title=Forks not allowed::${message}`);
+	summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${message}`);
+	process.exit(1);
+}
+
+// With skip_forks on, an explicit repos list that names a fork (or a repo that can't be read) fails here,
+// before validateToken() or any repo is written to. Reads only. A read that throws (network error) fails the same way.
+const explicitNames = parseRepoNames(REPOS);
+const explicitResolved = [];
+if (SKIP_FORKS && explicitNames.length > 0) {
+	for (const name of explicitNames) {
+		try {
+			const { status, body } = await api(`/repos/${ORG}/${name}`);
+			explicitResolved.push({ name, status, data: status === 200 ? body : null });
+		} catch (err) {
+			failForks(`skip_forks is on and ${ORG}/${name} could not be read: ${err.message}. No repo was changed.`);
+		}
+	}
+	const verdict = checkExplicitRepos(explicitResolved, SKIP_FORKS);
+	if (!verdict.ok) failForks(verdict.message);
+}
+
+// validateToken() writes a temporary label to the org's .github repo; with skip_forks on, make sure that repo isn't a fork first.
+// If it can't be read, only that diagnostic write is skipped.
+let runDiagnostic = true;
+if (SKIP_FORKS) {
+	let diag;
+	try {
+		diag = await api(`/repos/${ORG}/.github`);
+	} catch (err) {
+		failForks(`skip_forks is on and ${ORG}/.github could not be read: ${err.message}. No repo was changed.`);
+	}
+	const verdict = checkDiagnosticRepo({ status: diag.status, data: diag.status === 200 ? diag.body : null }, SKIP_FORKS, `${ORG}/.github`);
+	if (!verdict.ok) failForks(verdict.message);
+	runDiagnostic = verdict.diagnostic;
+	if (verdict.notice) console.log(`::notice::${verdict.notice}`);
+}
+
+await validateToken({ writeCheck: runDiagnostic });
 
 /**
  * Makes an authenticated GitHub API request.
@@ -429,20 +479,17 @@ let allRepos;
 // like `CLDMV/` or separators-only (`,`) can't leave an empty repo name — which
 // would make an invalid `GET /repos/${ORG}/` call or a misleading "scoped to 0
 // repos" no-op. If nothing resolves, fall back to the full-org sweep.
-const scoped = REPOS
-	? [
-			...new Set(
-				REPOS.split(/[\s,]+/)
-					.map((n) => n.replace(/^.*\//, "").trim())
-					.filter(Boolean)
-			)
-		]
-	: [];
+const scoped = explicitNames;
+let forksSkipped = [];
 if (scoped.length > 0) {
 	console.log(`🎯 Scoped sync to ${scoped.length} repo(s): ${scoped.join(", ")}`);
 	allRepos = [];
+	// Reuse the reads from the skip_forks pre-check when they were made.
+	const resolved = explicitResolved.length > 0 ? explicitResolved : null;
 	for (const name of scoped) {
-		const { status, body } = await api(`/repos/${ORG}/${name}`);
+		const { status, data: body } = resolved
+			? resolved.find((r) => r.name === name)
+			: await api(`/repos/${ORG}/${name}`).then((r) => ({ status: r.status, data: r.body }));
 		if (status !== 200) {
 			console.error(`⚠️  Skipping ${ORG}/${name}: GET /repos/${ORG}/${name} → ${status}`);
 			continue;
@@ -454,6 +501,7 @@ if (scoped.length > 0) {
 	if (REPOS) console.log(`ℹ️  repos input '${REPOS}' resolved to no repo names — falling back to the full-org sweep.`);
 	// Fetch all repos in the org, sort alphabetically
 	allRepos = (await paginate(`/orgs/${ORG}/repos`)).sort((a, b) => a.name.localeCompare(b.name));
+	({ kept: allRepos, forks: forksSkipped } = splitForks(allRepos, SKIP_FORKS));
 }
 console.log(`📦 Found ${allRepos.length} repositories`);
 
@@ -549,6 +597,13 @@ if (cleanRepos.length > 0) {
 	summary(`\n---\n\n## ✅ Already Up To Date (${cleanRepos.length})\n`);
 	for (const repo of cleanRepos) {
 		summary(`- ${repoLink(repo)}`);
+	}
+}
+
+if (forksSkipped.length > 0) {
+	summary(`\n---\n\n## 🍴 Forks skipped (${forksSkipped.length})\n`);
+	for (const name of forksSkipped) {
+		summary(`- ${repoLink(name)}`);
 	}
 }
 
