@@ -282,11 +282,14 @@ jobs:
                           elif [ "$fork_flag" = "true" ]; then
                               echo "::error::$entry is a fork. The org's tooling only runs on the org's own repos." >&2
                               fork_hits="${fork_hits}${entry} "
+                          elif [ "$fork_flag" != "false" ]; then
+                              echo "::error::Could not read $entry to check whether it is a fork: unexpected answer '${fork_flag}'" >&2
+                              fork_hits="${fork_hits}${entry} (unreadable) "
                           fi
                       done <<< "$list"
                       rm -f "$err_file"
                       if [ -n "$fork_hits" ]; then
-                          echo "::error::Nothing was run. Remove from the list: $fork_hits" >&2
+                          echo "::error::No other repo was bootstrapped. Remove these from the list: $fork_hits" >&2
                           exit 1
                       fi
                   fi
@@ -444,7 +447,7 @@ jobs:
     bootstrap-2:
         name: "🏗️ ${{ matrix.repo }}"
         needs: [plan, bootstrap-self, bootstrap]
-        if: always() && needs.bootstrap-self.result == 'success' && needs.plan.outputs.count_2 != '0'
+        if: always() && needs.plan.result == 'success' && needs.bootstrap-self.result == 'success' && needs.plan.outputs.count_2 != '0'
         runs-on: ubuntu-latest
         strategy:
             fail-fast: false
