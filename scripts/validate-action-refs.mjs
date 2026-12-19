@@ -2,7 +2,7 @@
 /**
  * @fileoverview Validator for GitHub Actions workflow / action references.
  *
- * Catches three classes of bug that `actionlint` and pure YAML parsing miss:
+ * Catches four classes of bug that `actionlint` and pure YAML parsing miss:
  *
  * 1. **Invalid local action inputs** — when a workflow or composite action
  *    uses another local action (under .github/actions/) and passes an input
@@ -18,17 +18,21 @@
  *    where `<path>` isn't on the v4 tag yet. This repo's own local-* runs
  *    take the reusable workflows from the pushed commit, but every `@v4`
  *    action inside them comes from the v4 tag, so a new action referenced
- *    `@v4` fails at job setup until a release moves v4 (#705). A commit-SHA
- *    pin is checked the same way, and gets a warning once the v4 tag has
- *    the path and takes every input the step passes, so it's switched back
- *    to `@v4`. Inputs are checked against the ref's copy too: one a reusable
- *    workflow's copy doesn't declare is an error (GitHub rejects the call),
- *    as is one a pinned action's copy lacks. Refs are read from
+ *    `@v4` fails at job setup until a release moves v4 (#705). That is a
+ *    warning: it clears once v4 is on the release commit and the failed jobs
+ *    are re-run. The same gap on the release-PR opener path (the two
+ *    workflow-*-release.yml entry points, their local-* callers and what they
+ *    reach) is an error, since the opener can't wait for a release. Inputs
+ *    are checked the same way against v4's copy. Refs are read from
  *    CLDMV/.github (origin when that's what origin is, else GitHub) into a
  *    scratch ref namespace that's deleted at the end of the run, Ctrl-C
- *    included; local tags and branches are never moved, and fetches
- *    are depth 1 only in a clone that's shallow already. See
- *    docs/conventions/new-internal-actions.md.
+ *    included; local tags and branches are never moved, and fetches are
+ *    depth 1 only in a clone that's shallow already.
+ *
+ * 4. **Pinned self-references** — CLDMV/.github references are always `@v4`
+ *    (or `./` from a local-* workflow). A commit SHA, a branch or another tag
+ *    is the `sha-pin` error, for any `uses:` of CLDMV/.github at any path
+ *    (the repo root included). See docs/conventions/new-internal-actions.md.
  *
  * Designed to run as a step in local-ci.yml. Exits 1 on any finding; writes
  * a per-finding section to $GITHUB_STEP_SUMMARY when running under Actions.
@@ -41,7 +45,7 @@
  * @module @cldmv/.github.scripts.validate-action-refs
  */
 
-import { readFileSync, existsSync, appendFileSync, openSync, writeSync, closeSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, appendFileSync, openSync, writeSync, closeSync, renameSync, rmSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -60,7 +64,7 @@ const REPO_ROOT = process.env.VALIDATE_ACTION_REFS_ROOT
 	? resolve(process.env.VALIDATE_ACTION_REFS_ROOT)
 	: resolve(import.meta.dirname, "..");
 const SELF_REPO = "CLDMV/.github"; // self-references resolve to local paths
-const PIN_NOTE = "docs/conventions/new-internal-actions.md";
+const NOTE_PATH = "docs/conventions/new-internal-actions.md";
 // The rolling major tag consumers use, e.g. v4 for 4.x.
 const RELEASE_TAG = `v${String(JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version).split(".")[0]}`;
 
@@ -88,7 +92,19 @@ function runChild(cmd, args, opts = {}) {
 
 /** List every workflow + action.yml file in the repo. */
 function listYamlFiles() {
-	const res = runChild("find", [`${REPO_ROOT}/.github/workflows`, `${REPO_ROOT}/.github/actions`, "-name", "*.yml", "-type", "f"]);
+	const res = runChild("find", [
+		`${REPO_ROOT}/.github/workflows`,
+		`${REPO_ROOT}/.github/actions`,
+		"(",
+		"-name",
+		"*.yml",
+		"-o",
+		"-name",
+		"*.yaml",
+		")",
+		"-type",
+		"f"
+	]);
 	if (!res.ok) throw new Error(`find failed: ${res.err}`);
 	return res.out.split("\n").filter(Boolean);
 }
@@ -104,8 +120,19 @@ const flowWith = []; // `with: { ... }` blocks the parser can't read
 function extractUsesBlocks(file, record = true, text = readFileSync(file, "utf8")) {
 	const lines = text.split("\n");
 	const blocks = [];
+	// Lines inside a block scalar (`run: |`, `>-`, ...) are text, not keys.
+	let blockIndent = -1;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
+		if (blockIndent >= 0) {
+			if (line.trim() === "" || line.match(/^(\s*)/)[1].length > blockIndent) continue;
+			blockIndent = -1;
+		}
+		const bm = line.match(/^(\s*)(-\s+)?(?:[\w.-]+|"[^"]*"|'[^']*'):\s*[|>][+-]?\d*\s*(?:#.*)?$/);
+		if (bm) {
+			blockIndent = bm[1].length + (bm[2] ?? "").length;
+			continue;
+		}
 		const m = line.match(/^(\s*)(-\s+)?uses:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
 		if (!m) continue;
 		// The step's keys sit where `uses:` starts, past any `- `.
@@ -148,6 +175,18 @@ function extractUsesBlocks(file, record = true, text = readFileSync(file, "utf8"
 	return blocks;
 }
 
+/** The ref of any `uses:` of CLDMV/.github at any path, the repo root included; null for anything else. */
+function otherSelfRef(uses) {
+	const m = uses.match(/^cldmv\/\.github(?:\/[\w./-]*)?@(.+)$/i);
+	return m ? m[1] : null;
+}
+
+/** The ref of a CLDMV/.github self-reference that isn't exactly the release tag, else null. */
+function pinnedSelfRef(uses, ref) {
+	const at = ref?.self ? ref.self.ref : otherSelfRef(uses);
+	return at !== null && at !== undefined && at !== RELEASE_TAG ? at : null;
+}
+
 /** Resolve a `uses:` ref to either a local action.yml path (if self-ref or relative) or { remote: { owner, repo, version } }. */
 function resolveRef(uses, _) {
 	// Self-repo absolute: CLDMV/.github/.github/actions/foo@v3
@@ -177,6 +216,8 @@ function resolveRef(uses, _) {
 	}
 	// Docker action: docker://...
 	if (uses.startsWith("docker://")) return null;
+	// Any other path in CLDMV/.github: nothing to resolve, the sha-pin check reads it.
+	if (otherSelfRef(uses) !== null) return null;
 	// Remote action: owner/repo@version (with optional subpath)
 	const remoteMatch = uses.match(/^([\w-]+)\/([\w.-]+)(?:\/[\w./-]+)?@(.+)$/);
 	if (remoteMatch) {
@@ -241,7 +282,6 @@ function remoteTagExists(owner, repo, version) {
 	return ls.ok && ls.out.length > 0;
 }
 
-const SHA_RE = /^[0-9a-f]{40}$/i;
 /** Run git in REPO_ROOT (see runChild). */
 const runGit = (args) => runChild("git", ["-C", REPO_ROOT, ...args]);
 const tryGit = (args) => {
@@ -385,13 +425,9 @@ const resolvedRefs = new Map();
 function resolveSelfRef(ref) {
 	if (resolvedRefs.has(ref)) return resolvedRefs.get(ref);
 	let result;
-	if (SHA_RE.test(ref)) {
-		result = haveCommit(ref);
-	} else {
-		const remote = remoteRef(ref);
-		if (!remote.sha) result = remote;
-		else result = haveCommit(remote.sha).sha ? { sha: remote.sha } : { error: true };
-	}
+	const remote = remoteRef(ref);
+	if (!remote.sha) result = remote;
+	else result = haveCommit(remote.sha).sha ? { sha: remote.sha } : { error: true };
 	resolvedRefs.set(ref, result);
 	return result;
 }
@@ -515,114 +551,6 @@ function triggersIn(text) {
  * file is only ever loaded from a tag together with what it calls, so its
  * @v4 references are checked against the working tree, which becomes v4.
  */
-/**
- * A pinned (or other non-v4) target runs from its own commit, but its own
- * `uses: CLDMV/.github/...@v4` lines still come from the v4 tag, just like a
- * `./` target's. Return the problems with those lines, read from the copy at
- * `commit`: { kind, fatal, text }. An inner @v4 target v4 doesn't have, an
- * input v4's copy doesn't declare (fatal for a reusable workflow, a warning
- * for an action), and an inner pin that doesn't resolve or lacks the path.
- * Further pins are followed (not @v4 targets, which are consistent with v4)
- * up to a few levels.
- */
-/** Where a pinned copy's @v4 references resolve: the v4 tag, or (for a pin in a file that only runs from a tag) the working tree, which becomes v4. */
-function releaseBase(sha) {
-	return { label: RELEASE_TAG, ok: Boolean(sha), has: (self) => commitHas(sha, self), inputs: (self) => inputsAt(sha, self) };
-}
-const TREE_BASE = {
-	label: "the working tree",
-	ok: true,
-	has: treeHas,
-	inputs: (self) =>
-		self.kind === "action"
-			? (declaredInputs(join(REPO_ROOT, self.path, "action.yml")) ?? new Set())
-			: (workflowInputsIn(readFileSync(join(REPO_ROOT, self.path), "utf8")) ?? new Set())
-};
-
-function nestedProblems(commit, self, base, seen = new Set(), depth = 0) {
-	const key = `${commit}:${self.path}`;
-	if (depth > 4 || seen.has(key)) return [];
-	seen.add(key);
-	const text = self.kind === "action" ? actionTextAt(commit, self) : tryGit(["show", `${commit}:${self.path}`]);
-	if (text === null) return [];
-	const problems = [];
-	for (const block of extractUsesBlocks(self.path, false, text)) {
-		const inner = resolveRef(block.uses);
-		const where = `${block.uses} (${self.path} L${block.line})`;
-		if (inner?.localWorkflow) {
-			// A ./ workflow call inside the pinned copy loads from the same commit,
-			// and its own @v4 references still come from the tag.
-			const local = { kind: "workflow", path: inner.localWorkflow };
-			if (!commitHas(commit, local)) {
-				problems.push({ kind: "nested-bad-pin", fatal: true, text: `${where}, which isn't a reusable workflow at ${commit.slice(0, 12)}` });
-				continue;
-			}
-			const declared = inputsAt(commit, local);
-			for (const name of Object.keys(block.inputs)) {
-				if (!declared.has(name))
-					problems.push({
-						kind: "nested-input-not-at-pinned-ref",
-						fatal: true,
-						text: `${where} with \`${name}:\`, which that copy doesn't declare`
-					});
-			}
-			problems.push(...nestedProblems(commit, local, base, seen, depth + 1));
-			continue;
-		}
-		if (!inner?.self) continue;
-		if (inner.self.ref === RELEASE_TAG) {
-			if (!base.ok) continue;
-			if (!base.has(inner.self)) {
-				problems.push({ kind: "nested-not-on-release-tag", fatal: true, text: `${where}, which isn't in ${base.label}` });
-				continue;
-			}
-			const declared = base.inputs(inner.self);
-			for (const name of Object.keys(block.inputs)) {
-				if (declared.has(name)) continue;
-				const workflow = inner.self.kind === "workflow";
-				problems.push({
-					kind: "nested-input-not-on-release-tag",
-					fatal: workflow,
-					text: `${where} with \`${name}:\`, which ${base.label === RELEASE_TAG ? `${RELEASE_TAG}'s copy` : base.label} doesn't declare${workflow ? ' (GitHub rejects the call, "Invalid input")' : " (ignored there)"}`
-				});
-			}
-			continue;
-		}
-		const pinned = resolveSelfRef(inner.self.ref);
-		if (pinned.sha && commitHas(pinned.sha, inner.self)) {
-			// The inner pin runs from its own commit: its inputs must be declared there.
-			const declared = inputsAt(pinned.sha, inner.self);
-			for (const name of Object.keys(block.inputs)) {
-				if (!declared.has(name))
-					problems.push({
-						kind: "nested-input-not-at-pinned-ref",
-						fatal: true,
-						text: `${where} with \`${name}:\`, which the copy at ${inner.self.ref} doesn't declare`
-					});
-			}
-			problems.push(...nestedProblems(pinned.sha, inner.self, base, seen, depth + 1));
-		} else if (pinned.error) {
-			// Unreadable: nothing past this pin could be checked, so it fails
-			// like any other unreadable ref (once per ref).
-			if (!fetchFailed.has(inner.self.ref)) {
-				fetchFailed.add(inner.self.ref);
-				problems.push({
-					kind: "fetch-failed",
-					fatal: true,
-					text: `${where}, whose ref couldn't be read from ${REMOTE}, so nothing at it was checked`
-				});
-			}
-		} else if (pinned.sha || pinned.missing) {
-			problems.push({
-				kind: "nested-bad-pin",
-				fatal: true,
-				text: `${where}, which ${pinned.missing ? "doesn't exist" : `doesn't have ${inner.self.path}`}`
-			});
-		}
-	}
-	return problems;
-}
-
 const RUNS_FROM_COMMIT = new Set();
 {
 	const queue = files.filter((file) => {
@@ -652,6 +580,98 @@ const RUNS_FROM_COMMIT = new Set();
 	}
 }
 
+/**
+ * The release-PR opener: `workflow-next-release.yml` and
+ * `workflow-hotfixes-release.yml` must run for anything to ship, so they can't
+ * wait for a release to heal them. The files below, the `local-*` callers of
+ * them, and everything those reach through `./`, are held to a stricter rule: a gap that is only a warning
+ * elsewhere is an error here.
+ */
+const OPENER_ENTRY_POINTS = [".github/workflows/workflow-next-release.yml", ".github/workflows/workflow-hotfixes-release.yml"];
+
+/** The files a `uses:` value leads to in the working tree through a `./` path. */
+function filesReachedBy(uses) {
+	if (!uses.startsWith("./")) return [];
+	const target = join(REPO_ROOT, uses.slice(2).replace(/\/+$/, ""));
+	if (/\.ya?ml$/.test(target)) return existsSync(target) ? [target] : [];
+	return ["action.yml", "action.yaml"].map((name) => join(target, name)).filter((file) => existsSync(file));
+}
+
+const OPENER_PATH = new Set();
+{
+	const queue = [];
+	for (const file of files) {
+		const rel = file.replace(REPO_ROOT + "/", "");
+		if (OPENER_ENTRY_POINTS.includes(rel)) {
+			queue.push(file);
+			continue;
+		}
+		if (!rel.startsWith(".github/workflows/local-")) continue;
+		try {
+			if (
+				extractUsesBlocks(file, false).some(({ uses }) =>
+					filesReachedBy(uses).some((f) => OPENER_ENTRY_POINTS.includes(f.replace(REPO_ROOT + "/", "")))
+				)
+			)
+				queue.push(file);
+		} catch {
+			// A file that doesn't parse is reported by the main loop.
+		}
+	}
+	while (queue.length) {
+		const file = queue.pop();
+		const rel = file.replace(REPO_ROOT + "/", "");
+		if (OPENER_PATH.has(rel)) continue;
+		OPENER_PATH.add(rel);
+		let blocks;
+		try {
+			blocks = extractUsesBlocks(file, false);
+		} catch {
+			continue;
+		}
+		for (const { uses } of blocks) queue.push(...filesReachedBy(uses));
+	}
+}
+
+const OWN_RUN_NOTE = `this repo's own run fails at job setup until a release moves ${RELEASE_TAG}; once ${RELEASE_TAG} is on the release commit, re-run the failed jobs. See ${NOTE_PATH}`;
+const OPENER_NOTE = `the release-PR opener can't wait for a release to heal it: ship the new action/input in an earlier release first, then reference it. See ${NOTE_PATH}`;
+/** A reference to something the release tag doesn't have yet: a warning, but an error on the release-PR opener path. */
+function releaseGap(rel, kind, line, message) {
+	const opener = OPENER_PATH.has(rel);
+	(opener ? findings : warnings).push({ kind, file: rel, line, message: `${message}; ${opener ? OPENER_NOTE : OWN_RUN_NOTE}` });
+}
+
+// Templates under examples/ are copied into consumers, so they get the
+// sha-pin check (and only that one).
+function listExampleFiles(dir) {
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) return listExampleFiles(full);
+		return /\.ya?ml$/.test(entry.name) ? [full] : [];
+	});
+}
+for (const file of listExampleFiles(join(REPO_ROOT, "examples"))) {
+	const rel = file.replace(REPO_ROOT + "/", "");
+	let blocks;
+	try {
+		blocks = extractUsesBlocks(file, false);
+	} catch {
+		continue;
+	}
+	for (const block of blocks) {
+		const ref = resolveRef(block.uses);
+		if (pinnedSelfRef(block.uses, ref) !== null) {
+			findings.push({
+				kind: "sha-pin",
+				file: rel,
+				line: block.line,
+				message: `\`uses: ${block.uses}\` — CLDMV/.github references are always @${RELEASE_TAG}; never pin a SHA, branch or other tag. See ${NOTE_PATH}`
+			});
+		}
+	}
+}
+
 for (const file of files) {
 	// Let a pending SIGINT/SIGTERM handler run.
 	await new Promise((done) => setImmediate(done));
@@ -665,11 +685,21 @@ for (const file of files) {
 	}
 	for (const block of blocks) {
 		const ref = resolveRef(block.uses, file);
+		// CLDMV/.github references are always @v4 (or ./ from a local-* workflow).
+		// Any other ref, a commit SHA, a branch or another tag, is an error.
+		if (pinnedSelfRef(block.uses, ref) !== null) {
+			findings.push({
+				kind: "sha-pin",
+				file: rel,
+				line: block.line,
+				message: `\`uses: ${block.uses}\` — CLDMV/.github references are always @${RELEASE_TAG} (or ./ from a local-* workflow); never pin a SHA, branch or other tag. See ${NOTE_PATH}`
+			});
+		}
 		if (!ref) continue;
 
 		// Self-reference: the path must exist at the ref it names. Needs a
 		// git checkout to read other commits; skipped (with a notice) without.
-		// A path the working tree doesn't have either is a typo, not a pin
+		// A path the working tree doesn't have either is a typo, not a ref
 		// question: missing-action covers actions; workflows get missing-workflow.
 		const inTree = ref.self && (ref.self.kind === "action" ? existsSync(ref.local) : treeHas(ref.self));
 		if (ref.self && !inTree && ref.self.kind === "workflow") {
@@ -724,7 +754,9 @@ for (const file of files) {
 				}
 			}
 		}
-		if (ref.self && inTree && IN_GIT && (fromCommit || ref.self.ref !== RELEASE_TAG)) {
+		// A @v4 reference in a file this repo's own runs take from the pushed
+		// commit is read against the v4 tag, which is the last release.
+		if (ref.self && inTree && IN_GIT && fromCommit && ref.self.ref === RELEASE_TAG) {
 			const { ref: at, path: target } = ref.self;
 			const resolved = resolveSelfRef(at);
 			if (resolved.error) {
@@ -746,107 +778,53 @@ for (const file of files) {
 					message: `\`uses: ${block.uses}\` names ${at}, which isn't a tag, branch or commit in ${SELF_REPO}`
 				});
 			} else if (!commitHas(resolved.sha, ref.self)) {
-				let kind = "not-at-ref";
-				let message = `\`uses: ${block.uses}\` — ${target} isn't at ${at}`;
-				if (SHA_RE.test(at)) {
-					kind = "not-at-pinned-ref";
-					message = `\`uses: ${block.uses}\` — ${target} isn't in commit ${at.slice(0, 12)}. Pin a commit that has it. See ${PIN_NOTE}`;
-				} else if (at === RELEASE_TAG) {
-					kind = "not-on-release-tag";
-					message = `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet, so this repo's own runs fail at job setup until a release moves ${at}. Pin it to a next commit SHA that has it, and switch back to @${at} after the release. See ${PIN_NOTE}`;
-				}
-				findings.push({ kind, file: rel, line: block.line, message });
+				releaseGap(rel, "not-on-release-tag", block.line, `\`uses: ${block.uses}\` — ${target} isn't on ${at} yet`);
 			} else {
-				// The ref's copy is what runs get. An input only the working tree
+				// The v4 copy is what runs get. An input only the working tree
 				// declares is ignored by an action (GitHub warns "Unexpected
-				// input") and rejected by a reusable workflow ("Invalid input"),
-				// which fails the run. A @v4 action gets a warning (the release
-				// fixes it); a pin, or any reusable workflow, gets an error.
+				// input") and rejected by a reusable workflow ("Invalid input").
 				const atRef = inputsAt(resolved.sha, ref.self);
 				const workflow = ref.self.kind === "workflow";
-				const pinned = SHA_RE.test(at);
 				const inTreeInputs = workflow
 					? (workflowInputsIn(readFileSync(join(REPO_ROOT, ref.self.path), "utf8")) ?? new Set())
 					: declaredInputs(ref.local);
-				const shown = pinned ? at.slice(0, 12) : at;
 				const what = workflow ? "reusable workflow" : "action";
 				for (const [name, inpLine] of Object.entries(block.inputs)) {
 					if (atRef.has(name)) {
-						// Still on the ref but dropped from the working tree: once a
-						// release moves the ref, GitHub rejects the call.
-						if (workflow && at === RELEASE_TAG && !inTreeInputs.has(name)) {
+						// Still on v4 but dropped from the working tree: once a
+						// release moves v4, GitHub rejects the call.
+						if (workflow && !inTreeInputs.has(name)) {
 							findings.push({
 								kind: "invalid-input",
 								file: rel,
 								line: inpLine,
-								message: `\`${name}:\` passed to \`uses: ${block.uses}\` is no longer an input of that reusable workflow here, so GitHub rejects the call once a release moves ${at}`
+								message: `\`${name}:\` passed to \`uses: ${block.uses}\` is no longer an input of that reusable workflow here, so the call breaks once a release moves ${at}. Drop the input from the call or restore it in the reusable`
 							});
 						}
 						continue;
 					}
 					if (!inTreeInputs.has(name)) {
 						// Declared nowhere: a typo. Actions get invalid-input from the
-						// working-tree check below, except pins, which skip it.
-						if (workflow || at !== RELEASE_TAG) {
+						// working-tree check below.
+						if (workflow) {
 							findings.push({
 								kind: "invalid-input",
 								file: rel,
 								line: inpLine,
-								message: `\`${name}:\` passed to \`uses: ${block.uses}\` but the ${what} at ${shown} only declares: ${[...atRef].sort().join(", ") || "(no inputs)"}`
+								message: `\`${name}:\` passed to \`uses: ${block.uses}\` but the ${what} at ${at} only declares: ${[...atRef].sort().join(", ") || "(no inputs)"}`
 							});
 						}
 						continue;
 					}
-					// The working tree declares it, the ref's copy doesn't. A reusable
-					// workflow rejects the call ("Invalid input"); an action ignores the
-					// input. A @v4 action gets a warning (the release fixes it); a pin,
-					// another ref or any reusable workflow gets an error.
-					const fatal = workflow || at !== RELEASE_TAG;
-					let message;
-					if (workflow) {
-						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't an input of the ${what} at ${shown}, so GitHub rejects the call ("Invalid input"). ${at === RELEASE_TAG ? `Pin a next commit SHA that has it until a release moves ${at}.` : "Pin a commit that has it."} See ${PIN_NOTE}`;
-					} else if (fatal) {
-						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by the ${what} at ${shown}, so every run that uses that copy ignores it. Pin a commit that has it. See ${PIN_NOTE}`;
-					} else {
-						message = `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the ${what}, so this repo's own runs ignore it until a release moves ${at}. Pin a next commit SHA that has it if those runs need it. See ${PIN_NOTE}`;
-					}
-					(fatal ? findings : warnings).push({ kind: fatal ? "input-not-at-ref" : "input-not-on-ref", file: rel, line: inpLine, message });
-				}
-				// A pin's inputs were checked against the pinned copy above, so the
-				// working-tree check below would only contradict it.
-				if (at !== RELEASE_TAG) block.inputsChecked = true;
-			}
-			if (resolved.sha && at !== RELEASE_TAG && commitHas(resolved.sha, ref.self)) {
-				// From this repo's own runs the pinned copy's @v4 references hit the
-				// v4 tag; from a tag-only file they hit the release that ships this
-				// working tree.
-				const base = fromCommit ? releaseBase(resolveSelfRef(RELEASE_TAG).sha) : TREE_BASE;
-				for (const problem of nestedProblems(resolved.sha, ref.self, base)) {
-					(problem.fatal ? findings : warnings).push({
-						kind: problem.kind,
-						file: rel,
-						line: block.line,
-						message: `\`uses: ${block.uses}\` — the pinned copy references ${problem.text}, so ${fromCommit ? "this repo's own runs" : "runs from the next release"} ${problem.fatal ? "fail there" : "ignore it there"}. Fix that reference in the pinned commit and re-pin. See ${PIN_NOTE}`
-					});
-				}
-			}
-			if (resolved.sha && SHA_RE.test(at) && commitHas(resolved.sha, ref.self)) {
-				const release = resolveSelfRef(RELEASE_TAG);
-				// Only once v4's copy also takes every input this step passes;
-				// flipping earlier would drop an input from this repo's own runs.
-				const releaseInputs = release.sha ? inputsAt(release.sha, ref.self) : null;
-				const inputsOnRelease = !releaseInputs || Object.keys(block.inputs).every((name) => releaseInputs.has(name));
-				if (release.sha && commitHas(release.sha, ref.self) && inputsOnRelease) {
-					// Same content at the pin and on v4 means nothing is lost by flipping.
-					const same = tryGit(["rev-parse", `${resolved.sha}:${target}`]) === tryGit(["rev-parse", `${release.sha}:${target}`]);
-					warnings.push({
-						kind: "pin-on-release-tag",
-						file: rel,
-						line: block.line,
-						message: same
-							? `\`uses: ${block.uses}\` — ${target} on ${RELEASE_TAG} is the same as at the pin now, so switch this pin back to @${RELEASE_TAG}. See ${PIN_NOTE}`
-							: `\`uses: ${block.uses}\` — ${target} is on ${RELEASE_TAG} now but differs from the pinned copy. Switch back to @${RELEASE_TAG} once ${RELEASE_TAG} has what you pinned for. See ${PIN_NOTE}`
-					});
+					// The working tree declares it, v4's copy doesn't.
+					releaseGap(
+						rel,
+						workflow ? "input-not-at-ref" : "input-not-on-ref",
+						inpLine,
+						workflow
+							? `\`${name}:\` passed to \`uses: ${block.uses}\` isn't an input of the ${what} at ${at}, so GitHub rejects the call ("Invalid input")`
+							: `\`${name}:\` passed to \`uses: ${block.uses}\` isn't declared by ${at}'s copy of the ${what}, so it is ignored`
+					);
 				}
 			}
 		}
@@ -864,7 +842,7 @@ for (const file of files) {
 				continue;
 			}
 			for (const [name, inpLine] of Object.entries(block.inputs)) {
-				if (!block.inputsChecked && !declared.has(name)) {
+				if (!declared.has(name)) {
 					findings.push({
 						kind: "invalid-input",
 						file: rel,

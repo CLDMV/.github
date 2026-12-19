@@ -28,4 +28,4 @@ The check compares manifest fields; it does not run `npm pack`.
 
 ## Rollout note
 
-The classifier lives in the existing `check-release-commit` action and the label logic in the existing `create-release-pr` / `update-release-pr` actions, all of which `workflow-next-release.yml` and `workflow-hotfixes-release.yml` already reference at `@v4`. No new action is referenced from a release-opener workflow, so no pin-then-flip is needed. Callers of `workflow-release-merge.yml` pick up the hold with the next `@v4` roll.
+The classifier lives in the existing `check-release-commit` action and the label logic in the existing `create-release-pr` / `update-release-pr` actions, all of which `workflow-next-release.yml` and `workflow-hotfixes-release.yml` already reference at `@v4`. The release-PR opener never references a new action or input in the same change that adds it, as [new-internal-actions.md](new-internal-actions.md) requires, and nothing here does. Callers of `workflow-release-merge.yml` pick up the hold with the next `@v4` roll.
