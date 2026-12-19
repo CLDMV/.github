@@ -18,7 +18,7 @@
 #   - security toggles (Dependabot alerts + security updates, secret
 #     scanning + push protection, private vulnerability reporting)
 #   - the four rulesets installed: master, next, hotfixes and branch naming (overwrite-with-warn for divergences)
-#   - the repo's `branch-model` org custom property (skips legacy/custom
+#   - the repo's `branch-model` org custom property (skips legacy/custom/fork
 #     repos unless `force` is set)
 #
 # Idempotent. Default `dry_run: true`.
@@ -59,7 +59,7 @@ on:
                 required: false
                 default: ""
             branch_model:
-                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow (bootstrap skips these unless forced), none = no release flow."
+                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow, fork = a fork of an upstream repo (bootstrap skips legacy / custom / fork unless forced — v4 rulesets on a fork would be wrong), none = no release flow. `fork` is not a choice here — it is set through the org custom property or the backfill, not this dropdown."
                 type: choice
                 required: false
                 default: "v4"
@@ -70,7 +70,7 @@ on:
                     - "custom"
                     - "none"
             force:
-                description: "Bootstrap even when the repo's branch-model is legacy or custom. Those repos run their own flow, which the v4 rulesets and settings would break."
+                description: "Bootstrap even when the repo's branch-model is legacy, custom or fork. Those repos run their own flow (a fork tracks its upstream's), which the v4 rulesets and settings would break."
                 type: boolean
                 required: false
                 default: false

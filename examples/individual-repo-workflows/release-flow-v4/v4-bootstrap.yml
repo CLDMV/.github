@@ -37,9 +37,10 @@
 #     property defined on the org; without either the run warns and carries
 #     on.
 #
-# Repos whose `branch-model` is `legacy` or `custom` are skipped entirely
-# (they run their own flow, which these rulesets and settings would break).
-# Set `force` to bootstrap one anyway.
+# Repos whose `branch-model` is `legacy`, `custom` or `fork` are skipped
+# entirely (they run their own flow — a fork tracks its upstream's — which
+# these rulesets and settings would break). Set `force` to bootstrap one
+# anyway.
 #
 # What is NOT applied (GitHub doesn't expose it via REST / GraphQL / gh CLI
 # — confirmed against community/community#188598; the bootstrap surfaces
@@ -89,7 +90,7 @@ on:
                 required: false
                 default: ""
             branch_model:
-                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow (bootstrap skips these unless forced), none = no release flow."
+                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow, fork = a fork of an upstream repo (bootstrap skips legacy / custom / fork unless forced — v4 rulesets on a fork would be wrong), none = no release flow. `fork` is not a choice here — it is set through the org custom property or the backfill, not this dropdown."
                 type: choice
                 required: false
                 default: "v4"
@@ -100,7 +101,7 @@ on:
                     - "custom"
                     - "none"
             force:
-                description: "Bootstrap even when the repo's branch-model is legacy or custom. Those repos run their own flow, which the v4 rulesets and settings would break."
+                description: "Bootstrap even when the repo's branch-model is legacy, custom or fork. Those repos run their own flow (a fork tracks its upstream's), which the v4 rulesets and settings would break."
                 type: boolean
                 required: false
                 default: false

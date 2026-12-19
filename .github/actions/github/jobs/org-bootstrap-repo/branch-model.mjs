@@ -1,7 +1,8 @@
 /**
  * @fileoverview `branch-model` org custom property helpers for org-bootstrap-repo.
  * The property records where a repo's work lands (`v4` → next, `dev-trunk` → dev,
- * `legacy` / `custom` → their own flow, `none` → no release flow). Kept separate
+ * `legacy` / `custom` → their own flow, `fork` → a fork of an upstream repo,
+ * `none` → no release flow). Kept separate
  * from action.mjs (which runs main() on import) so it can be unit-tested with a
  * fake `api` function.
  *
@@ -9,9 +10,9 @@
  */
 
 export const BRANCH_MODEL_PROPERTY = "branch-model";
-export const BRANCH_MODELS = ["v4", "dev-trunk", "legacy", "custom", "none"];
-/** Models whose own flow the v4 rulesets and settings would break. */
-export const PROTECTED_MODELS = ["legacy", "custom"];
+export const BRANCH_MODELS = ["v4", "dev-trunk", "legacy", "custom", "fork", "none"];
+/** Models whose own flow (or upstream's, for a fork) the v4 rulesets and settings would break. */
+export const PROTECTED_MODELS = ["legacy", "custom", "fork"];
 
 /**
  * Validate the `branch_model` input. Empty means "leave the property alone".
@@ -56,12 +57,29 @@ export async function readBranchModel(call, owner, repo) {
 export function branchModelSkipReason({ current, requested, force }) {
 	if (force) return "";
 	if (current && PROTECTED_MODELS.includes(current)) {
-		return `branch-model is \`${current}\` — its own flow would break under the v4 baseline (re-run with force to override)`;
+		return `branch-model is \`${current}\` — the v4 baseline isn't right for it (re-run with force to override)`;
 	}
 	if (requested && PROTECTED_MODELS.includes(requested)) {
-		return `requested branch_model \`${requested}\` keeps its own flow — set the property in the org settings or the backfill, or re-run with force`;
+		return `requested branch_model \`${requested}\` doesn't use the v4 baseline — set the property in the org settings or the backfill, or re-run with force`;
 	}
 	return "";
+}
+
+/**
+ * Warning for a forced run that overrides a protected branch model. Fires
+ * when EITHER the current OR the requested value is protected, so a
+ * protected requested value with an unset current value is still surfaced.
+ *
+ * @param {{ current: string|null, requested: string }} opts
+ * @returns {string} The warning message, or "" when nothing is protected.
+ */
+export function branchModelForceWarning({ current, requested }) {
+	const sides = [
+		PROTECTED_MODELS.includes(current) ? `current \`${current}\`` : null,
+		PROTECTED_MODELS.includes(requested) ? `requested \`${requested}\`` : null
+	].filter(Boolean);
+	const verb = sides.length > 1 ? "are" : "is";
+	return sides.length > 0 ? `branch-model ${sides.join(" and ")} ${verb} protected with force set — applying the v4 baseline anyway` : "";
 }
 
 /**
