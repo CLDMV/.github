@@ -50,6 +50,8 @@
  *   - a feature-branch push whose compare fails against both the PR base and
  *     the default branch;
  *   - a compare that lists 300 files, the API's cap (the list may be cut short);
+ *   - a PR-files listing that may be cut short — paginate ran out of rate
+ *     limit partway through, or it reached the API's 3,000-file cap;
  *   - a compare API failure — `404 No common ancestor` when the pushed ref's
  *     history was rewritten (e.g. a new root commit force-pushed over the old
  *     tip), `404 Not Found` when `before` no longer exists, or any other error;
@@ -168,6 +170,13 @@ const FIXED_TEST_EXCLUDE_PATHS = ".github/workflows/**";
 const COMPARE_FILE_CAP = 300;
 
 /**
+ * The PR-files API (`GET /pulls/{n}/files`) lists at most 3,000 files. A
+ * listing that reaches the cap may be truncated, so it can't prove the
+ * change is docs-only or skippable — same reasoning as the compare cap.
+ */
+const PR_FILES_CAP = 3000;
+
+/**
  * Pick the branch a pushed branch's PR will target, mirroring feature-pr.yml.
  * Returns null for integration branches, whose push is diffed against `before`.
  *
@@ -237,7 +246,26 @@ async function collectChangedFiles({ token, owner, repo }) {
 		const prNumber = event.pull_request?.number ?? event.number;
 		if (!prNumber) return { files: null, reason: "pull_request event without PR number" };
 		try {
-			const { items } = await paginate(`/pulls/${prNumber}/files`, { token, owner, repo });
+			const { items, rateLimitedOut } = await paginate(`/pulls/${prNumber}/files`, { token, owner, repo });
+			// A listing that was cut short can't prove the change is docs-only
+			// or skippable — run the full CI, like the compare cap. paginate
+			// hands back a PARTIAL list when the rate limit dips below its
+			// floor mid-walk, and GitHub's API stops at 3,000 files even when
+			// asked for more.
+			if (rateLimitedOut) {
+				return {
+					files: null,
+					fallback: true,
+					reason: `PR #${prNumber} file listing was cut short by the rate limit (${items.length} entries collected)`
+				};
+			}
+			if (items.length >= PR_FILES_CAP) {
+				return {
+					files: null,
+					fallback: true,
+					reason: `PR #${prNumber} lists ${items.length} files, the API's cap, so the list may be truncated`
+				};
+			}
 			return { files: [...new Set(items.flatMap(entryPaths))], reason: `PR #${prNumber}` };
 		} catch (error) {
 			return { files: null, fallback: true, reason: `listing PR #${prNumber} files failed (${error.message})` };

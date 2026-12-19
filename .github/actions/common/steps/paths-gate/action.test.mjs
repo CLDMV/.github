@@ -45,11 +45,11 @@ fs.writeFileSync(
 	mockPath,
 	`const routes = JSON.parse(process.env.MOCK_ROUTES || "{}");
 globalThis.fetch = async (url) => {
-	for (const [needle, { status, body }] of Object.entries(routes)) {
+	for (const [needle, { status, body, headers }] of Object.entries(routes)) {
 		if (String(url).includes(needle)) {
 			return new Response(typeof body === "string" ? body : JSON.stringify(body), {
 				status,
-				headers: { "content-type": "application/json" }
+				headers: { "content-type": "application/json", ...(headers || {}) }
 			});
 		}
 	}
@@ -371,6 +371,67 @@ try {
 	eq(r.status, 0, "PR files failure exits 0");
 	eq(r.docsOnly, "false", "PR files failure → docs_only=false");
 	eq(r.notices.length, 1, "PR files failure emits a ::notice::");
+
+	console.log("pull_request — renames are judged by BOTH paths there too (#723):");
+	// The PR-files branch builds its file list separately from the compare
+	// branch, so it needs its own rename coverage: judging only the new path
+	// would let `git mv src/x.mjs tools/` skip the tests while every importer
+	// of the old path breaks.
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "pull_request",
+			event: { number: 9, pull_request: { number: 9 } },
+			routes: { "/pulls/9/files": { status: 200, body: [{ filename: "tools/x.mjs", previous_filename: "src/x.mjs" }] } }
+		}
+	);
+	eq(r.testSkip, "false", "a PR-files rename src/** → tools/** runs the tests (the old path is not skippable)");
+	eq(r.docsOnly, "false", "a PR-files rename out of source is not docs_only");
+
+	console.log("pull_request — a truncated file listing falls back to full CI:");
+	// Two shapes arrive truncated: paginate aborts mid-listing when the rate
+	// limit dips below its floor (handing back a partial list), and GitHub's
+	// PR-files API stops at 3,000 entries. Either way the list can't prove
+	// the change is docs-only or skippable, so the gate runs the full CI —
+	// the same trust rule as the compare cap.
+	const hundredDocs = () => Array.from({ length: 100 }, (_, i) => ({ filename: `docs/p-${i}.md` }));
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "pull_request",
+			event: { number: 11, pull_request: { number: 11 } },
+			routes: { "/pulls/11/files": { status: 200, body: hundredDocs(), headers: { "x-ratelimit-remaining": "5" } } }
+		}
+	);
+	eq(r.status, 0, "a rate-limited partial listing exits 0");
+	eq(r.docsOnly, "false", "a rate-limited partial listing → docs_only=false (the list is cut short)");
+	eq(r.testSkip, "false", "a rate-limited partial listing → test_skip=false");
+	eq(/rate limit/.test(r.notices[0] || ""), true, "notice names the rate-limit cut-off");
+
+	// Exactly 3,000 entries: pages 1..30 return full pages of 100, page 31
+	// returns nothing (the API's cap). The page routes are seeded in
+	// DESCENDING order because the mock matches by substring — `page=2` is a
+	// prefix of `page=21` — so the exact page's needle must be tested first.
+	const capRoutes = {};
+	for (let page = 30; page >= 1; page--) {
+		capRoutes[`/pulls/12/files?per_page=100&page=${page}`] = {
+			status: 200,
+			body: Array.from({ length: 100 }, (_, i) => ({ filename: `docs/p${page}-${i}.md` }))
+		};
+	}
+	capRoutes["/pulls/12/files"] = { status: 200, body: [] };
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "pull_request",
+			event: { number: 12, pull_request: { number: 12 } },
+			routes: capRoutes
+		}
+	);
+	eq(r.status, 0, "a 3,000-entry PR listing exits 0");
+	eq(r.docsOnly, "false", "a 3,000-entry PR listing (the API cap) → docs_only=false");
+	eq(r.testSkip, "false", "a 3,000-entry PR listing → test_skip=false");
+	eq(/cap/.test(r.notices[0] || ""), true, "notice names the file cap");
 
 	console.log("no diff context (unchanged):");
 	r = run({ eventName: "workflow_dispatch", event: {} });
