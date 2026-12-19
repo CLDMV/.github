@@ -8,22 +8,23 @@ By default the CI test suite runs against `src/`, before the build, with `NODE_E
 
 In the build-and-test job, `test_target: dist` changes the step order:
 
-| Step                             | src mode (default) | dist mode                                                |
-| -------------------------------- | ------------------ | -------------------------------------------------------- |
-| install, restore build cache     | same               | same                                                     |
-| tests                            | before the build   | —                                                        |
-| build, save build cache          | after the tests    | before the tests                                         |
-| hide `src/`                      | —                  | `src/` moves to `$RUNNER_TEMP`                           |
-| tests                            | —                  | `test_command` (or `dist_test_command`)                  |
-| restore `src/`                   | —                  | `src/` moves back, `if: always()` — even on a failed run |
-| clean + rebuild the build output | —                  | the output dirs are wiped and `build_command` runs again |
-| satellites, pack, upload         | same               | same                                                     |
+| Step                         | src mode (default) | dist mode                                                       |
+| ---------------------------- | ------------------ | --------------------------------------------------------------- |
+| install, restore build cache | same               | same                                                            |
+| tests                        | before the build   | —                                                               |
+| build, save build cache      | after the tests    | before the tests                                                |
+| snapshot the build output    | —                  | `dist/` `lib/` `build/` `dist-packages/` copy to `$RUNNER_TEMP` |
+| hide `src/`                  | —                  | `src/` moves to `$RUNNER_TEMP`                                  |
+| tests                        | —                  | `test_command` (or `dist_test_command`)                         |
+| restore `src/`               | —                  | `src/` moves back, `if: always()` — even on a failed run        |
+| restore the build output     | —                  | the snapshot replaces the test-touched dirs, success only       |
+| satellites, pack, upload     | same               | same                                                            |
 
-The build cache is saved before `src/` is hidden. The save reuses the key the restore step already computed, so the ordering is not about the key — it matters when `build_cache_paths` themselves live under `src/`: the save must run while those paths still exist. The restore step runs `always()`, so a failed test run still hands the checkout back intact for the later steps.
+The build cache is saved before `src/` is hidden. The save reuses the key the restore step already computed, so the ordering is not about the key — it matters when `build_cache_paths` themselves live under `src/`: the save must run while those paths still exist. The `src/` restore step runs `always()`, so a failed test run still hands the checkout back intact for the later steps. The build-output restore does not: it runs only when the tests succeeded, since a failed or cancelled run has nothing left to protect.
 
 The hide step assumes the fleet `src/` convention: it hides `src/` in a single-package checkout. A repo whose source lives somewhere else gets a `::warning::` instead, and its dist run effectively tests the full tree.
 
-A dist-mode test run sits between the build and `npm pack` / the artifact upload, so the build output is wiped and rebuilt after the tests: a test that writes a fixture, snapshot or temp file under `dist/` (or `lib/`, `build/`, `dist-packages/`) would otherwise ship to npm, since the pack-time build runs over the existing output without clearing it and publishing uploads this tree as built. The rebuild is the build command on a clean tree, so what gets packed and uploaded is exactly what a fresh build produces.
+A dist-mode test run sits between the build and `npm pack` / the artifact upload, so a test that writes a fixture, snapshot or temp file under `dist/` (or `lib/`, `build/`, `dist-packages/`) would otherwise ship to npm: publishing uploads the pack-time tree as built. Instead of wiping and rebuilding, the composite snapshots the build output to `$RUNNER_TEMP` right after the build — before `src/` is hidden, as a copy, so the dirs stay in place while the tests run against them — and restores it after the tests. What gets packed and uploaded is byte-identical to the first build: no second build, so an incremental build (one whose `.tsbuildinfo` sits outside the output) cannot end up shipping nothing, and no wipe, so committed files under `lib/` or `build/` — a hand-written CJS `lib/`, an electron-builder `build/` — survive dist mode, because they are part of the snapshot. Tests still cannot corrupt what ships: the restore discards whatever they wrote into the output. The restore fails the job if a snapshotted directory is missing afterwards, so a partial restore can never reach pack.
 
 ## The test environment
 

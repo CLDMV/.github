@@ -2,8 +2,9 @@
  * @fileoverview Static check: the opt-in dist test run (`test_target: dist`,
  * docs/conventions/dist-tests.md) is wired end to end and ordered correctly.
  * The composite's dist-mode sequence must run the build and the cache save
- * before src/ is hidden, then tests, then an always() restore of src/, then a
- * clean rebuild of the build output before the satellites and pack; no
+ * before src/ is hidden, snapshot the build output before src/ is hidden,
+ * then tests, then an always() restore of src/, then a restore of the
+ * post-build snapshot (success only) before the satellites and pack; no
  * NODE_ENV / --conditions injection reaches the dist run; and every hop
  * (workflow-ci, reusable-build-and-test, workflow-publish, the extra-os legs)
  * forwards both inputs.
@@ -101,42 +102,51 @@ ok(
 const indexOf = (name) => steps.findIndex((step) => step.includes(`- name: ${name}`));
 const preTests = indexOf("Run pre-build tests");
 const saveCache = indexOf("Save build cache");
+const snapshot = indexOf("Snapshot the build output for pack");
 const hide = indexOf("Hide src for the dist test run");
 const warn = indexOf("Warn on a hard-coded dev condition");
 const postTests = indexOf("Run tests against dist");
 const restore = indexOf("Restore src after the dist test run");
-const clean = indexOf("Clean the build output for pack");
-const rebuild = indexOf("Rebuild the build output for pack");
+const restoreOutput = indexOf("Restore the build output for pack");
 const satellites = indexOf("Build satellite packages");
 
 ok(
 	"every dist-mode step exists",
-	[preTests, saveCache, hide, warn, postTests, restore, clean, rebuild, satellites].every((index) => index !== -1)
+	[preTests, saveCache, snapshot, hide, warn, postTests, restore, restoreOutput, satellites].every((index) => index !== -1)
 );
 ok("pre-build tests run before the build (src order unchanged)", preTests < saveCache);
-ok("dist mode: the cache save comes before src/ is hidden", saveCache !== -1 && saveCache < hide);
+ok("dist mode: the cache save comes before the snapshot", saveCache !== -1 && saveCache < snapshot);
+ok("dist mode: the snapshot comes before src/ is hidden", snapshot !== -1 && snapshot < hide);
 ok("dist mode: src/ is hidden before the tests", hide < postTests);
 ok("dist mode: the dev-condition warning comes before the tests", warn < postTests);
 ok("dist mode: the tests come before the src/ restore", postTests < restore);
 ok("dist mode: src/ is restored before the satellites run", restore < satellites);
 ok(
-	"dist mode: the build output is cleaned and rebuilt after the restore and before the satellites",
-	restore < clean && clean < rebuild && rebuild < satellites
+	"dist mode: the build output is restored from the snapshot after the src/ restore and before the satellites",
+	restore < restoreOutput && restoreOutput < satellites
 );
 ok(
-	"the clean step removes the published build output dirs",
-	Boolean(steps[clean] && steps[clean].includes("rm -rf dist lib build dist-packages"))
+	"the snapshot copies the published build output dirs",
+	Boolean(steps[snapshot] && steps[snapshot].includes("for dir in dist lib build dist-packages") && steps[snapshot].includes("cp -a")),
+	steps[snapshot]
 );
-ok("the rebuild reruns the build command", withValue(steps[rebuild], "build-command") === "${{ inputs.build-command }}");
+ok("the snapshot records what it copied", Boolean(steps[snapshot] && steps[snapshot].includes('"$snapshot/dirs.list"')));
 ok(
-	"the rebuild runs with environment production (as the original Build package step does)",
-	withValue(steps[rebuild], "environment") === "production",
-	withValue(steps[rebuild], "environment")
+	"the restore replaces the test-touched output with the snapshot",
+	Boolean(
+		steps[restoreOutput] && steps[restoreOutput].includes('rm -rf "$dir"') && steps[restoreOutput].includes('cp -a "$snapshot/$dir" "$dir"')
+	),
+	steps[restoreOutput]
 );
 ok(
-	"the rebuild is gated on dist mode like the other dist steps",
-	stepIf(steps[rebuild]) === "steps.test-target.outputs.target == 'dist'",
-	stepIf(steps[rebuild])
+	"the restore fails when a snapshotted dir is missing after the restore",
+	Boolean(steps[restoreOutput] && steps[restoreOutput].includes("was snapshotted but is missing")),
+	steps[restoreOutput]
+);
+ok(
+	"the restore is gated on dist mode and success only (no always(), unlike the src/ restore)",
+	stepIf(steps[restoreOutput]) === "steps.test-target.outputs.target == 'dist'",
+	stepIf(steps[restoreOutput])
 );
 
 const preTestsStep = steps[preTests];

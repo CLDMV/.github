@@ -370,10 +370,40 @@ runs:
     # save, against the built output only. The cache save sits here because it
     # writes under the key the restore step already computed — the ordering is
     # not about the key; it only matters when build-cache-paths themselves
-    # live under src/, which must still exist when the save runs. src/ is
-    # moved to $RUNNER_TEMP for the test step and restored afterwards, always
-    # — even when the tests fail — so the later steps (rebuild, satellites,
-    # pack) see the checkout intact.
+    # live under src/, which must still exist when the save runs. The build
+    # output is snapshotted before src/ is hidden, src/ is moved to
+    # $RUNNER_TEMP for the test step and restored afterwards, always — even
+    # when the tests fail — and the snapshot is restored before the later
+    # steps (satellites, pack) see the tree.
+
+    # The dist tests run between the build and npm pack / the artifact upload,
+    # so a test that writes a fixture, snapshot or temp file under the build
+    # output would ship to npm: the pack-time tree is uploaded as built. Copy
+    # the output dirs to $RUNNER_TEMP right after the build, while they are
+    # exactly what the build produced — the restore (after the tests) puts
+    # that byte-identical copy back, so no second build is needed (an
+    # incremental build would emit nothing over a wiped tree) and no wipe
+    # happens (committed files under lib/ or build/ — a hand-written CJS
+    # lib/, an electron-builder build/ — are part of the snapshot and
+    # survive). The copy leaves the dirs in place during the tests, so a
+    # dist run that imports the built output still finds it.
+    - name: Snapshot the build output for pack
+      if: steps.test-target.outputs.target == 'dist'
+      shell: bash
+      run: |
+        snapshot="$RUNNER_TEMP/build-output-snapshot"
+        mkdir -p "$snapshot"
+        : > "$snapshot/dirs.list"
+        for dir in dist lib build dist-packages; do
+          if [ -e "$dir" ]; then
+            cp -a "$dir" "$snapshot/$dir"
+            echo "$dir" >> "$snapshot/dirs.list"
+            echo "Snapshotted $dir/ to \$RUNNER_TEMP."
+          else
+            echo "No $dir/ to snapshot."
+          fi
+        done
+
     - name: Hide src for the dist test run
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
@@ -433,26 +463,39 @@ runs:
           echo "Restored src/ after the dist test run."
         fi
 
-    # A dist-mode test run sits between the build and npm pack / the artifact
-    # upload, so a test that writes a fixture, snapshot or temp file under
-    # the build output would ship to npm: the pack-time build runs over the
-    # existing output without clearing it, and publishing uploads this tree
-    # as built. Wipe the build output and rebuild before anything stages it.
-    # The dirs are the ones this composite publishes (the artifact-path list
-    # below): dist/, lib/, build/ and the satellite carve dist-packages/.
-    - name: Clean the build output for pack
+    # After the tests, replace the test-touched build output with the snapshot
+    # taken right after the build, so what npm pack and the artifact upload
+    # stage is byte-identical to the first build and a test cannot corrupt
+    # what ships. Same gating as the old clean/rebuild steps: dist mode and
+    # success only — a failed or cancelled run has nothing left to protect,
+    # and must not restore over anything.
+    - name: Restore the build output for pack
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
       run: |
-        rm -rf dist lib build dist-packages
-        echo "Removed the build output so the pack-time build starts clean."
-
-    - name: Rebuild the build output for pack
-      if: steps.test-target.outputs.target == 'dist'
-      uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
-      with:
-        build-command: ${{ inputs.build-command }}
-        environment: production
+        snapshot="$RUNNER_TEMP/build-output-snapshot"
+        if [ ! -f "$snapshot/dirs.list" ]; then
+          echo "::error title=Restore build output failed::no snapshot manifest at \$RUNNER_TEMP/build-output-snapshot/dirs.list — dist mode should have snapshotted the build output right after the build." >&2
+          exit 1
+        fi
+        while IFS= read -r dir; do
+          rm -rf "$dir"
+          cp -a "$snapshot/$dir" "$dir"
+        done < "$snapshot/dirs.list"
+        # What ships is this tree: a snapshotted dir that did not come back
+        # would pack an incomplete build. Fail instead of staging a partial
+        # tree.
+        status=0
+        while IFS= read -r dir; do
+          if [ ! -e "$dir" ]; then
+            echo "::error title=Restore build output failed::$dir/ was snapshotted but is missing after the restore — refusing to pack an incomplete tree." >&2
+            status=1
+          fi
+        done < "$snapshot/dirs.list"
+        if [ "$status" -ne 0 ]; then
+          exit 1
+        fi
+        echo "Restored the build output from the post-build snapshot."
 
     # Carve satellite packages from the build output into dist-packages/<name>/.
     # Optional; satellites also supported by folding the carve into build-command.
