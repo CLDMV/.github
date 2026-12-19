@@ -59,7 +59,7 @@ inputs:
     required: false
     default: ""
   branch_model:
-    description: "Value to record in the repo's `branch-model` org custom property during the `settings` phase: `v4`, `dev-trunk`, `legacy`, `custom`, `fork` or `none`. `fork` marks a fork of an upstream repo (bootstrap skips it — v4 rulesets on a fork would be wrong). Empty (default) leaves the property alone, so a fanout across mixed repos never relabels them; the per-repo v4-bootstrap dispatch passes `v4` unless told otherwise. Needs the App's organization \"Custom properties\" permission (read and write) and the property defined on the org; when either is missing the bootstrap warns and carries on."
+    description: "Value to record in the repo's `branch-model` org custom property during the `settings` phase: `v4`, `dev-trunk`, `legacy`, `custom`, `fork` or `none`. `fork` marks a fork of an upstream repo (bootstrap skips it — v4 rulesets on a fork would be wrong) and needs a one-time org-admin step first: the property's allowed values must include `fork` before anything can record it. Empty (default) leaves the property alone, so a fanout across mixed repos never relabels them; the per-repo v4-bootstrap dispatch passes `v4` unless told otherwise. Needs the App's organization \"Custom properties\" permission (read and write) and the property defined on the org; when either is missing the bootstrap warns and carries on."
     required: false
     default: ""
   force:

@@ -78,7 +78,7 @@ export function branchModelForceWarning({ current, requested }) {
 		PROTECTED_MODELS.includes(current) ? `current \`${current}\`` : null,
 		PROTECTED_MODELS.includes(requested) ? `requested \`${requested}\`` : null
 	].filter(Boolean);
-	return sides.length > 0 ? `branch-model ${sides.join(" and ")} protected with force set — applying the v4 baseline anyway` : "";
+	return sides.length > 0 ? `branch-model ${sides.join(" and ")} are protected with force set — applying the v4 baseline anyway` : "";
 }
 
 /**

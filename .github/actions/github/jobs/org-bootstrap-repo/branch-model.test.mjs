@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
-import {
-	branchModelForceWarning,
-	branchModelPatchBody,
-	branchModelSkipReason,
-	parseBranchModel,
-	readBranchModel
-} from "./branch-model.mjs";
+import { parseBranchModel, readBranchModel, branchModelSkipReason, branchModelPatchBody } from "./branch-model.mjs";
+import { branchModelForceWarning } from "./branch-model.mjs";
 
 // parseBranchModel
 assert.equal(parseBranchModel(""), "");
