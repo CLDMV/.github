@@ -233,7 +233,7 @@ Idempotent — re-running is safe. Overwrite-with-warn policy: existing diverged
 
 **Required secrets** — bot App credentials (App needs `administration: write` for security toggles + ruleset import, and the organization "Custom properties" read and write permission for the `branch-model` property; without the latter the run warns and carries on).
 
-**Key inputs** — `dry_run` (default `true`), `steps`, `code_security`, `secret_protection`, `code_scanning_config`, `branch_model` (default `v4`), `force` (default `false`).
+**Key inputs** — `dry_run` (default `true`), `steps`, `code_security`, `secret_protection`, `code_scanning_config`, `branch_model` (default `v4`), `force` (default `false`), `refuse_forks` (default `false`): when `true` the action fails on a fork, or on a repo it can't read, before any phase runs; `force` and `dry_run` don't override it. The org-onboarding template sets it, so the org's tooling only runs on the org's own repos, never on forks.
 
 **Prereqs** — master branch with at least one commit. Doesn't apply branch protection — import the rulesets by hand after running; the run summary links them.
 
@@ -639,6 +639,8 @@ On pushes to default touching `docs/`, source, or markdown files, builds docs an
 **File:** `packaging-docs/sync-org-labels.yml` &nbsp;·&nbsp; **Calls:** `workflow-sync-org-labels.yml@v4`
 
 Reads `data/github-labels.json` from the public org repo and applies the catalog to every CLDMV repo. Weekly Monday 06:00 UTC + manual dispatch with `dry_run` support.
+
+**Key inputs** — `repos`, `dry_run`, `debug`, `skip_forks` (default `false`): when `true` a full-org sweep skips forks and lists them under "Forks skipped" in the run summary, and an explicit `repos` list that names a fork fails before any repo is changed. The template sets it.
 
 > Place this template in a **PRIVATE** repo (e.g. `CLDMV/org-config`). The reusable workflow lives in this public repo, but execution should happen in a private repo so the run logs — including repo names — stay out of the public Actions stream.
 

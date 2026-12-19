@@ -66,6 +66,10 @@ inputs:
     description: "Run the bootstrap even when the repo's `branch-model` property (or the requested `branch_model`) is `legacy` or `custom`. Those repos keep their own flow, and the v4 rulesets and settings would break it, so they are skipped by default."
     required: false
     default: "false"
+  refuse_forks:
+    description: "Set to `true` to fail the job when the target repo is a fork, or can't be read, before any phase runs and before the branch-model guard. `force` and `dry_run` don't override it. Default `false`: the org's own tooling turns it on so it only runs on the org's own repos."
+    required: false
+    default: "false"
 
 outputs:
   # Node actions don't use the composite `value: ${{ steps.<id>.outputs.<name> }}`
