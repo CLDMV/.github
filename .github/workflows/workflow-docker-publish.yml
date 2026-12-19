@@ -173,7 +173,7 @@ jobs:
 
             - name: Resolve image name from package.json
               id: resolve-image
-              uses: ./.github/actions/docker/steps/resolve-image-name
+              uses: CLDMV/.github/.github/actions/docker/steps/resolve-image-name@v4
               with:
                   package_json_path: ${{ inputs.package_json_path }}
                   image_namespace: ${{ inputs.image_namespace }}
