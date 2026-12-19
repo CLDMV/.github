@@ -6,7 +6,7 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ### Latest: v4.59.1 (December 2026)
 
-- **Publishing works again** — v4.59.0's publish workflow called the build-and-test workflow at a commit that only existed on a deleted branch, so every repo's publish failed before any job ran. The call is back on `@v4`. A release that merged while v4.59.0 was current needs its failed publish run re-run.
+- **Publishing works again** — v4.59.0's publish workflow called the build-and-test workflow at a commit that only existed on a deleted branch, so every repo's publish failed before any job ran. The call is back on `@v4`. A release that merged while v4.59.0 was current needs its failed publish run re-run, or `publish.yml` run by hand on `master`.
 - [View full v4.59.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.1.md)
 
 ### Recent Releases
