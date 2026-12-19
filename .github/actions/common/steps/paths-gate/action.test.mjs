@@ -45,8 +45,40 @@ fs.writeFileSync(
 	mockPath,
 	`const routes = JSON.parse(process.env.MOCK_ROUTES || "{}");
 globalThis.fetch = async (url) => {
-	for (const [needle, { status, body, headers }] of Object.entries(routes)) {
+	for (const [needle, { status, body }] of Object.entries(routes)) {
 		if (String(url).includes(needle)) {
+			return new Response(typeof body === "string" ? body : JSON.stringify(body), {
+				status,
+				headers: { "content-type": "application/json" }
+			});
+		}
+	}
+	return new Response("unmocked " + url, { status: 599 });
+};
+`
+);
+
+/**
+ * A second mock-fetch module for rows that need response headers or exact
+ * page matching (the PR-files pagination rows). The base mock matches by
+ * substring, which lets `page=31` satisfy a `page=3` needle — harmless for
+ * rows whose routes can't collide, wrong for rows that pin the pagination
+ * boundary. A route key here matches only when the request URL ends with it
+ * (a paginated URL always ends in `&page=N`, so `page=3` can no longer
+ * match page 31), or — for a query-less key — when the request's query-less
+ * path ends with it. Routes are still supplied per row via MOCK_ROUTES.
+ * @returns {string} Path to the generated mock module, for `runWith`'s `mock`.
+ */
+function mockFetchWithHeaders() {
+	const mockFile = path.join(scratch, "mock-fetch-headers.mjs");
+	fs.writeFileSync(
+		mockFile,
+		`const routes = JSON.parse(process.env.MOCK_ROUTES || "{}");
+globalThis.fetch = async (url) => {
+	const target = String(url);
+	for (const [needle, { status, body, headers }] of Object.entries(routes)) {
+		const matched = needle.includes("page=") ? target.endsWith(needle) : target.split("?")[0].endsWith(needle);
+		if (matched) {
 			return new Response(typeof body === "string" ? body : JSON.stringify(body), {
 				status,
 				headers: { "content-type": "application/json", ...(headers || {}) }
@@ -56,7 +88,9 @@ globalThis.fetch = async (url) => {
 	return new Response("unmocked " + url, { status: 599 });
 };
 `
-);
+	);
+	return mockFile;
+}
 
 /**
  * Run the action against a synthetic event.
@@ -106,10 +140,12 @@ function run({ eventName, event, routes = {} }) {
  * env `run` sets — which also lets a row override INPUT_PATHS_IGNORE. A
  * `null` value deletes the variable entirely (a missing input).
  * @param {object} inputs - INPUT_* env vars for this row.
- * @param {object} opts - Same shape as `run`'s (eventName, event, routes).
+ * @param {object} opts - Same shape as `run`'s (eventName, event, routes),
+ *   plus `mock`: the mock module to preload (default: the base substring mock;
+ *   the pagination rows pass {@link mockFetchWithHeaders}'s module instead).
  * @returns {{ status: number|null, stdout: string, stderr: string, docsOnly: string|undefined, testSkip: string|undefined, notices: string[], errors: string[] }}
  */
-function runWith(inputs, { eventName, event, routes = {} }) {
+function runWith(inputs, { eventName, event, routes = {}, mock = mockPath }) {
 	const eventFile = path.join(scratch, "event.json");
 	const outFile = path.join(scratch, "output.txt");
 	fs.writeFileSync(eventFile, JSON.stringify(event));
@@ -128,7 +164,7 @@ function runWith(inputs, { eventName, event, routes = {} }) {
 		...Object.fromEntries(Object.entries(inputs).filter(([, v]) => v !== null))
 	};
 	for (const [key, value] of Object.entries(inputs)) if (value === null) delete env[key];
-	const r = spawnSync(process.execPath, ["--import", pathToFileURL(mockPath).href, actionPath], {
+	const r = spawnSync(process.execPath, ["--import", pathToFileURL(mock).href, actionPath], {
 		encoding: "utf8",
 		env
 	});
@@ -696,7 +732,8 @@ try {
 		{
 			eventName: "pull_request",
 			event: { number: 11, pull_request: { number: 11 } },
-			routes: { "/pulls/11/files": { status: 200, body: hundredDocs(), headers: { "x-ratelimit-remaining": "5" } } }
+			routes: { "/pulls/11/files": { status: 200, body: hundredDocs(), headers: { "x-ratelimit-remaining": "5" } } },
+			mock: mockFetchWithHeaders()
 		}
 	);
 	eq(r.status, 0, "a rate-limited partial listing exits 0");
@@ -704,30 +741,59 @@ try {
 	eq(r.testSkip, "false", "a rate-limited partial listing → test_skip=false");
 	eq(/rate limit/.test(r.notices[0] || ""), true, "notice names the rate-limit cut-off");
 
-	// Exactly 3,000 entries: pages 1..30 return full pages of 100, page 31
-	// returns nothing (the API's cap). The page routes are seeded in
-	// DESCENDING order because the mock matches by substring — `page=2` is a
-	// prefix of `page=21` — so the exact page's needle must be tested first.
-	const capRoutes = {};
-	for (let page = 30; page >= 1; page--) {
-		capRoutes[`/pulls/12/files?per_page=100&page=${page}`] = {
-			status: 200,
-			body: Array.from({ length: 100 }, (_, i) => ({ filename: `docs/p${page}-${i}.md` }))
-		};
-	}
-	capRoutes["/pulls/12/files"] = { status: 200, body: [] };
+	// Pin BOTH sides of the 3,000-file cap. The routes are matched exactly by
+	// the pagination mock (a needle ending in `page=N` matches only that
+	// page, so page 31 cannot satisfy the `page=3` route): pages 1..30 return
+	// full pages of 100 (a final partial page for the under-cap row) and page
+	// 31 returns nothing (the API's cap).
+	const capRoutes = (lastPageCount) => {
+		const routes = {};
+		for (let page = 1; page <= 30; page++) {
+			routes[`/pulls/12/files?per_page=100&page=${page}`] = {
+				status: 200,
+				body: Array.from({ length: page === 30 ? lastPageCount : 100 }, (_, i) => ({ filename: `docs/p${page}-${i}.md` }))
+			};
+		}
+		routes["/pulls/12/files?per_page=100&page=31"] = { status: 200, body: [] };
+		return routes;
+	};
+
+	// Exactly at the cap: the listing reaches 3,000 entries, so the gate
+	// can't prove it wasn't cut short and falls back to full CI. The notice
+	// carries the collected count, so asserting it pins that page 31 really
+	// returned nothing — under the old substring matching it returned a
+	// repeat of page 3 and the gate collected 5,000 entries instead.
 	r = runWith(
 		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
 		{
 			eventName: "pull_request",
 			event: { number: 12, pull_request: { number: 12 } },
-			routes: capRoutes
+			routes: capRoutes(100),
+			mock: mockFetchWithHeaders()
 		}
 	);
 	eq(r.status, 0, "a 3,000-entry PR listing exits 0");
-	eq(r.docsOnly, "false", "a 3,000-entry PR listing (the API cap) → docs_only=false");
-	eq(r.testSkip, "false", "a 3,000-entry PR listing → test_skip=false");
+	eq(r.docsOnly, "false", "exactly 3,000 entries (the API cap) → docs_only=false (the fallback fires at the boundary)");
+	eq(r.testSkip, "false", "exactly 3,000 entries → test_skip=false");
 	eq(/cap/.test(r.notices[0] || ""), true, "notice names the file cap");
+	eq(/lists 3000 files/.test(r.notices[0] || ""), true, "the gate collected exactly 3,000 entries (page 31 returned nothing)");
+
+	// One under the cap: the final page is partial (99 of 100), which is how
+	// GitHub ends the listing without the cap, so the gate trusts the list —
+	// 2,999 docs files are all skippable and no fallback fires.
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "pull_request",
+			event: { number: 12, pull_request: { number: 12 } },
+			routes: capRoutes(99),
+			mock: mockFetchWithHeaders()
+		}
+	);
+	eq(r.status, 0, "a 2,999-entry PR listing exits 0");
+	eq(r.docsOnly, "true", "2,999 entries (a final partial page, under the cap) → docs_only=true");
+	eq(r.testSkip, "true", "2,999 entries → test_skip=true (no fallback one under the cap)");
+	eq(r.notices, [], "no fallback notice under the cap");
 
 	console.log("test_skip — independent of paths_ignore:");
 	r = runWith(
