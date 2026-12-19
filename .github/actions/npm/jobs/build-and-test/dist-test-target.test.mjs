@@ -130,7 +130,10 @@ ok(
 	Boolean(steps[snapshot] && steps[snapshot].includes("for dir in dist lib build dist-packages") && steps[snapshot].includes("cp -a")),
 	steps[snapshot]
 );
-ok("the snapshot records what it copied", Boolean(steps[snapshot] && steps[snapshot].includes('"$snapshot/dirs.list"')));
+// Pin the actual manifest write, not just the filename — the `: >` truncate
+// lines also contain the filename, so a contains-check alone would pass with
+// the write deleted.
+ok("the snapshot records what it copied", Boolean(steps[snapshot] && steps[snapshot].includes('echo "$dir" >> "$snapshot/dirs.list"')));
 ok(
 	"the restore replaces the test-touched output with the snapshot",
 	Boolean(
@@ -178,9 +181,12 @@ ok(
 	stepIf(steps[postTests]) === "steps.test-target.outputs.target == 'dist'",
 	stepIf(steps[postTests])
 );
+// Pin the actual absence write, not just the filename — the `: >` truncate
+// line also contains the filename, so a contains-check alone would pass with
+// the write deleted.
 ok(
 	"the snapshot records the output dirs the build did not produce",
-	Boolean(steps[snapshot] && steps[snapshot].includes('"$snapshot/absent.list"')),
+	Boolean(steps[snapshot] && steps[snapshot].includes('echo "$dir" >> "$snapshot/absent.list"')),
 	steps[snapshot]
 );
 ok(
