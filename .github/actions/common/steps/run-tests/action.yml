@@ -10,9 +10,19 @@ inputs:
     required: false
     default: "auto"
   environment:
-    description: "Environment to run tests in (development, production, test)"
+    description: "Environment to run tests in (development, production, test). Used
+      for NODE_ENV and the NODE_OPTIONS --conditions flag in src mode (the
+      default). Ignored in dist mode (test-target: dist), where the action
+      injects no NODE_ENV and no --conditions flag."
     required: false
     default: "development"
+  test-target:
+    description: "What the suite runs against: src (default) sets NODE_ENV and
+      NODE_OPTIONS --conditions=<environment>; dist sets CLDMV_TEST_TARGET=dist
+      and injects no NODE_ENV and no --conditions flag, so the package
+      resolves its published conditions. See docs/conventions/dist-tests.md."
+    required: false
+    default: "src"
 
 runs:
   using: "node24"

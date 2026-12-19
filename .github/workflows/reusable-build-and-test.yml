@@ -129,11 +129,40 @@ on:
                 type: boolean
                 default: false
             test_environment:
-                description: "Environment for tests (affects NODE_ENV and NODE_OPTIONS
-                    --conditions flag)"
+                description: "Value of NODE_ENV and of the NODE_OPTIONS --conditions flag
+                    for the tests in src mode (the default): development (default) sets
+                    NODE_ENV=development and --conditions=development. In dist mode
+                    (test_target: dist) the action injects no NODE_ENV and no
+                    --conditions flag, so the suite resolves the package's
+                    published conditions (a test command that sets its own still
+                    applies) — this input has no effect there. See
+                    docs/conventions/dist-tests.md."
                 required: false
                 type: string
                 default: "development"
+            test_target:
+                description: "What the test suite runs against: src (default, today's
+                    order — the tests run before the build with NODE_ENV and
+                    --conditions=<test_environment> set) or dist (the suite runs after
+                    the build against the built output, with src/ hidden in $RUNNER_TEMP
+                    for the test step and restored afterwards; the run gets
+                    CLDMV_TEST_TARGET=dist and no NODE_* env injected, so the package resolves
+                    its published conditions). Falls back to src with a warning when
+                    there is no build to test (empty build_command, or a sharded run
+                    — every leg falls back to src so the legs stay consistent; only
+                    shard 1 builds). Coverage jobs stay on src regardless.
+                    See docs/conventions/dist-tests.md."
+                required: false
+                type: string
+                default: "src"
+            dist_test_command:
+                description: "Command to run instead of test_command in dist mode
+                    (test_target: dist) — for a suite that needs a different
+                    invocation against the built output. Empty (default) reuses
+                    test_command. Ignored in src mode."
+                required: false
+                type: string
+                default: ""
             enable_embedded_tests:
                 description: "Fetch and run private tests from embedded anonymous
                     gitlinks via the org bot App. See
@@ -262,6 +291,8 @@ jobs:
                   build-subpackages-command: ${{ inputs.build_subpackages_command }}
                   skip-performance-tests: ${{ inputs.skip_performance_tests }}
                   test-environment: ${{ inputs.test_environment }}
+                  test-target: ${{ inputs.test_target }}
+                  dist-test-command: ${{ inputs.dist_test_command }}
                   enable-embedded-tests: ${{ inputs.enable_embedded_tests }}
                   skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
                   workspace-repo: ${{ inputs.workspace_repo }}
@@ -309,6 +340,8 @@ jobs:
                   build-subpackages-command: ${{ inputs.build_subpackages_command }}
                   skip-performance-tests: ${{ inputs.skip_performance_tests }}
                   test-environment: ${{ inputs.test_environment }}
+                  test-target: ${{ inputs.test_target }}
+                  dist-test-command: ${{ inputs.dist_test_command }}
                   enable-embedded-tests: ${{ inputs.enable_embedded_tests }}
                   skip-frozen-lockfile: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
                   workspace-repo: ${{ inputs.workspace_repo }}

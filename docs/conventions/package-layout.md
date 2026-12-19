@@ -311,7 +311,7 @@ Packages don't ship or keep a `devcheck.mjs`. Consumers only get `dist/`, so a c
   );
   ```
 
-  `test:dist` builds, then runs `node tests/run-vitest.mjs --mode=dist` (one token: the runner treats a bare word as a test file pattern). Without a build it fails to resolve the package, it never falls back to `src/`.
+  `test:dist` builds, then runs `node tests/run-vitest.mjs --mode=dist` (one token: the runner treats a bare word as a test file pattern). Without a build it fails to resolve the package, it never falls back to `src/`. CI can run the suite the same way with `test_target: dist` — see [dist-tests.md](dist-tests.md).
 
 - **A resolve test guards the switch.** `tests/resolve.test.vitest.mjs` imports the package by name and checks its exports are the same objects as `../dist/index.mjs`'s when `import.meta.env.MODE === "dist"`, and as `../src/index.mjs`'s otherwise. Reference: [`CLDMV/gitmulti`](https://github.com/CLDMV/gitmulti).
 - **Internal modules can run against `dist/` too.** Because `dist/` mirrors `src/` file by file, in dist mode the vitest config can redirect every resolved `src/` path to the same path under `dist/`. That runs the tests of internal modules against the build as well, and existing `../src/…` imports keep working unchanged. Reference: [`CLDMV/llm-translator#126`](https://github.com/CLDMV/llm-translator/pull/126).
