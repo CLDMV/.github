@@ -2,16 +2,34 @@ name: "Paths Gate"
 description: "Decide whether a triggering change is entirely covered by paths-ignore globs, so the Required PR Check can green-light docs-only PRs without skipping the workflow at the trigger level."
 inputs:
   paths_ignore:
-    description: "Multiline list of GitHub paths-ignore-style globs. A change is `docs_only` only when every changed file matches at least one of these patterns. Empty (or all-blank) opts out — the action emits `docs_only=false` without an API round-trip."
+    description: "Multiline list of GitHub paths-ignore-style globs. A change is `docs_only` only when every changed file matches at least one of these patterns. An empty (or all-blank) list just means nothing counts as docs-only (`docs_only=false`); it does not save the API round-trip any more, because the same changed-file list also decides `test_skip` — the action lists the changed files whenever the test-skip paths are non-empty."
     required: false
     default: ""
+  test_skip_default_paths:
+    description: "Multiline list of the built-in default test-skip globs (**.md, *.md, docs/**, LICENSE, .gitignore, tools/** and .github/**). Empty by default so callers that only want docs-only gating (CodeQL, docs-only gating) don't pick the test-skip behavior up; the CI workflow passes its own test_skip_default_paths input here, whose default IS the shipped list, so docs and tooling changes stop running the test matrix fleet-wide without any repo configuring anything. A repo that sets the workflow input replaces the whole list; an explicit empty string turns the defaults off."
+    required: false
+    default: ""
+  test_skip_include_paths:
+    description: "Multiline list of extra globs whose changes skip the CI test legs, unioned with test_skip_default_paths. A change is `test_skip` only when every changed file matches this union and none of test_skip_exclude_paths. The CI workflow also unions the repo's CLDMV_TEST_SKIP_INCLUDE_PATHS Actions variable in, so repos can declare skip paths without editing their workflow."
+    required: false
+    default: ""
+  test_skip_exclude_paths:
+    description: "Multiline list of globs whose matching files ALWAYS run the tests — an exclusion wins over test_skip_default_paths and test_skip_include_paths. Use it to carve tested files out of a broad skip glob (e.g. slothlet's tools/dev/inspect-api-structure.mjs under the tools/** default). The CI workflow also unions the repo's CLDMV_TEST_SKIP_EXCLUDE_PATHS Actions variable in. .github/workflows/** is a fixed exclusion on top of this list; no input can override it."
+    required: false
+    default: ""
+  test_skip_summary:
+    description: "Write the ⏭️ CI test legs skipped section to the run summary when test_skip=true. Opt-in: the CI workflow sets it; other consumers of this action (CodeQL gating, docs-only gating) leave it off so their runs don't describe a Build & Test matrix they don't have."
+    required: false
+    default: "false"
   github-token:
     description: "Token for GitHub REST API calls (defaults to github.token)."
     required: false
     default: ${{ github.token }}
 outputs:
   docs_only:
-    description: "true if every changed file matched a paths_ignore glob; false otherwise. A push to a feature branch is diffed against the branch its PR targets (next, hotfixes or the default branch), so the first push of a new branch is gated like any other. `false` (with a `::notice::`) when a diff was expected but can't be trusted — zero/missing `before` on an integration-branch push, a compare listing 300 files (the API cap), a failed compare (e.g. `404 No common ancestor`), or a `before` that isn't an ancestor of the pushed commit. Empty string when the event has no diff context (workflow_dispatch / schedule)."
+    description: "true if every changed file matched a paths_ignore glob; false otherwise. A push to a feature branch is diffed against the branch its PR targets (next, hotfixes or the default branch), so the first push of a new branch is gated like any other. `false` (with a `::notice::`) when a diff was expected but can't be trusted — zero/missing `before` on an integration-branch push, a compare listing 300 files (the API cap), a PR-files listing cut short by the rate limit or reaching the API's 3,000-file cap, a failed compare (e.g. `404 No common ancestor`), or a `before` that isn't an ancestor of the pushed commit. Empty string when the event has no diff context (workflow_dispatch / schedule)."
+  test_skip:
+    description: "true if every changed file matches the test-skip include set (test_skip_default_paths plus test_skip_include_paths) and none matches test_skip_exclude_paths — the Build & Test matrix, coverage and browser legs should not run, while the type check still does unless it is skipped or the repo has no Node project, and lint/format runs on integration-branch pushes. Same trust rules as docs_only: `false` with a `::notice::` on an untrusted diff, empty string with no diff context, and `true` on an empty diff. Writes a skip section to the run summary when test_skip_summary is on and it decides the skip (not for docs-only changes, which skip everything anyway)."
 runs:
   using: "node24"
   main: "action.mjs"

@@ -4,24 +4,25 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.58.0 (December 2026)
+### Latest: v4.59.0 (December 2026)
 
-- **The org bootstrap and label sync can refuse forks** — set `refuse_forks: "true"` on the `org-bootstrap-repo` action and it fails on a fork before changing anything, whatever `force` or `dry_run` say. Set `skip_forks: true` on the label sync and a full-org sweep leaves forks alone, while an explicit list that names a fork stops before any write. The `org-onboarding.yml` example turns both on, refuses forks in explicit lists before its matrix starts, and drops `include_forks`. Opt-in: callers that don't set them see no change.
-- [View full v4.58.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md)
+- **Skip the test matrix for changes no test covers** — a change that touches only docs, `LICENSE`, `.gitignore`, `tools/**` or `.github/` content now runs only the cheap CI legs. Replace or turn off the default list with `test_skip_default_paths`, add globs with `test_skip_include_paths`, and name always-tested files with `test_skip_exclude_paths`. Workflow changes always run the tests.
+- **Run the tests against the built `dist/`** — `test_target: dist` builds first and runs the suite with `src/` moved aside, so the package resolves the way a consumer's import would. The build output is restored from a snapshot after the tests, so nothing the tests write reaches the pack.
+- [View full v4.59.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.0.md)
 
 ### Recent Releases
 
+- **v4.58.0** (December 2026) — the org bootstrap and label sync can refuse forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md))
 - **v4.57.0** (December 2026) — browser tests as one job per browser on every CI run, pull requests included ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.57.0.md))
 - **v4.56.2** (December 2026) — a release PR whose push run never fired recovers with a close and reopen, and sharded runs delete their shard artifacts ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.2.md))
 - **v4.56.1** (December 2026) — the lint and format autofix publishes its `style/autofix` pull request again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.1.md))
-- **v4.56.0** (December 2026) — opt-in sharding of the Node test and coverage jobs with `@cldmv/vitest-runner` 2.2.0 ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md))
 
 ## 📋 Quick Start
 
 These workflows ship a complete CI / release / publish pipeline tuned for the **v4 staging-branch release flow** — feature PRs land on `next`, urgent work on `hotfixes`, and `master` is a clean release-only history. New repos should adopt v4 directly; existing v3 repos have a [migration guide](docs/migration/v3-to-v4.md).
 
 1. **Adopt the v4 release-flow workflows** — copy the set from [`examples/individual-repo-workflows/release-flow-v4/`](examples/individual-repo-workflows/release-flow-v4/) into your repo's `.github/workflows/`. These are adopted as a set (they depend on each other).
-2. **Copy the core CI / publish / tag / bundle-size templates** from [`examples/individual-repo-workflows/core-cicd/`](examples/individual-repo-workflows/core-cicd/) (every v4 repo carries all of them except the v3-only `release.yml`), update `package_name` to your NPM package name, and set `bundle-size.yml`'s `build_command` + `dist_paths` to the repo's real build and published files. Also copy the standard release companions from [`examples/individual-repo-workflows/release-companions/`](examples/individual-repo-workflows/release-companions/): `tag-health.yml`, `master-commit-audit.yml` and `sync-release-notes.yml`. Add the security / automation templates you want from the other subfolders.
+2. **Copy the core CI / publish / tag / bundle-size templates** from [`examples/individual-repo-workflows/core-cicd/`](examples/individual-repo-workflows/core-cicd/) (every v4 repo carries all of them except the v3-only `release.yml`), update `package_name` to your NPM package name, and set `bundle-size.yml`'s `build_command` + `dist_paths` to the repo's real build and published files. Also copy the standard release companions from [`examples/individual-repo-workflows/release-companions/`](examples/individual-repo-workflows/release-companions/): `tag-health.yml`, `master-commit-audit.yml`, `sync-release-notes.yml` and `mark-implemented-dev.yml`. Add the security / automation templates you want from the other subfolders.
 3. **Bootstrap the repo** — applies branches + rulesets + security toggles + repo settings in one shot. Two ways:
    - **Org-wide fanout (recommended for ≥3 repos)** — dispatch `org-onboarding.yml` from the org's **private** org-admin repo (template: [`examples/individual-repo-workflows/packaging-docs/org-onboarding.yml`](examples/individual-repo-workflows/packaging-docs/org-onboarding.yml)), with the targets inline or in a batch file kept in that private repo. Never run it from a public repo: its job names and run summary list every target, so an auto-discovery run would publish the names of the org's private repos. Runs against N repos in parallel; idempotent. Repos the baseline would break, such as the CLA signatures ledger, go in `data/onboarding-exclude.txt` in that private repo and are skipped in every mode.
    - **Per-repo dispatch (one-offs)** — dispatch `v4-bootstrap.yml` from the target repo's Actions tab. Same baseline, scoped to the one repo.
@@ -132,7 +133,7 @@ These `local-*.yml` workflows run the v4 flow **on this repo itself** — the en
 | `local-pending-release-reminder.yml`  | daily cron                        | Files an issue when a release PR has sat unshipped past a threshold.                                                                                                                                                                                                                              |
 | `local-v4-bootstrap.yml`              | manual dispatch                   | One-time: creates `next` + `hotfixes`, enables auto-merge, disables auto-delete-head-branches.                                                                                                                                                                                                    |
 
-The other `local-*.yml` (`local-ci`, `local-codeql`, `local-labeler`, `local-welcome`, `local-stale`, `local-branch-retention`, `local-bot-commands`, `local-master-commit-audit`, `local-tag-health`) dogfood the reusable building blocks below, calling the matching `reusable-*.yml` (or an inline equivalent) on this repo's own events.
+The other `local-*.yml` (`local-ci`, `local-codeql`, `local-labeler`, `local-welcome`, `local-stale`, `local-branch-retention`, `local-bot-commands`, `local-master-commit-audit`, `local-tag-health`, `local-sync-release-notes`, `local-mark-implemented-dev`) dogfood the reusable building blocks below, calling the matching `reusable-*.yml` (or an inline equivalent) on this repo's own events.
 
 ## 🔧 Org entry-point workflows
 
@@ -144,6 +145,7 @@ These `workflow-*.yml` files are what consumer repos invoke via `uses: CLDMV/.gi
 - **Triggers** (in the consumer repo's `ci.yml`): push to feature/release branches, `pull_request` for fork PRs.
 - **Usage**: `CLDMV/.github/.github/workflows/workflow-ci.yml@v4`
 - **Optional**: `enable_embedded_tests: true` runs a private test suite from a separate private repo linked via an anonymous gitlink (typically at `tests/`). See [`docs/conventions/embedded-tests-ci.md`](docs/conventions/embedded-tests-ci.md).
+- **Test-skip paths**: changes touching only docs, `tools/**` or `.github/` content skip the Build & Test matrix by default; extend with `test_skip_include_paths` (or the `CLDMV_TEST_SKIP_INCLUDE_PATHS` Actions variable) and carve always-run files out with `test_skip_exclude_paths`. See [`docs/conventions/test-skip-paths.md`](docs/conventions/test-skip-paths.md).
 
 ### Publish Workflow (`workflow-publish.yml`)
 
@@ -186,6 +188,8 @@ Reusable `workflow_call` jobs. Each has a copy-paste template in [`examples/indi
 | `reusable-branch-retention.yml`      | On PR merge: prune most head branches; keep last N of `release/*` / `hotfix/*`.                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `reusable-master-commit-audit.yml`   | On push to default: audit the commit subject against the release-flow pattern set (canonical default lives in the `audit-commit-subject` action); file a deduped Issue on a miss. Centralizes steps + action ref so consumer copies can't drift.                                                                                                                                                                                                                                                       |
 | `reusable-cla.yml`                   | Per-CLA-version signing via "I agree" comment, with per-repo override support. Default scope (no consumer `CLA.md`): bot uses org-wide CLA from the private `CLDMV/.cla-signatures` ledger; one signature covers every CLDMV repo until major.minor is bumped. Override scope (consumer has root `CLA.md`): bot enforces that text and bootstraps an immutable snapshot in the ledger on first signature; drift (text changes without a version bump) is rejected. Org members exempt.                 |
+| `reusable-mark-implemented-dev.yml`  | Reusable behind the mark-implemented-dev caller: moves each open issue whose fix is in dev's unreleased commits to `status: implemented - dev` (the issue stays open; it moves to `status: implemented` when the work is promoted and closes at release; a manual dispatch runs only from `dev`).                                                                                                                                                                                                      |
+| `workflow-sync-release-notes.yml`    | Reusable behind sync-release-notes: rewrites release bodies from the per-version changelog files, creates missing version tags and re-publishes drafted releases.                                                                                                                                                                                                                                                                                                                                      |
 
 ## 🏗️ Orchestrator Pattern
 
@@ -206,12 +210,13 @@ The jobs themselves delegate to actions under `.github/actions/`
 - **[examples/guides/WORKFLOW-SETUP-GUIDE.md](examples/guides/WORKFLOW-SETUP-GUIDE.md)** — per-template setup reference for humans: what each workflow does, required scripts, required secrets, prerequisites.
 - **[docs/conventions/release-flow-v4.md](docs/conventions/release-flow-v4.md)** — the full v4 staging-branch release-flow design.
 - **[docs/conventions/branch-naming.md](docs/conventions/branch-naming.md)** — branch-prefix conventions enforced by the org ruleset.
-- **[docs/conventions/branch-model.md](docs/conventions/branch-model.md)** — the `branch-model` org custom property: where each repo's work lands (`v4`, `dev-trunk`, `legacy`, `custom`, `none`).
+- **[docs/conventions/branch-model.md](docs/conventions/branch-model.md)** — the `branch-model` org custom property: where each repo's work lands (`v4`, `dev-trunk`, `legacy`, `custom`, `fork`, `none`). A `fork` is set through the org property or the backfill, and only after a one-time org-admin step adds `fork` to the property's allowed values — the property write otherwise fails and the bootstrap only warns.
 - **[docs/conventions/bot-commands.md](docs/conventions/bot-commands.md)** — `@cldmv-bot <command>` PR comment commands (`rebase`).
 - **[docs/conventions/new-internal-actions.md](docs/conventions/new-internal-actions.md)** — adding a new action or reusable workflow: pin it to a `next` SHA until the release that adds it, then flip it back to `@v4`.
 - **[docs/conventions/embedded-tests-ci.md](docs/conventions/embedded-tests-ci.md)** — opt-in private-test-repo feature for `ci.yml`.
 - **[docs/conventions/build-cache.md](docs/conventions/build-cache.md)** — opt-in `build_cache_paths` / `build_cache_key_files` cache around the build steps (CI, coverage, bundle size, release PR, release).
 - **[docs/conventions/package-layout.md](docs/conventions/package-layout.md)** — library source layout: `src/index.mjs` + `src/index.cjs` entries, tsup build and the `<pkg>-dev` condition.
+- **[docs/conventions/dist-tests.md](docs/conventions/dist-tests.md)** — opt-in `test_target: dist`: run the CI test suite against the built `dist/` output instead of `src/`.
 - **[docs/conventions/readme-format.md](docs/conventions/readme-format.md)** — the shared package README format, with a fill-in skeleton at [`examples/readme/README.template.md`](examples/readme/README.template.md).
 - **[docs/migration/v3-to-v4.md](docs/migration/v3-to-v4.md)** — cutover guide for repos moving from `@v3` to `@v4`.
 - **[.github/actions/README.md](.github/actions/README.md)** — how the actions are structured.

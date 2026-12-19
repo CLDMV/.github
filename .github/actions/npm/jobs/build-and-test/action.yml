@@ -11,9 +11,29 @@ inputs:
     required: false
     default: "auto"
   test-command:
-    description: "Command to run pre-build tests"
+    description: "Command to run the test suite. In src mode (the default) it runs
+      before the build with NODE_ENV and --conditions=<test-environment> set. In
+      dist mode (test-target: dist) it runs after the build against the built
+      output with src/ hidden, unless dist-test-command overrides it."
     required: false
     default: "npm test"
+  test-target:
+    description: "What the test suite runs against: src (default) or dist. With dist
+      the build runs first, src/ is moved to $RUNNER_TEMP for the test step (and
+      restored afterwards, always), and the run gets CLDMV_TEST_TARGET=dist with
+      no NODE_ENV or NODE_OPTIONS --conditions injection, so the suite
+      resolves the package's published conditions. Falls back to src mode with a
+      warning when there is no build to test (empty build-command) or the run
+      is sharded (every leg falls back to src so the legs stay consistent; only
+      shard 1 builds). See docs/conventions/dist-tests.md."
+    required: false
+    default: "src"
+  dist-test-command:
+    description: "Command to run instead of test-command in dist mode (test-target:
+      dist) — for a suite that needs a different invocation against the built
+      output. Empty (default) reuses test-command."
+    required: false
+    default: ""
   shard:
     description: "Opt-in sharding (#697): this job's shard number, 1..shard-total. Empty (default) runs the whole suite as before. A shard runs test-command with --shard=k/n --blobs-dir=shard-blobs (or fills in {shard} and {blobs_dir}), uploads shard-blobs/ as test-shard-<node>-<k> for the check job, and only shard 1 builds, packs and uploads the build artifacts."
     required: false
@@ -45,7 +65,13 @@ inputs:
     required: false
     default: "false"
   test-environment:
-    description: "Environment for tests (affects NODE_ENV and NODE_OPTIONS --conditions flag)"
+    description: "Value of NODE_ENV and of the NODE_OPTIONS --conditions flag for the
+      tests in src mode (the default): development (default) sets
+      NODE_ENV=development and --conditions=development. In dist mode
+      (test-target: dist) the action injects no NODE_ENV and no --conditions
+      flag, so the suite resolves the package's published conditions (a test
+      command that sets its own still applies) — this input has no effect
+      there."
     required: false
     default: "development"
   enable-embedded-tests:
@@ -165,6 +191,51 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
+    # Resolve what the test suite runs against (docs/conventions/dist-tests.md):
+    # `src` (the default, today's order) or `dist` (the build runs first, src/
+    # is hidden for the test step). dist mode needs a build in THIS leg, so it
+    # falls back to src with a warning when the build is skipped (empty
+    # build-command) or the run is sharded (every leg falls back to src so the
+    # legs stay consistent; only shard 1 builds).
+    - name: Resolve test target
+      id: test-target
+      shell: bash
+      env:
+        TEST_TARGET_INPUT: ${{ inputs.test-target }}
+        BUILD_COMMAND: ${{ inputs.build-command }}
+        SHARD: ${{ inputs.shard }}
+      run: |
+        target="$TEST_TARGET_INPUT"
+        if [ -n "$target" ] && [ "$target" != "src" ] && [ "$target" != "dist" ]; then
+          echo "::error title=Invalid test-target::test-target must be 'src' or 'dist', got '$target'" >&2
+          # The always() summary still reads these outputs — say what happened
+          # instead of falling back to "src (default)".
+          echo "target=invalid" >> "$GITHUB_OUTPUT"
+          echo "reason=invalid (failed validation)" >> "$GITHUB_OUTPUT"
+          exit 1
+        elif [ "$target" = "dist" ]; then
+          if [ -z "$BUILD_COMMAND" ]; then
+            echo "::warning title=Test target::test-target: dist was requested, but there is no build to test (empty build-command); running the tests against src/ instead." >&2
+            target="src"
+            reason="src (no build to test)"
+          elif [ -n "$SHARD" ]; then
+            echo "::warning title=Test target::test-target: dist was requested, but this is a sharded run (shard $SHARD) — only shard 1 builds, so dist mode can't cover every leg; running the tests against src/ instead." >&2
+            target="src"
+            reason="src (sharded run)"
+          else
+            reason="dist (src hidden)"
+          fi
+        else
+          # Both an unset input and an explicit "src" are the default; the
+          # reusable workflows always pass "src" through explicitly, so the
+          # summary reports one reason for either.
+          target="src"
+          reason="src (default)"
+        fi
+        echo "target=$target" >> "$GITHUB_OUTPUT"
+        echo "reason=$reason" >> "$GITHUB_OUTPUT"
+        echo "Test target: $reason"
+
     - name: Install dependencies
       if: inputs.workspace-repo == ''
       uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
@@ -226,8 +297,13 @@ runs:
         shard: ${{ inputs.shard }}
         total: ${{ inputs.shard-total }}
 
+    # src mode (the default): the tests run before the build, against src/ with
+    # NODE_ENV and --conditions=<test-environment> set. In dist mode
+    # (test-target: dist) this step is skipped and the suite runs after the
+    # build instead (steps below).
     - name: Run pre-build tests
       id: pre-tests
+      if: steps.test-target.outputs.target == 'src'
       uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
       with:
         test-command: ${{ inputs.shard != '' && steps.shard-command.outputs.command || inputs.test-command }}
@@ -289,6 +365,180 @@ runs:
         paths: ${{ inputs.build-cache-paths }}
         key: ${{ steps.build-cache.outputs.key || steps.build-cache-shard.outputs.key }}
 
+    # ── dist mode (opt-in, docs/conventions/dist-tests.md) ───────────────
+    # test-target: dist: the suite runs HERE, after the build and the cache
+    # save, against the built output only. The cache save sits here because it
+    # writes under the key the restore step already computed — the ordering is
+    # not about the key; it only matters when build-cache-paths themselves
+    # live under src/, which must still exist when the save runs. The build
+    # output is snapshotted before src/ is hidden, src/ is moved to
+    # $RUNNER_TEMP for the test step and restored afterwards, always — even
+    # when the tests fail — and the snapshot is restored before the later
+    # steps (satellites, pack) see the tree.
+
+    # The dist tests run between the build and npm pack / the artifact upload,
+    # so a test that writes a fixture, snapshot or temp file under the build
+    # output would ship to npm: the pack-time tree is uploaded as built. Copy
+    # the output dirs to $RUNNER_TEMP right after the build, while they are
+    # exactly what the build produced — the restore (after the tests) puts
+    # that byte-identical copy back, so no second build is needed (an
+    # incremental build would emit nothing over a wiped tree) and no wipe
+    # happens (committed files under lib/ or build/ — a hand-written CJS
+    # lib/, an electron-builder build/ — are part of the snapshot and
+    # survive). An output dir the build did NOT produce but a test created
+    # (build/leak.txt under an otherwise-absent build/, a new lib/) is
+    # removed at restore time instead of surviving to the pack. The copy
+    # leaves the dirs in place during the tests, so a dist run that imports
+    # the built output still finds it.
+    - name: Snapshot the build output for pack
+      if: steps.test-target.outputs.target == 'dist'
+      shell: bash
+      run: |
+        snapshot="$RUNNER_TEMP/build-output-snapshot"
+        # A leftover snapshot from an earlier attempt on the same runner would
+        # nest inside the fresh one ($snapshot/dist/dist) and leak stale files
+        # into the restore — a stale snapshot dir is normal cache behavior, so
+        # clear it instead of failing.
+        rm -rf "$snapshot"
+        mkdir -p "$snapshot"
+        : > "$snapshot/dirs.list"
+        : > "$snapshot/absent.list"
+        for dir in dist lib build dist-packages; do
+          if [ -e "$dir" ]; then
+            # A failed copy must fail the job, not leave the dir out of the
+            # manifest: then the restore would skip it and its test-touched
+            # tree would ship unguarded.
+            if ! cp -a "$dir" "$snapshot/$dir"; then
+              echo "::error title=Snapshot build output failed::could not copy $dir/ to \$RUNNER_TEMP — refusing to continue with an unguarded pack-time tree." >&2
+              exit 1
+            fi
+            echo "$dir" >> "$snapshot/dirs.list"
+            echo "Snapshotted $dir/ to \$RUNNER_TEMP."
+          else
+            # The build did not produce this dir. If a test creates it, the
+            # restore below must not let it survive (it would ship in the
+            # artifact and the pack) — record the absence so the restore can
+            # remove whatever appeared.
+            echo "$dir" >> "$snapshot/absent.list"
+            echo "No $dir/ to snapshot."
+          fi
+        done
+
+    - name: Hide src for the dist test run
+      if: steps.test-target.outputs.target == 'dist'
+      shell: bash
+      run: |
+        if [ -d src ]; then
+          # A leftover hidden copy from an earlier step would be overwritten
+          # by this move and the original src/ would be lost — fail instead
+          # of "succeeding" with the tree mangled.
+          if [ -e "$RUNNER_TEMP/src-hidden" ]; then
+            echo "::error title=Hide src failed::\$RUNNER_TEMP/src-hidden already exists — a leftover from an earlier step would be overwritten. Clear it and re-run the job." >&2
+            exit 1
+          fi
+          mv src "$RUNNER_TEMP/src-hidden"
+          echo "Moved src/ to \$RUNNER_TEMP so the test step can only see the built output."
+        else
+          echo "::warning title=Dist test run::test-target is dist but no src/ directory exists — the tests will see the full checkout; dist mode assumes the fleet src/ convention." >&2
+        fi
+
+    # A command that carries its own conditions flag (--conditions=<pkg>-dev,
+    # the space form --conditions <value> or -C <value>, or an attached form
+    # -C=<value> / -C<value>) defeats the dist run: the dev condition
+    # re-enables the src entry points, so the suite would resolve src/ (were
+    # it visible) and the published conditions never get exercised. Say so
+    # loudly, but let the run continue. This reads the command string only —
+    # conditions set inside an npm script, or in a vitest config through
+    # devCondition(), are invisible here.
+    - name: Warn on a hard-coded dev condition
+      if: steps.test-target.outputs.target == 'dist'
+      shell: bash
+      env:
+        DIST_TEST_COMMAND: ${{ inputs.dist-test-command }}
+        TEST_COMMAND: ${{ inputs.test-command }}
+      run: |
+        cmd="${DIST_TEST_COMMAND:-$TEST_COMMAND}"
+        attached_conditions=' -C[0-9A-Za-z]'
+        if [[ "$cmd" == *--conditions=* || "$cmd" == *" --conditions "* || "$cmd" == *" -C "* || "$cmd" == *" -C="* || "$cmd" =~ $attached_conditions ]]; then
+          echo "::warning title=Dist test run::The test command sets --conditions (the --conditions= form, a space form (--conditions <value> or -C <value>), or an attached -C form (-C=<value> or -C<value>)), which defeats the dist run: the -dev condition re-enables the src entry points instead of the published conditions. Drop it so the suite resolves what consumers get." >&2
+        fi
+
+    - name: Run tests against dist
+      id: post-tests
+      if: steps.test-target.outputs.target == 'dist'
+      uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
+      with:
+        test-command: ${{ inputs.dist-test-command != '' && inputs.dist-test-command || inputs.test-command }}
+        # The dist run gets CLDMV_TEST_TARGET=dist and no NODE_ENV /
+        # NODE_OPTIONS --conditions injection, so the package resolves its
+        # published conditions.
+        test-target: dist
+
+    - name: Restore src after the dist test run
+      if: always() && steps.test-target.outputs.target == 'dist'
+      shell: bash
+      run: |
+        if [ -d "$RUNNER_TEMP/src-hidden" ]; then
+          # A src/ recreated while the original was hidden would turn the
+          # restore into src/src-hidden — fail loudly instead of "succeeding"
+          # with the tree mangled.
+          if [ -e src ]; then
+            echo "::error title=Restore src failed::src/ exists again while the hidden copy is still in \$RUNNER_TEMP — refusing to overwrite it. Check what recreated src/, then move \$RUNNER_TEMP/src-hidden back into src/ by hand." >&2
+            exit 1
+          fi
+          mv "$RUNNER_TEMP/src-hidden" src
+          echo "Restored src/ after the dist test run."
+        fi
+
+    # After the tests, replace the test-touched build output with the snapshot
+    # taken right after the build, so what npm pack and the artifact upload
+    # stage is byte-identical to the first build and a test cannot corrupt
+    # what ships. Dist mode and success only — a failed or cancelled run has
+    # nothing left to protect, and must not restore over anything.
+    - name: Restore the build output for pack
+      if: steps.test-target.outputs.target == 'dist'
+      shell: bash
+      run: |
+        snapshot="$RUNNER_TEMP/build-output-snapshot"
+        if [ ! -f "$snapshot/dirs.list" ]; then
+          echo "::error title=Restore build output failed::no snapshot manifest at \$RUNNER_TEMP/build-output-snapshot/dirs.list — dist mode should have snapshotted the build output right after the build." >&2
+          exit 1
+        fi
+        while IFS= read -r dir; do
+          rm -rf "$dir"
+          # A failed copy must fail the job, not leave a partial dir that
+          # passes the existence guard below and ships incomplete.
+          if ! cp -a "$snapshot/$dir" "$dir"; then
+            echo "::error title=Restore build output failed::could not copy the snapshot of $dir/ back into the checkout." >&2
+            exit 1
+          fi
+        done < "$snapshot/dirs.list"
+        # A dir that was ABSENT after the build and exists now was created by
+        # the tests (an output dir they wrote a fixture or artifact into).
+        # It holds no tracked files — the build did not produce it — so remove
+        # it instead of letting it survive the restore and ship in the
+        # artifact and the pack.
+        while IFS= read -r dir; do
+          if [ -e "$dir" ]; then
+            rm -rf "$dir"
+            echo "Removed $dir/ — the build did not produce it and the tests created it."
+          fi
+        done < "$snapshot/absent.list"
+        # What ships is this tree: a snapshotted dir that did not come back
+        # would pack an incomplete build. Fail instead of staging a partial
+        # tree.
+        status=0
+        while IFS= read -r dir; do
+          if [ ! -e "$dir" ]; then
+            echo "::error title=Restore build output failed::$dir/ was snapshotted but is missing after the restore — refusing to pack an incomplete tree." >&2
+            status=1
+          fi
+        done < "$snapshot/dirs.list"
+        if [ "$status" -ne 0 ]; then
+          exit 1
+        fi
+        echo "Restored the build output from the post-build snapshot."
+
     # Carve satellite packages from the build output into dist-packages/<name>/.
     # Optional; satellites also supported by folding the carve into build-command.
     # Runs after the build so dist/ is present, and before artifact upload so the
@@ -336,7 +586,10 @@ runs:
       env:
         NODE_VERSION: ${{ inputs.node-version }}
         PACKAGE_MANAGER: ${{ inputs.package-manager }}
-        PRE_TESTS_OUTCOME: ${{ steps.pre-tests.outcome }}
+        # The tests run in different positions by mode (pre-build in src mode,
+        # post-build in dist mode); this covers either position.
+        PRE_TESTS_OUTCOME: ${{ steps.test-target.outputs.target == 'dist' && steps.post-tests.outcome || steps.pre-tests.outcome }}
+        TEST_TARGET: ${{ steps.test-target.outputs.reason }}
         BUILD_OUTCOME: ${{ steps.build.outcome }}
         SHARD: ${{ inputs.shard }}
         SHARD_TOTAL: ${{ inputs.shard-total }}

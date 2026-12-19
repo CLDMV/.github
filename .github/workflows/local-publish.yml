@@ -115,6 +115,8 @@ jobs:
             skip_performance_tests: true
             skip_matrix_tests: true
             test_environment: "development"
+            test_target: "src"
+            dist_test_command: ""
 
     publish:
         name: "📦 Publish Package"

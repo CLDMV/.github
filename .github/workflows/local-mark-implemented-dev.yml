@@ -1,0 +1,46 @@
+#
+# @Project: @cldmv/.github
+# @Filename: /.github/workflows/local-mark-implemented-dev.yml
+# @Date: 2026-12-18 00:00:00 -08:00 (1797580800)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Dogfood: runs this repo's own mark-implemented-dev reusable against this
+# repo. A manual dispatch runs only from the `dev` branch itself (the reusable
+# gates the dispatch event on the dispatched branch being `inputs.branch`).
+# The relative `uses:` loads this branch's copy of the reusable YAML, but the
+# reusable calls create-app-token@v4 and mark-implemented-issues@v4, so it
+# does not exercise changes to those actions' code.
+#
+# Part of the STANDARD v4 set — every v4 repo carries this file. The caller
+# template is examples/individual-repo-workflows/release-companions/
+# mark-implemented-dev.yml. On a push to `dev` it moves each open issue whose
+# fix is in dev's unreleased commits to `status: implemented - dev` — "built,
+# not yet on the integration branch". A repo with no `dev` branch never
+# auto-triggers it, and a manual dispatch runs only from the `dev` branch.
+# The issue stays open; it moves to `status: implemented` when the work is
+# promoted and closes when the release ships.
+name: 🏷️ Mark Implemented on Dev
+
+on:
+    push:
+        branches: [dev]
+    workflow_dispatch: # manual kick — backfills the whole branch's unmarked queue
+
+# Serialize: each run re-walks the whole unreleased queue, so queueing (not
+# cancelling) keeps the labels converging; the action itself is idempotent.
+concurrency:
+    group: mark-implemented-dev-${{ github.repository }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+jobs:
+    mark-implemented-dev:
+        uses: ./.github/workflows/reusable-mark-implemented-dev.yml
+        secrets:
+            BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
+            BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}

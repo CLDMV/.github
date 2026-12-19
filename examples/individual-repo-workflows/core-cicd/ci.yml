@@ -76,7 +76,7 @@ on:
                 required: false
                 default: "npm"
             test_environment:
-                description: "Environment for tests (affects NODE_ENV and NODE_OPTIONS --conditions flag)"
+                description: "Environment for tests in src mode (the default): sets NODE_ENV and the NODE_OPTIONS --conditions flag. No effect in dist mode (test_target: dist), where the action injects no NODE_ENV and no --conditions flag (a test command that sets its own still applies). See docs/conventions/dist-tests.md."
                 type: string
                 required: false
                 default: "development"
@@ -250,6 +250,26 @@ jobs:
               *.md
               LICENSE
               .gitignore
+            # Paths whose changes skip the Build & Test matrix and run only the
+            # cheap legs (type check, lint/format) (#723). The reusable applies
+            # built-in defaults on its own — **.md, *.md, docs/**, LICENSE,
+            # .gitignore, tools/** and .github/** — so docs and tooling changes
+            # never run the test matrix. .github/workflows/** ALWAYS runs the
+            # tests; that rule is fixed in the paths gate and no input
+            # overrides it. Setting test_skip_default_paths REPLACES the whole
+            # default list; an explicit empty string turns the defaults off
+            # (do that if your docs or tools content IS covered by tests).
+            # Add repo-specific globs with test_skip_include_paths, and
+            # always-run files with test_skip_exclude_paths (it wins over both
+            # lists — e.g. carve a tested script out of the tools/** default).
+            # The repo Actions variables CLDMV_TEST_SKIP_INCLUDE_PATHS and
+            # CLDMV_TEST_SKIP_EXCLUDE_PATHS (multiline) do the same without
+            # editing this file.
+            # test_skip_include_paths: |
+            #     dist/**
+            #     coverage/**
+            # test_skip_exclude_paths: |
+            #     tools/dev/inspect-api-structure.mjs
             debug: ${{ github.event.inputs.debug == 'true' }}
             node_version: ${{ github.event.inputs.node_version || 'lts/*' }}
             # Dev toolchain floor (package.json devEngines), not the package runtime floor (engines).
@@ -284,6 +304,13 @@ jobs:
             # test_command: "NODE_ENV=test npm test"  # Override NODE_ENV only
             # test_command: "NODE_ENV=test NODE_OPTIONS='--conditions=slothlet-dev' npm test"  # Override both
             test_environment: ${{ github.event.inputs.test_environment || 'development' }} # Alternative to setting in test_command
+            # Run the tests against the built dist/ instead of src/ (opt-in): the build
+            # runs first, src/ is hidden for the test step and restored afterwards, and
+            # the run gets CLDMV_TEST_TARGET=dist with no NODE_ENV / --conditions, so
+            # the package resolves its published conditions. Left at the default here.
+            # See docs/conventions/dist-tests.md.
+            # test_target: "dist"
+            # dist_test_command: "npm run test:dist"  # Optional: a different command for the dist run
             # Browser tests (opt-in): run once on the latest LTS Node in their own
             # 🌐 Browser Tests job instead of in test_command on every matrix leg.
             # A failure blocks the PR like a failed matrix leg. Leave unset to skip.
@@ -451,6 +478,7 @@ jobs:
                   IS_MASTER_SYNC: ${{ needs.ci.outputs.is_master_sync }}
                   DOCS_ONLY: ${{ needs.ci.outputs.docs_only }}
                   NO_NODE: ${{ needs.ci.outputs.no_node }}
+                  TEST_SKIP: ${{ needs.ci.outputs.test_skip }}
                   CI_RESULT: ${{ needs.ci.result }}
               run: |
                 # In-repo PR whose head SHA the push run tested (a feature PR, or
@@ -468,10 +496,36 @@ jobs:
                   exit 1
                 fi
                 echo "ci.result=$CI_RESULT  docs_only=$DOCS_ONLY  is_master_sync=$IS_MASTER_SYNC  no_node=$NO_NODE"
+                # A failed run red-lights before any skip branch can
+                # green-light it: on a test-skipped change the cheap legs still
+                # run, and a failing type check or lint/format fails the
+                # reusable without failing its `ci` job — only the reusable's
+                # overall result (this value) carries it (#723).
+                if [ "$CI_RESULT" = "failure" ] || [ "$CI_RESULT" = "cancelled" ]; then
+                  echo "Reusable CI did not pass."
+                  exit 1
+                fi
                 # next/hotfixes was force-synced to master — head SHA matches the
                 # default branch, nothing new to test, green-light without running CI.
                 if [ "$IS_MASTER_SYNC" = "true" ]; then
                   echo "Branch tip matches master — Required PR Check passes without running CI."
+                  exit 0
+                fi
+                # Docs-only PR — the reusable skipped the heavy chain and exported
+                # docs_only=true. Checked before TEST_SKIP because an empty diff
+                # sets both, and the docs-only reason is the accurate one.
+                # Green-light Required PR Check so the ruleset doesn't block a
+                # docs change.
+                if [ "$DOCS_ONLY" = "true" ]; then
+                  echo "Docs-only change — Required PR Check passes without running CI."
+                  exit 0
+                fi
+                # Test-skip paths matched (#723) — the reusable skipped the
+                # Build & Test matrix and exported test_skip=true. The reusable
+                # also folds test_skip into no_node, so older mirrors that only
+                # read no_node pass too; this branch just names the reason.
+                if [ "$TEST_SKIP" = "true" ]; then
+                  echo "Test-skip paths matched — Required PR Check passes without running the test matrix (the type check ran unless it was skipped or node_project is false; lint/format runs on integration-branch pushes)."
                   exit 0
                 fi
                 # Repo has no Node project (`node_project: false`) — the reusable
@@ -480,19 +534,11 @@ jobs:
                   echo "No Node project (node_project: false) — Required PR Check passes without running the Node chain."
                   exit 0
                 fi
-                # Docs-only PR — the reusable skipped the heavy chain and exported
-                # docs_only=true. Green-light Required PR Check so the ruleset
-                # doesn't block a docs change.
-                if [ "$DOCS_ONLY" = "true" ]; then
-                  echo "Docs-only change — Required PR Check passes without running CI."
-                  exit 0
-                fi
+                # failure/cancelled already exited red above; what's left is
+                # success, 'skipped' or undefined.
                 if [ "$CI_RESULT" = "success" ]; then
                   echo "Reusable CI passed."
                   exit 0
-                elif [ "$CI_RESULT" = "failure" ] || [ "$CI_RESULT" = "cancelled" ]; then
-                  echo "Reusable CI did not pass."
-                  exit 1
                 else
                   # covers 'skipped' or undefined; force red to avoid silent green
                   echo "Reusable CI produced no pass/fail; treating as failure."
