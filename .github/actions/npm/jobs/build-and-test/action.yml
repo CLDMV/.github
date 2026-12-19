@@ -385,15 +385,24 @@ runs:
     # incremental build would emit nothing over a wiped tree) and no wipe
     # happens (committed files under lib/ or build/ — a hand-written CJS
     # lib/, an electron-builder build/ — are part of the snapshot and
-    # survive). The copy leaves the dirs in place during the tests, so a
-    # dist run that imports the built output still finds it.
+    # survive). An output dir the build did NOT produce but a test created
+    # (build/leak.txt under an otherwise-absent build/, a new lib/) is
+    # removed at restore time instead of surviving to the pack. The copy
+    # leaves the dirs in place during the tests, so a dist run that imports
+    # the built output still finds it.
     - name: Snapshot the build output for pack
       if: steps.test-target.outputs.target == 'dist'
       shell: bash
       run: |
         snapshot="$RUNNER_TEMP/build-output-snapshot"
+        # A leftover snapshot from an earlier attempt on the same runner would
+        # nest inside the fresh one ($snapshot/dist/dist) and leak stale files
+        # into the restore — a stale snapshot dir is normal cache behavior, so
+        # clear it instead of failing.
+        rm -rf "$snapshot"
         mkdir -p "$snapshot"
         : > "$snapshot/dirs.list"
+        : > "$snapshot/absent.list"
         for dir in dist lib build dist-packages; do
           if [ -e "$dir" ]; then
             # A failed copy must fail the job, not leave the dir out of the
@@ -406,6 +415,11 @@ runs:
             echo "$dir" >> "$snapshot/dirs.list"
             echo "Snapshotted $dir/ to \$RUNNER_TEMP."
           else
+            # The build did not produce this dir. If a test creates it, the
+            # restore below must not let it survive (it would ship in the
+            # artifact and the pack) — record the absence so the restore can
+            # remove whatever appeared.
+            echo "$dir" >> "$snapshot/absent.list"
             echo "No $dir/ to snapshot."
           fi
         done
@@ -415,6 +429,13 @@ runs:
       shell: bash
       run: |
         if [ -d src ]; then
+          # A leftover hidden copy from an earlier step would be overwritten
+          # by this move and the original src/ would be lost — fail instead
+          # of "succeeding" with the tree mangled.
+          if [ -e "$RUNNER_TEMP/src-hidden" ]; then
+            echo "::error title=Hide src failed::\$RUNNER_TEMP/src-hidden already exists — a leftover from an earlier step would be overwritten. Clear it and re-run the job." >&2
+            exit 1
+          fi
           mv src "$RUNNER_TEMP/src-hidden"
           echo "Moved src/ to \$RUNNER_TEMP so the test step can only see the built output."
         else
@@ -492,6 +513,17 @@ runs:
             exit 1
           fi
         done < "$snapshot/dirs.list"
+        # A dir that was ABSENT after the build and exists now was created by
+        # the tests (an output dir they wrote a fixture or artifact into).
+        # It holds no tracked files — the build did not produce it — so remove
+        # it instead of letting it survive the restore and ship in the
+        # artifact and the pack.
+        while IFS= read -r dir; do
+          if [ -e "$dir" ]; then
+            rm -rf "$dir"
+            echo "Removed $dir/ — the build did not produce it and the tests created it."
+          fi
+        done < "$snapshot/absent.list"
         # What ships is this tree: a snapshotted dir that did not come back
         # would pack an incomplete build. Fail instead of staging a partial
         # tree.

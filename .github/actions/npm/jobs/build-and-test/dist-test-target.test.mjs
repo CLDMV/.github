@@ -158,6 +158,46 @@ ok(
 	stepIf(steps[restoreOutput]) === "steps.test-target.outputs.target == 'dist'",
 	stepIf(steps[restoreOutput])
 );
+ok(
+	"the snapshot step is gated on dist mode (an always() here would snapshot mid-src-mode too)",
+	stepIf(steps[snapshot]) === "steps.test-target.outputs.target == 'dist'",
+	stepIf(steps[snapshot])
+);
+ok(
+	"the hide-src step is gated on dist mode (hiding src/ in src mode would break the suite)",
+	stepIf(steps[hide]) === "steps.test-target.outputs.target == 'dist'",
+	stepIf(steps[hide])
+);
+ok(
+	"the dev-condition warning step is gated on dist mode",
+	stepIf(steps[warn]) === "steps.test-target.outputs.target == 'dist'",
+	stepIf(steps[warn])
+);
+ok(
+	"the run-tests-against-dist step is gated on dist mode (it injects CLDMV_TEST_TARGET=dist)",
+	stepIf(steps[postTests]) === "steps.test-target.outputs.target == 'dist'",
+	stepIf(steps[postTests])
+);
+ok(
+	"the snapshot records the output dirs the build did not produce",
+	Boolean(steps[snapshot] && steps[snapshot].includes('"$snapshot/absent.list"')),
+	steps[snapshot]
+);
+ok(
+	"the restore removes output dirs the tests created that the build did not produce",
+	Boolean(steps[restoreOutput] && steps[restoreOutput].includes("the build did not produce it and the tests created it")),
+	steps[restoreOutput]
+);
+ok(
+	"the snapshot clears a leftover snapshot dir before creating the fresh one",
+	Boolean(steps[snapshot] && steps[snapshot].includes('rm -rf "$snapshot"\n        mkdir -p "$snapshot"')),
+	steps[snapshot]
+);
+ok(
+	"the hide step fails when a leftover hidden src copy exists instead of overwriting it",
+	Boolean(steps[hide] && steps[hide].includes('if [ -e "$RUNNER_TEMP/src-hidden" ]') && steps[hide].includes("Hide src failed")),
+	steps[hide]
+);
 
 const preTestsStep = steps[preTests];
 const postTestsStep = steps[postTests];
