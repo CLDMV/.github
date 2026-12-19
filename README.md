@@ -4,17 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.58.0 (December 2026)
+### Latest: v4.59.0 (December 2026)
 
-- **The org bootstrap and label sync can refuse forks** — set `refuse_forks: "true"` on the `org-bootstrap-repo` action and it fails on a fork before changing anything, whatever `force` or `dry_run` say. Set `skip_forks: true` on the label sync and a full-org sweep leaves forks alone, while an explicit list that names a fork stops before any write. The `org-onboarding.yml` example turns both on, refuses forks in explicit lists before its matrix starts, and drops `include_forks`. Opt-in: callers that don't set them see no change.
-- [View full v4.58.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md)
+- **Skip the test matrix for changes no test covers** — a change that touches only docs, `LICENSE`, `.gitignore`, `tools/**` or `.github/` content now runs only the cheap CI legs. Replace or turn off the default list with `test_skip_default_paths`, add globs with `test_skip_include_paths`, and name always-tested files with `test_skip_exclude_paths`. Workflow changes always run the tests.
+- **Run the tests against the built `dist/`** — `test_target: dist` builds first and runs the suite with `src/` moved aside, so the package resolves the way a consumer's import would. The build output is restored from a snapshot after the tests, so nothing the tests write reaches the pack.
+- [View full v4.59.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.0.md)
 
 ### Recent Releases
 
+- **v4.58.0** (December 2026) — the org bootstrap and label sync can refuse forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md))
 - **v4.57.0** (December 2026) — browser tests as one job per browser on every CI run, pull requests included ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.57.0.md))
 - **v4.56.2** (December 2026) — a release PR whose push run never fired recovers with a close and reopen, and sharded runs delete their shard artifacts ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.2.md))
 - **v4.56.1** (December 2026) — the lint and format autofix publishes its `style/autofix` pull request again ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.1.md))
-- **v4.56.0** (December 2026) — opt-in sharding of the Node test and coverage jobs with `@cldmv/vitest-runner` 2.2.0 ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.56.0.md))
 
 ## 📋 Quick Start
 
