@@ -267,10 +267,11 @@ jobs:
                   # forks. An explicit list (inline or file) that names a fork, or
                   # a repo that can't be read, stops the run here, before the
                   # matrix starts. Auto-discovery already dropped forks above.
+                  # Commands in the loop read from /dev/null so they can't swallow the rest of the list.
                   if [ "$mode" != "auto-discover" ]; then
                       fork_hits=""
                       while IFS= read -r entry; do
-                          if ! fork_flag=$(gh api "repos/$entry" --jq '.fork' 2>/dev/null); then
+                          if ! fork_flag=$(gh api "repos/$entry" --jq '.fork' 2>/dev/null </dev/null); then
                               echo "::error::Could not read $entry to check whether it is a fork" >&2
                               fork_hits="${fork_hits}${entry} (unreadable) "
                           elif [ "$fork_flag" = "true" ]; then

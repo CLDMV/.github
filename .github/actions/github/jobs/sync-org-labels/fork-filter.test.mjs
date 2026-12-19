@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { parseSkipForks, parseRepoNames, splitForks, checkExplicitRepos } from "./fork-filter.mjs";
+import { parseSkipForks, parseRepoNames, splitForks, checkExplicitRepos, checkDiagnosticRepo } from "./fork-filter.mjs";
 
 // parseSkipForks
 assert.equal(parseSkipForks("true"), true);
@@ -26,8 +26,21 @@ assert.deepEqual(checkExplicitRepos([ok], true), { ok: true });
 const bad = checkExplicitRepos([ok, fork], true);
 assert.equal(bad.ok, false);
 assert.match(bad.message, /fork: b/);
-assert.doesNotMatch(bad.message, /\ba\b,/);
+assert.doesNotMatch(bad.message, /:\s*a\b|,\s*a\b/);
+assert.match(bad.message, /names fork: b\./);
 const bad2 = checkExplicitRepos([fork, gone], true);
 assert.match(bad2.message, /could not be read: c/);
+
+// checkDiagnosticRepo
+const diagSlug = "example-org/.github";
+assert.deepEqual(checkDiagnosticRepo({ status: 500, data: null }, false, diagSlug), { ok: true });
+assert.deepEqual(checkDiagnosticRepo({ status: 200, data: { fork: true } }, false, diagSlug), { ok: true });
+assert.deepEqual(checkDiagnosticRepo({ status: 200, data: { fork: false } }, true, diagSlug), { ok: true });
+const diagFork = checkDiagnosticRepo({ status: 200, data: { fork: true } }, true, diagSlug);
+assert.equal(diagFork.ok, false);
+assert.match(diagFork.message, /example-org\/\.github is a fork/);
+const diagGone = checkDiagnosticRepo({ status: 404, data: null }, true, diagSlug);
+assert.equal(diagGone.ok, false);
+assert.match(diagGone.message, /could not be read \(HTTP 404\)/);
 
 console.log("fork-filter tests passed");

@@ -71,3 +71,28 @@ export function checkExplicitRepos(resolved, skip) {
 		message: `skip_forks is on and the repos list names ${problems.join("; ")}. The org's tooling only runs on the org's own repos, never on forks. No repo was changed.`
 	};
 }
+
+/**
+ * The token diagnostic in sync.mjs writes a temporary label to the org's `.github` repo.
+ * With `skip` on, that repo must be readable and not a fork before the write happens.
+ * @param {{ status: number, data?: {fork?: boolean}|null }} read - result of `GET /repos/{org}/.github`
+ * @param {boolean} skip
+ * @param {string} slug - `org/.github`, used in the message
+ * @returns {{ ok: true } | { ok: false, message: string }}
+ */
+export function checkDiagnosticRepo(read, skip, slug) {
+	if (!skip) return { ok: true };
+	if (read.status !== 200) {
+		return {
+			ok: false,
+			message: `skip_forks is on and ${slug} could not be read (HTTP ${read.status}), so the token diagnostic won't write to it. No repo was changed.`
+		};
+	}
+	if (read.data?.fork === true) {
+		return {
+			ok: false,
+			message: `skip_forks is on and ${slug} is a fork. The org's tooling only runs on the org's own repos, never on forks. No repo was changed.`
+		};
+	}
+	return { ok: true };
+}

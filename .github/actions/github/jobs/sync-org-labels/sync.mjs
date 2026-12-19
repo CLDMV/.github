@@ -18,7 +18,7 @@
 
 import { appendFileSync, readFileSync } from "fs";
 import { validateLabelCatalog } from "./validate-catalog.mjs";
-import { parseSkipForks, parseRepoNames, splitForks, checkExplicitRepos } from "./fork-filter.mjs";
+import { parseSkipForks, parseRepoNames, splitForks, checkExplicitRepos, checkDiagnosticRepo } from "./fork-filter.mjs";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -150,6 +150,17 @@ if (SKIP_FORKS && explicitNames.length > 0) {
 		explicitResolved.push({ name, status, data: status === 200 ? body : null });
 	}
 	const verdict = checkExplicitRepos(explicitResolved, SKIP_FORKS);
+	if (!verdict.ok) {
+		console.error(`::error title=Forks not allowed::${verdict.message}`);
+		summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${verdict.message}`);
+		process.exit(1);
+	}
+}
+
+// validateToken() writes a temporary label to the org's .github repo; with skip_forks on, make sure that repo isn't a fork first.
+if (SKIP_FORKS) {
+	const diag = await api(`/repos/${ORG}/.github`);
+	const verdict = checkDiagnosticRepo({ status: diag.status, data: diag.status === 200 ? diag.body : null }, SKIP_FORKS, `${ORG}/.github`);
 	if (!verdict.ok) {
 		console.error(`::error title=Forks not allowed::${verdict.message}`);
 		summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${verdict.message}`);
