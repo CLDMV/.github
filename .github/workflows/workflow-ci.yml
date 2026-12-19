@@ -33,7 +33,7 @@ on:
                 # legs' results (#723).
                 value: ${{ jobs.required-check.outputs.no_node }}
             test_skip:
-                description: "true when every changed file matched the declared test-skip paths (built-in defaults + test_skip_paths + CLDMV_TEST_SKIP_PATHS): the Build & Test matrix, coverage and browser legs did not run, while the type check still did unless it was skipped or the repo has no Node project, and lint/format ran on integration-branch pushes. The skip is written to the run summary. Callers may green-light their Required PR Check on this directly only after the run's own result is success — a failing type check or lint/format on a test-skipped change still fails the run (`no_node` reports false then, so mirrors that read it are covered)."
+                description: "true when every changed file matched the declared test-skip paths (test_skip_default_paths + test_skip_include_paths, minus test_skip_exclude_paths and the fixed .github/workflows/** rule, with the CLDMV_TEST_SKIP_INCLUDE_PATHS / CLDMV_TEST_SKIP_EXCLUDE_PATHS variables unioned in): the Build & Test matrix, coverage and browser legs did not run, while the type check still did unless it was skipped or the repo has no Node project, and lint/format ran on integration-branch pushes. The skip is written to the run summary. Callers may green-light their Required PR Check on this directly only after the run's own result is success — a failing type check or lint/format on a test-skipped change still fails the run (`no_node` reports false then, so mirrors that read it are covered)."
                 value: ${{ jobs.paths-gate.outputs.test_skip }}
         inputs:
             node_project:
@@ -60,16 +60,28 @@ on:
                     LICENSE
                     .gitignore
                 description: "Multiline list of GitHub paths-ignore-style globs. When every changed file matches one of these, the CI matrix is skipped and `docs_only` output is set to `true` so the caller can post a green Required PR Check without running the heavy chain. Do NOT put these on the `on:` trigger — that skips the workflow entirely and the required check never posts."
-            test_skip_paths:
+            test_skip_default_paths:
+                required: false
+                type: string
+                default: |
+                    **.md
+                    *.md
+                    docs/**
+                    LICENSE
+                    .gitignore
+                    tools/**
+                    .github/**
+                description: "Multiline list of the built-in default test-skip globs — docs files, LICENSE, .gitignore, ALL of tools/** and .github/** — so docs and tooling changes stop running the test matrix fleet-wide without any repo configuring anything (#723). Setting it REPLACES the whole list; an explicit empty string turns the defaults off (skip tests only for the paths the repo declares itself). .github/workflows/** is never skipped: it is a fixed rule in the paths gate, not a list entry, so no value here can override it. A repo whose docs or tools content IS covered by tests should set the list to its own globs (or empty) and use test_skip_include_paths for the rest."
+            test_skip_include_paths:
                 required: false
                 type: string
                 default: ""
-                description: "Multiline list of extra globs whose changes run only the cheap legs (type check, lint/format) and skip the Build & Test matrix, coverage and browser legs (#723). Unioned with the built-in defaults (see default_test_skip_paths) and the CLDMV_TEST_SKIP_PATHS Actions variable; a change is skipped only when EVERY changed file matches. Useful for source paths with no covering tests (dist/**, coverage/**, generated files)."
-            default_test_skip_paths:
+                description: "Multiline list of extra globs whose changes run only the cheap legs (type check, lint/format) and skip the Build & Test matrix, coverage and browser legs (#723). Added to test_skip_default_paths; a change is skipped only when EVERY changed file matches that union and none matches test_skip_exclude_paths. The repo's CLDMV_TEST_SKIP_INCLUDE_PATHS Actions variable is unioned in too. Useful for source paths with no covering tests (dist/**, coverage/**, generated files)."
+            test_skip_exclude_paths:
                 required: false
-                type: boolean
-                default: true
-                description: "Apply the built-in default test-skip paths — **.md, *.md, docs/**, LICENSE, .gitignore, tools/dev/** and .github/** except .github/workflows/** — so docs and dev-tool changes stop running the test matrix fleet-wide without any repo configuring anything. Set false to skip tests only for the paths the repo declares itself (test_skip_paths / CLDMV_TEST_SKIP_PATHS). A repo whose tools/dev or docs content IS tested should opt out."
+                type: string
+                default: ""
+                description: "Multiline list of globs whose matching files ALWAYS run the tests — an exclusion wins over test_skip_default_paths and test_skip_include_paths (#723). The repo's CLDMV_TEST_SKIP_EXCLUDE_PATHS Actions variable is unioned in too. Use it to carve tested files out of a broad skip glob, e.g. slothlet's tools/dev/inspect-api-structure.mjs under the tools/** default. .github/workflows/** always runs the tests regardless; that rule is fixed in the paths gate and no input can override it."
             debug:
                 required: false
                 type: boolean
@@ -507,9 +519,18 @@ jobs:
               uses: CLDMV/.github/.github/actions/common/steps/paths-gate@v4
               with:
                   paths_ignore: ${{ inputs.paths_ignore }}
-                  test_skip_paths: ${{ inputs.test_skip_paths }}
-                  test_skip_paths_variable: ${{ vars.CLDMV_TEST_SKIP_PATHS }}
-                  test_skip_default: ${{ inputs.default_test_skip_paths }}
+                  test_skip_default_paths: ${{ inputs.test_skip_default_paths }}
+                  # The repo's CLDMV_TEST_SKIP_INCLUDE_PATHS /
+                  # CLDMV_TEST_SKIP_EXCLUDE_PATHS variables are unioned into
+                  # the two lists here (a blank line between them is harmless;
+                  # the gate drops blank and `#` lines), so a repo can declare
+                  # skip paths without editing its workflow (#723).
+                  test_skip_include_paths: |
+                      ${{ inputs.test_skip_include_paths }}
+                      ${{ vars.CLDMV_TEST_SKIP_INCLUDE_PATHS }}
+                  test_skip_exclude_paths: |
+                      ${{ inputs.test_skip_exclude_paths }}
+                      ${{ vars.CLDMV_TEST_SKIP_EXCLUDE_PATHS }}
                   # This workflow's jobs consume test_skip, so its run summary
                   # names the skip; other paths-gate consumers (CodeQL gating)
                   # leave this off (#723).

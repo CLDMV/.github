@@ -10,17 +10,21 @@
  * while still posting a green Required PR Check on docs-only PRs.
  *
  * Test-skip paths (#723): the same changed-file set also decides `test_skip` —
- * every changed file matching the built-in default categories (docs, dev
- * tooling, non-workflow `.github` content), the caller's `test_skip_paths`
- * input or its `CLDMV_TEST_SKIP_PATHS` variable means the Build & Test matrix,
- * coverage and browser legs don't run, while the type check runs unless it is
- * skipped or the repo has no Node project and lint/format runs on
- * integration-branch pushes. The skip is written to the run summary when the caller opts in
- * (`test_skip_summary`), so a CI run is never silent about it.
- * Patterns starting with `!` exclude a file from a test-skip list (the
- * built-in default keeps `.github/workflows/**` out of its `.github/**`
- * skip); `paths_ignore` has no negation and matches a leading `!` literally,
- * as it always has.
+ * a change is skipped when EVERY changed file is skippable, i.e. it matches
+ * the caller's `test_skip_default_paths` list (the built-in default
+ * categories: docs, `tools/**`, non-workflow `.github` content) or its
+ * `test_skip_include_paths` list, and does NOT match `test_skip_exclude_paths`
+ * — a matching exclusion file always runs the tests, whatever else matches
+ * it. A skip means the Build & Test matrix, coverage and browser legs don't
+ * run, while the type check runs unless it is skipped or the repo has no Node
+ * project and lint/format runs on integration-branch pushes. The skip is
+ * written to the run summary when the caller opts in (`test_skip_summary`),
+ * so a CI run is never silent about it.
+ * `.github/workflows/**` is a FIXED exclusion, not a list entry: a change to
+ * what CI even runs always runs the matrix, and no input can override it.
+ * All three lists are plain glob lists — there is no `!` negation, and
+ * `paths_ignore` never had one (a leading `!` matches literally, as it
+ * always has).
  *
  * Event handling:
  *   - pull_request / pull_request_target → GET /pulls/{n}/files (paginated)
@@ -119,64 +123,43 @@ function globMatch(name, pattern) {
 }
 
 /**
- * Split a glob list into positive patterns and negated (`!`) exclusions.
- * A file matches such a list when it matches at least one positive pattern
- * and no negated one — the exclusion always wins. GitHub's own
- * paths-ignore has no negation; this is a local extension the built-in
- * test-skip default uses to keep `.github/workflows/**` out of a `.github/**`
- * skip.
+ * Split a multiline glob list into its patterns. Blank lines and `#` comment
+ * lines are dropped; there is no negation — exclusions live in their own
+ * list (`test_skip_exclude_paths`), and `paths_ignore` has none.
  *
  * @param {string} raw - Multiline glob list, `#` comments allowed.
- * @returns {{include: string[], exclude: string[]}}
+ * @returns {string[]}
  */
-function compilePatterns(raw) {
-	const include = [];
-	const exclude = [];
-	for (const s of raw
+function parsePatterns(raw) {
+	return raw
 		.split("\n")
 		.map((s) => s.trim())
-		.filter((s) => s && !s.startsWith("#"))) {
-		if (s.startsWith("!")) exclude.push(s.slice(1));
-		else include.push(s);
-	}
-	return { include, exclude };
+		.filter((s) => s && !s.startsWith("#"));
 }
 
 /**
- * Does a file match a compiled pattern list?
+ * Does a file match any pattern in the list?
  *
  * @param {string} file
- * @param {{include: string[], exclude: string[]}} set
+ * @param {string[]} patterns
  * @returns {boolean}
  */
-function matchesAny(file, { include, exclude }) {
-	if (exclude.some((p) => globMatch(file, p))) return false;
-	return include.some((p) => globMatch(file, p));
+function matchesAny(file, patterns) {
+	return patterns.some((p) => globMatch(file, p));
 }
 
 /** Prefixes feature-pr.yml routes into `next`. Keep in step with its case arms. */
 const NEXT_PREFIXES = ["feat", "feature", "fix", "docs", "chore", "deps", "refactor", "ci", "perf", "test", "style", "release"];
 
 /**
- * Built-in default test-skip paths (#723): categories whose changes have no
- * covering tests in a typical repo — docs, the repo's own metadata, dev
- * tooling and non-workflow `.github` content. Applied only when the caller
- * passes `test_skip_default: true` (the CI workflow does by default; other
- * consumers of this action stay off, as does a missing or empty input);
- * extend with `test_skip_paths` and the caller's `CLDMV_TEST_SKIP_PATHS`
- * variable. The negation keeps CI configuration (workflow edits change what
- * CI even runs) out of the skip.
+ * Fixed test-skip exclusion (#723): a file under `.github/workflows/**`
+ * ALWAYS runs the tests, whatever the caller declares. This is not a list
+ * entry and no input can override it — a change to what CI even runs must
+ * always run the matrix. The caller's `test_skip_exclude_paths` (and the
+ * repo's `CLDMV_TEST_SKIP_EXCLUDE_PATHS` variable, which the CI workflow
+ * unions into it) can only add more always-run files, never remove this one.
  */
-const DEFAULT_TEST_SKIP_PATHS = [
-	"**.md",
-	"*.md",
-	"docs/**",
-	"LICENSE",
-	".gitignore",
-	"tools/dev/**",
-	".github/**",
-	"!.github/workflows/**"
-];
+const FIXED_TEST_EXCLUDE_PATHS = ".github/workflows/**";
 
 /**
  * The compare API lists at most 300 files. A diff that reaches the cap may be
@@ -314,19 +297,6 @@ async function collectChangedFiles({ token, owner, repo }) {
 }
 
 /**
- * Merge compiled pattern lists into one (later exclusions apply globally).
- *
- * @param {...{include: string[], exclude: string[]}} sets
- * @returns {{include: string[], exclude: string[]}}
- */
-function mergeSets(...sets) {
-	return {
-		include: sets.flatMap((s) => s.include),
-		exclude: sets.flatMap((s) => s.exclude)
-	};
-}
-
-/**
  * Write the test-skip section to the run summary. Only called when the skip
  * is the actual reason the heavy legs didn't run — a docs-only change skips
  * everything anyway and needs no second explanation.
@@ -345,23 +315,19 @@ function writeSkipSummary(files, reason) {
 }
 
 try {
-	// Legacy behaviour for paths_ignore: a plain glob list, no `!` negation —
-	// a leading `!` was always an inert literal pattern here. The `!`
-	// exclusion extension applies to the test-skip lists only (#723).
-	const ignoreSet = {
-		include: getInput("paths_ignore")
-			.split("\n")
-			.map((s) => s.trim())
-			.filter((s) => s && !s.startsWith("#")),
-		exclude: []
-	};
-	const skipSet = mergeSets(
-		getInput("test_skip_default") === "true" ? compilePatterns(DEFAULT_TEST_SKIP_PATHS.join("\n")) : { include: [], exclude: [] },
-		compilePatterns(getInput("test_skip_paths")),
-		compilePatterns(getInput("test_skip_paths_variable"))
-	);
+	// paths_ignore: a plain glob list, no negation — a leading `!` is an
+	// inert literal pattern here, as it always has been.
+	const ignorePatterns = parsePatterns(getInput("paths_ignore"));
+	// Test-skip set (#723): a file is skippable when it matches the default
+	// paths or the include paths and none of the exclusions. The caller's
+	// `CLDMV_TEST_SKIP_INCLUDE_PATHS` / `CLDMV_TEST_SKIP_EXCLUDE_PATHS`
+	// variables are unioned into these two lists by the CI workflow before
+	// they get here. The fixed `.github/workflows/**` exclusion rides in the
+	// exclusion list, so it wins over both.
+	const skipInclude = [...parsePatterns(getInput("test_skip_default_paths")), ...parsePatterns(getInput("test_skip_include_paths"))];
+	const skipExclude = [...parsePatterns(getInput("test_skip_exclude_paths")), FIXED_TEST_EXCLUDE_PATHS];
 
-	if (ignoreSet.include.length === 0 && skipSet.include.length === 0) {
+	if (ignorePatterns.length === 0 && skipInclude.length === 0) {
 		console.log("ℹ️ paths_ignore and the test-skip paths are empty — opting out (docs_only=false, test_skip=false).");
 		setOutputs({ docs_only: "false", test_skip: "false" });
 		process.exit(0);
@@ -371,10 +337,11 @@ try {
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
 
 	console.log("📑 Ignore patterns:");
-	for (const p of ignoreSet.include) console.log(`  ${p}`);
-	console.log("⏭️ Test-skip patterns:");
-	for (const p of skipSet.include) console.log(`  ${p}`);
-	for (const p of skipSet.exclude) console.log(`  !${p}`);
+	for (const p of ignorePatterns) console.log(`  ${p}`);
+	console.log("⏭️ Test-skip include patterns:");
+	for (const p of skipInclude) console.log(`  ${p}`);
+	console.log("⏭️ Test-skip exclude patterns (matching files always run the tests):");
+	for (const p of skipExclude) console.log(`  ${p}`);
 
 	const { files, reason, fallback } = await collectChangedFiles({ token, owner, repo });
 
@@ -392,18 +359,21 @@ try {
 	} else {
 		console.log(`📂 Changed files (${files.length}, source: ${reason}):`);
 		let tracked = 0;
-		let skippable = 0;
+		let withTests = 0;
 		for (const f of files) {
-			const ignored = matchesAny(f, ignoreSet);
-			const skipped = matchesAny(f, skipSet);
+			const ignored = matchesAny(f, ignorePatterns);
+			// Precedence (#723): an exclusion (including the fixed
+			// .github/workflows/** rule) wins over everything; a file is
+			// skippable only when it matches the include set.
+			const skipped = !matchesAny(f, skipExclude) && matchesAny(f, skipInclude);
 			if (!ignored) tracked++;
-			if (!skipped) skippable++;
+			if (!skipped) withTests++;
 			console.log(`  ${ignored ? "✓ ignored" : skipped ? "⏭️ skip" : "✗ tracked"}  ${f}`);
 		}
 		const docsOnly = tracked === 0 ? "true" : "false";
-		const testSkip = skippable === 0 ? "true" : "false";
+		const testSkip = withTests === 0 ? "true" : "false";
 		console.log(`📌 docs_only=${docsOnly} (${tracked} tracked / ${files.length} total)`);
-		console.log(`📌 test_skip=${testSkip} (${skippable} with tests / ${files.length} total)`);
+		console.log(`📌 test_skip=${testSkip} (${withTests} with tests / ${files.length} total)`);
 		// The summary section is opt-in (#723): the CI workflow sets it;
 		// other consumers of this action (CodeQL gating, docs-only gating)
 		// don't describe a Build & Test matrix they don't have.

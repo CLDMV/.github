@@ -139,11 +139,12 @@ jobs:
                       LICENSE
                       .gitignore
                   # This repo's own tests cover its `.github/` content and
-                  # `tools/dev/` scripts — keep the gate's built-in test-skip
-                  # defaults off here, so a matching diff never computes a
-                  # false `test_skip=true` (nothing in this workflow reads it,
-                  # but the gate computes it for every run) (#723).
-                  test_skip_default: "false"
+                  # `tools/**` scripts — keep the gate's built-in test-skip
+                  # defaults off here (an explicit empty list), so a matching
+                  # diff never computes a false `test_skip=true` (nothing in
+                  # this workflow reads it, but the gate computes it for every
+                  # run) (#723).
+                  test_skip_default_paths: ""
 
     # Fail on a non-conventional commit subject in a feature PR's range. The
     # release bump reads every subject, and a subject like `agent add: …` is

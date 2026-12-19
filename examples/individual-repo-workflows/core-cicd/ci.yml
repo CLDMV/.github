@@ -253,17 +253,23 @@ jobs:
             # Paths whose changes skip the Build & Test matrix and run only the
             # cheap legs (type check, lint/format) (#723). The reusable applies
             # built-in defaults on its own — **.md, *.md, docs/**, LICENSE,
-            # .gitignore, tools/dev/** and .github/** except
-            # .github/workflows/** — so docs and dev-tool changes never run the
-            # test matrix. Add repo-specific globs here, or set the repo
-            # Actions variable CLDMV_TEST_SKIP_PATHS (multiline) to the same
-            # effect without editing this file. Set
-            # default_test_skip_paths: false to opt out of the built-ins (do so
-            # if your tools/dev or docs content IS covered by tests).
-            # test_skip_paths: |
+            # .gitignore, tools/** and .github/** — so docs and tooling changes
+            # never run the test matrix. .github/workflows/** ALWAYS runs the
+            # tests; that rule is fixed in the paths gate and no input
+            # overrides it. Setting test_skip_default_paths REPLACES the whole
+            # default list; an explicit empty string turns the defaults off
+            # (do that if your docs or tools content IS covered by tests).
+            # Add repo-specific globs with test_skip_include_paths, and
+            # always-run files with test_skip_exclude_paths (it wins over both
+            # lists — e.g. carve a tested script out of the tools/** default).
+            # The repo Actions variables CLDMV_TEST_SKIP_INCLUDE_PATHS and
+            # CLDMV_TEST_SKIP_EXCLUDE_PATHS (multiline) do the same without
+            # editing this file.
+            # test_skip_include_paths: |
             #     dist/**
             #     coverage/**
-            # default_test_skip_paths: true
+            # test_skip_exclude_paths: |
+            #     tools/dev/inspect-api-structure.mjs
             debug: ${{ github.event.inputs.debug == 'true' }}
             node_version: ${{ github.event.inputs.node_version || 'lts/*' }}
             # Dev toolchain floor (package.json devEngines), not the package runtime floor (engines).

@@ -4,15 +4,18 @@ A repo-declared list of paths whose changes run only the cheap legs — type che
 
 ## Where the globs come from
 
-Three sources, unioned:
+Three lists on `workflow-ci.yml`, with two Actions variables alongside:
 
-1. **Built-in defaults** (on unless the repo opts out): `**.md`, `*.md`, `docs/**`, `LICENSE`, `.gitignore`, `tools/dev/**`, and `.github/**` except `.github/workflows/**`. These are the categories that have no covering tests in a typical repo, so docs and dev-tool changes stop running the test matrix fleet-wide without any repo configuring anything. CI workflow files are deliberately excluded — a change to what CI even runs should still run the matrix.
-2. **`test_skip_paths` input** on `workflow-ci.yml` — the config-as-code form, set in the repo's `.github/workflows/ci.yml`.
-3. **`CLDMV_TEST_SKIP_PATHS` Actions variable** — the self-serve form, same pattern as the `CLDMV_SKIP_*` variables. Multiline list of globs, no workflow edit needed.
+1. **`test_skip_default_paths`** — the built-in defaults, on by default: `**.md`, `*.md`, `docs/**`, `LICENSE`, `.gitignore`, `tools/**` (all of it — note that this skips your dev tooling), and `.github/**`. These are the categories that have no covering tests in a typical repo, so docs and tooling changes stop running the test matrix fleet-wide without any repo configuring anything. Setting the input **replaces the whole list**; an explicit empty string turns the defaults off, so tests then run only for the paths the repo declares itself. Do that when the repo's docs or tools content IS covered by tests.
+2. **`test_skip_include_paths`** — extra globs, unioned with the defaults. The config-as-code form, set in the repo's `.github/workflows/ci.yml`. The repo's **`CLDMV_TEST_SKIP_INCLUDE_PATHS`** Actions variable is unioned in too — the self-serve form, same pattern as the `CLDMV_SKIP_*` variables, multiline list of globs, no workflow edit needed.
+3. **`test_skip_exclude_paths`** — globs whose matching files ALWAYS run the tests. The repo's **`CLDMV_TEST_SKIP_EXCLUDE_PATHS`** Actions variable is unioned in as well. Use it to carve tested files out of a broad skip glob: slothlet, for example, excludes `tools/dev/inspect-api-structure.mjs`, a script under the `tools/**` default that its own tests drive.
 
-Set `default_test_skip_paths: false` to drop source 1 and skip tests only for the paths the repo declares itself. Do that when the repo's `tools/dev/` or docs content IS covered by tests.
+The precedence, in order:
 
-Patterns are GitHub paths-ignore-style globs anchored at the repo root, plus one local extension: a pattern starting with `!` is an exclusion — a file matching an exclusion never matches the list, whatever else matches it. That is how the built-in default keeps `.github/workflows/**` out of its `.github/**` skip, and repos can use it to carve tested files out of a broad skip glob (e.g. `tools/dev/**` with `!tools/dev/vitest-runner/**`). All three sources are merged into one exclusion set, so the built-in default's `!.github/workflows/**` applies even when the repo declares `.github/workflows/**` itself — while the built-in defaults are on, CI workflow changes always run the matrix (a repo that opts out of the defaults and declares `.github/workflows/**` itself would skip them).
+- An exclusion wins over everything — a file matching `test_skip_exclude_paths` (or the exclude variable) runs the tests even when a default or include glob matches it.
+- Otherwise a file is skippable when it matches the defaults ∪ the include list.
+- Tests are skipped only when **every** changed file is skippable; one file with tests anywhere in the diff runs the full matrix.
+- `.github/workflows/**` ALWAYS runs the tests. That rule is fixed in the paths gate, not a list entry — no input or variable can override it, so a change to what CI even runs is never skipped, and there is no `!` negation syntax anywhere in the lists.
 
 The matcher follows GitHub's `paths-ignore` segment semantics, and that applies to `paths_ignore` too, not just the test-skip lists: `**` glued to text now needs its own segment boundary, so `src**` matches `src/a` but not `srcfile`, and `**/docs` matches `a/docs` but not `mydocs`. The tightening can only turn `docs_only` from true to false — a file that no longer matches an ignore glob counts as tracked and runs the full CI — so stricter matching is safe for existing `paths_ignore` lists.
 
@@ -39,4 +42,4 @@ A skip decided by the changed-file set is never silent:
 
 ## Opting out for one change
 
-If a change that should have been tested was skipped (say, a dev script that a test does cover), the quickest fix is to move the change out of the skipped set — touch a source file in the same commit, or temporarily set `default_test_skip_paths: false` / adjust the globs. The skip decision is purely the changed-file list; there is no per-run override switch.
+If a change that should have been tested was skipped (say, a dev script that a test does cover), the quickest fix is to move the change out of the skipped set — touch a source file in the same commit, add the file to `test_skip_exclude_paths` / `CLDMV_TEST_SKIP_EXCLUDE_PATHS`, or temporarily set `test_skip_default_paths: ""` / adjust the globs. The skip decision is purely the changed-file list; there is no per-run override switch.

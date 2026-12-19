@@ -135,12 +135,23 @@ ok(
 );
 for (const [key, expected] of [
 	["paths_ignore", "inputs.paths_ignore"],
-	["test_skip_paths", "inputs.test_skip_paths"],
-	["test_skip_paths_variable", "vars.CLDMV_TEST_SKIP_PATHS"],
-	["test_skip_default", "inputs.default_test_skip_paths"]
+	["test_skip_default_paths", "inputs.test_skip_default_paths"]
 ]) {
 	ok(`the gate step passes ${key}`, withValue(pathsGate, key) === expected, withValue(pathsGate, key));
 }
+ok(
+	"the gate step unions CLDMV_TEST_SKIP_INCLUDE_PATHS into the include list",
+	/test_skip_include_paths: \|\n {22}\$\{\{ inputs\.test_skip_include_paths \}\}\n {22}\$\{\{ vars\.CLDMV_TEST_SKIP_INCLUDE_PATHS \}\}/.test(
+		pathsGate
+	),
+	pathsGate.match(/test_skip_include_paths:[^\n]*\n(?: {22}[^\n]*\n) {22}[^\n]*/)?.[0]
+);
+ok(
+	"the gate step unions CLDMV_TEST_SKIP_EXCLUDE_PATHS into the exclude list",
+	/test_skip_exclude_paths: \|\n {22}\$\{\{ inputs\.test_skip_exclude_paths \}\}\n {22}\$\{\{ vars\.CLDMV_TEST_SKIP_EXCLUDE_PATHS \}\}/.test(
+		pathsGate
+	)
+);
 ok(
 	"the node_project note keeps its own condition",
 	pathsGate.includes("if: inputs.node_project == false || inputs.node_project == 'false'")
@@ -360,7 +371,7 @@ ok(
 const localCi = fs.readFileSync(path.join(here, "local-ci.yml"), "utf8");
 ok(
 	"this repo's own CI opts out of the built-in test-skip defaults (its tests cover its .github content)",
-	localCi.includes('test_skip_default: "false"')
+	localCi.includes('test_skip_default_paths: ""')
 );
 ok("the summary job passes run-failed to the action", /run-failed: \$\{\{ \(\(/.test(job(ci, "summary")));
 const summaryJob = job(ci, "summary");
@@ -400,15 +411,29 @@ ok(
 );
 
 console.log("the paths-gate action carries the skip logic");
-ok("the action declares test_skip_paths", pathsGateYml.includes("test_skip_paths:"));
-ok("the action declares test_skip_paths_variable", pathsGateYml.includes("test_skip_paths_variable:"));
-ok("the action declares test_skip_default", pathsGateYml.includes("test_skip_default:"));
+ok("the action declares test_skip_default_paths", pathsGateYml.includes("test_skip_default_paths:"));
+ok("the action declares test_skip_include_paths", pathsGateYml.includes("test_skip_include_paths:"));
+ok("the action declares test_skip_exclude_paths", pathsGateYml.includes("test_skip_exclude_paths:"));
 ok(
 	"the action declares the test_skip output",
-	/test_skip:\n {4}description: "true if every changed file matches the test-skip paths/.test(pathsGateYml)
+	/test_skip:\n {4}description: "true if every changed file matches the test-skip include set/.test(pathsGateYml)
 );
-ok("the action defines the built-in defaults", pathsGateMjs.includes("DEFAULT_TEST_SKIP_PATHS"));
-ok("the built-in defaults exclude .github/workflows", pathsGateMjs.includes('"!.github/workflows/**"'));
+ok(
+	".github/workflows/** is a fixed exclusion in the action, not a list entry",
+	/FIXED_TEST_EXCLUDE_PATHS = "\.github\/workflows\/\*\*"/.test(pathsGateMjs)
+);
+const defaultBlock = ci.match(/ {12}test_skip_default_paths:\n(?: {16}[^\n]*\n)*? {16}default: \|\n((?: {20}[^\n]*\n)+)/)?.[1] ?? "";
+const defaultList = defaultBlock.replace(/^ {20}/gm, "").trim();
+ok(
+	"the shipped default list skips ALL of tools/**, not just tools/dev",
+	defaultList.includes("tools/**") && !defaultList.includes("tools/dev"),
+	defaultList
+);
+ok(
+	"the shipped default list is **.md, *.md, docs/**, LICENSE, .gitignore, tools/**, .github/**",
+	defaultList === "**.md\n*.md\ndocs/**\nLICENSE\n.gitignore\ntools/**\n.github/**",
+	defaultList
+);
 ok("the action writes a run-summary section on the skip", pathsGateMjs.includes("writeSkipSummary"));
 ok(
 	"the gate step opts the CI run's summary in (other paths-gate consumers, e.g. CodeQL gating, stay off)",
