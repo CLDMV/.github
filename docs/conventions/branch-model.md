@@ -25,7 +25,7 @@ The property is a single select with no default, so an unset repo stays distingu
 
 Before any phase runs, the bootstrap reads the property. A repo marked `legacy`, `custom` or `fork` is skipped entirely, since the v4 rulesets and settings would break its own flow (a fork tracks its upstream's), and so is a run that asks to record any of those values. Set the `force` input to bootstrap one anyway; the run then warns that it overrode the guard.
 
-Everything else is set by hand in the org settings or by the dispatch-only backfill in the private internal-github-tools repo, which applies a checked-in `data/branch-model.json` map. A one-time org-admin step comes first for `fork`: the property's allowed values must include it before anything can record it, otherwise the property write fails and the bootstrap only warns.
+Everything else is set by hand in the org settings or by the dispatch-only backfill in a private repo, which applies a checked-in `data/branch-model.json` map. A one-time org-admin step comes first for `fork`: the property's allowed values must include it before anything can record it, otherwise the property write fails and the bootstrap only warns.
 
 ## One-time setup
 
