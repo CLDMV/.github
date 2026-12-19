@@ -51,7 +51,9 @@ function block(text, key, indent) {
 	return lines.slice(start + 1, length === -1 ? undefined : start + 1 + length).join("\n");
 }
 
-const noNodeValue = block(workflow, "no_node", 12).match(/^\s+value: \$\{\{ (.*) \}\}$/m)?.[1];
+// The folded no_node expression lives in the required-check rollup job
+// (#723); the workflow-level output only forwards it.
+const noNodeValue = block(workflow, "required-check", 4).match(/^\s+no_node: \$\{\{ (.*) \}\}$/m)?.[1];
 const pythonJob = block(workflow, "python-test", 4);
 const ciJob = block(workflow, "ci", 4);
 const jobIf = (job) => job.match(/^ {8}if: \|\n((?: {12}.*\n)+)/m)?.[1];
@@ -65,10 +67,19 @@ ok(
 	Boolean(noNodeValue && jobIf(pythonJob) && jobIf(ciJob) && mirror)
 );
 
-const noNode = ({ command = "", nodeProject = true, subjectsOk = "true" }) =>
+const noNode = ({ command = "", nodeProject = true, subjectsOk = "true", testSkip = "false", failedLeg = "" }) =>
 	evaluate(noNodeValue, {
-		inputs: { python_test_command: command },
-		jobs: { "commit-subjects": { outputs: { ok: subjectsOk } }, "paths-gate": { outputs: { no_node: String(!nodeProject) } } }
+		inputs: { python_test_command: command, node_project: nodeProject },
+		needs: {
+			"commit-subjects": { result: failedLeg === "commit-subjects" ? "failure" : "success", outputs: { ok: subjectsOk } },
+			ci: { result: failedLeg === "ci" ? "failure" : "success" },
+			"type-check": { result: failedLeg === "type-check" ? "failure" : "success" },
+			"lint-format": { result: failedLeg === "lint-format" ? "failure" : "success" },
+			summary: { result: failedLeg === "summary" ? "failure" : "success" },
+			"sync-gate": { result: "success", outputs: { is_master_sync: "" } },
+			"paths-gate": { result: "success", outputs: { no_node: String(!nodeProject), test_skip: testSkip } },
+			"commit-gate": { result: "success", outputs: { should_skip: "false" } }
+		}
 	});
 const runs = (job, { command = "", nodeProject = true, docsOnly = "false", masterSync = "", bump = "false" }) =>
 	evaluate(jobIf(job), {
@@ -100,6 +111,15 @@ ok("Node repo: false", noNode({}) === "false");
 ok("node_project false, no command: true (unchanged)", noNode({ nodeProject: false }) === "true");
 ok("node_project false, bad commit subject: false (unchanged)", noNode({ nodeProject: false, subjectsOk: "false" }) === "false");
 ok("node_project false, command set: false", noNode({ nodeProject: false, command }) === "false");
+ok("test-skipped change: true (the matrix is skipped by design, #723)", noNode({ testSkip: "true" }) === "true");
+ok("test-skipped change with a python command: true (the python job skips too)", noNode({ command, testSkip: "true" }) === "true");
+ok("command set on a tested change: false (unchanged)", noNode({ command }) === "false");
+ok(
+	"test-skipped change with a failed type check: false (a failed leg red-lights every mirror)",
+	noNode({ testSkip: "true", failedLeg: "type-check" }) === "false"
+);
+ok("test-skipped change with a failed ci leg: false", noNode({ testSkip: "true", failedLeg: "ci" }) === "false");
+ok("test-skipped change with a failed summary job: false", noNode({ testSkip: "true", failedLeg: "summary" }) === "false");
 
 console.log("Required PR Check in the caller template:");
 const NO_NODE = noNode({ nodeProject: false, command });

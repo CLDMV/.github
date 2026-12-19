@@ -27,13 +27,14 @@ on:
                 description: "true if `next` / `hotfixes` was just force-synced to master (head SHA matches the default branch). Callers should green-light their Required PR Check when this is true — there's no diff to test, no PR to gate."
                 value: ${{ jobs.sync-gate.outputs.is_master_sync }}
             no_node:
-                description: "true when the caller set `node_project: false`. The Node chain (ci, type-check, lint-format, coverage, summary) did not run. Callers should green-light their Required PR Check when this is true. Always false when `python_test_command` is set, so the check mirrors the Python Tests result."
-                # With a Python command there is a test result to report, and the
-                # caller's Required PR Check passes on no_node=true before it
-                # looks at the CI result. Reporting false here makes it fall
-                # through to that result (#688). The Node chain still skips:
-                # its jobs read the paths-gate output, not this one.
-                value: ${{ (jobs.commit-subjects.outputs.ok == 'false' || inputs.python_test_command != '') && 'false' || jobs.paths-gate.outputs.no_node }}
+                description: "true when the Node chain (ci, coverage, browser legs) did not run — either the caller set `node_project: false`, or every changed file matched the declared test-skip paths (`test_skip=true`; in that case the type check still runs unless it was skipped or the repo has no Node project, and lint/format runs on integration-branch pushes). Callers should green-light their Required PR Check when this is true. Always false when `python_test_command` is set AND the change is not test-skipped, so the check mirrors the Python Tests result. Also false when any leg failed (a failed cheap leg on a test-skipped change fails the run too), so every mirror falls through to the run's own result."
+                # Computed by the required-check rollup job below — workflow
+                # outputs can't read `jobs.<id>.result`, and the fold needs the
+                # legs' results (#723).
+                value: ${{ jobs.required-check.outputs.no_node }}
+            test_skip:
+                description: "true when every changed file matched the declared test-skip paths (test_skip_default_paths + test_skip_include_paths, minus test_skip_exclude_paths and the fixed .github/workflows/** rule, with the CLDMV_TEST_SKIP_INCLUDE_PATHS / CLDMV_TEST_SKIP_EXCLUDE_PATHS variables unioned in): the Build & Test matrix, coverage and browser legs did not run, while the type check still did unless it was skipped or the repo has no Node project, and lint/format ran on integration-branch pushes. The skip is written to the run summary. Callers may green-light their Required PR Check on this directly only after the run's own result is success — a failing type check or lint/format on a test-skipped change still fails the run (`no_node` reports false then, so mirrors that read it are covered)."
+                value: ${{ jobs.paths-gate.outputs.test_skip }}
         inputs:
             node_project:
                 required: false
@@ -59,6 +60,28 @@ on:
                     LICENSE
                     .gitignore
                 description: "Multiline list of GitHub paths-ignore-style globs. When every changed file matches one of these, the CI matrix is skipped and `docs_only` output is set to `true` so the caller can post a green Required PR Check without running the heavy chain. Do NOT put these on the `on:` trigger — that skips the workflow entirely and the required check never posts."
+            test_skip_default_paths:
+                required: false
+                type: string
+                default: |
+                    **.md
+                    *.md
+                    docs/**
+                    LICENSE
+                    .gitignore
+                    tools/**
+                    .github/**
+                description: "Multiline list of the built-in default test-skip globs — docs files, LICENSE, .gitignore, ALL of tools/** and .github/** — so docs and tooling changes stop running the test matrix fleet-wide without any repo configuring anything (#723). Setting it REPLACES the whole list; an explicit empty string turns the defaults off (skip tests only for the paths the repo declares itself). .github/workflows/** is never skipped: it is a fixed rule in the paths gate, not a list entry, so no value here can override it. A repo whose docs or tools content IS covered by tests should set the list to its own globs (or empty) and use test_skip_include_paths for the rest."
+            test_skip_include_paths:
+                required: false
+                type: string
+                default: ""
+                description: "Multiline list of extra globs whose changes run only the cheap legs (type check, lint/format) and skip the Build & Test matrix, coverage and browser legs (#723). Added to test_skip_default_paths; a change is skipped only when EVERY changed file matches that union and none matches test_skip_exclude_paths. The repo's CLDMV_TEST_SKIP_INCLUDE_PATHS Actions variable is unioned in too. Useful for source paths with no covering tests (dist/**, coverage/**, generated files)."
+            test_skip_exclude_paths:
+                required: false
+                type: string
+                default: ""
+                description: "Multiline list of globs whose matching files ALWAYS run the tests — an exclusion wins over test_skip_default_paths and test_skip_include_paths (#723). The repo's CLDMV_TEST_SKIP_EXCLUDE_PATHS Actions variable is unioned in too. Use it to carve tested files out of a broad skip glob, e.g. slothlet's tools/dev/inspect-api-structure.mjs under the tools/** default. .github/workflows/** always runs the tests regardless; that rule is fixed in the paths gate and no input can override it."
             debug:
                 required: false
                 type: boolean
@@ -478,17 +501,40 @@ jobs:
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         outputs:
             docs_only: ${{ steps.gate.outputs.docs_only }}
+            test_skip: ${{ steps.gate.outputs.test_skip }}
             # `node_project` is a boolean input, but a caller passing it through
             # `${{ }}` hands it over as the STRING "false", so check both forms.
             # Unset (the default, true) keeps no_node 'false' for every caller
-            # that predates the input.
-            no_node: ${{ (inputs.node_project == false || inputs.node_project == 'false') && 'true' || 'false' }}
+            # that predates the input. A test-skipped change folds in here too,
+            # so every job that reads `no_node` skips its heavy legs without
+            # naming test_skip itself — but type-check, lint-format and summary
+            # read `node_project` directly instead, so they still run on a
+            # test-skipped change unless they have their own skip reason
+            # (e.g. `skip_type_check`, or lint-format's integration-branch
+            # pushes-only gate).
+            no_node: ${{ (inputs.node_project == false || inputs.node_project == 'false' || steps.gate.outputs.test_skip == 'true') && 'true' || 'false' }}
         steps:
-            - name: Decide docs-only
+            - name: Decide docs-only and test-skip
               id: gate
               uses: CLDMV/.github/.github/actions/common/steps/paths-gate@v4
               with:
                   paths_ignore: ${{ inputs.paths_ignore }}
+                  test_skip_default_paths: ${{ inputs.test_skip_default_paths }}
+                  # The repo's CLDMV_TEST_SKIP_INCLUDE_PATHS /
+                  # CLDMV_TEST_SKIP_EXCLUDE_PATHS variables are unioned into
+                  # the two lists here (a blank line between them is harmless;
+                  # the gate drops blank and `#` lines), so a repo can declare
+                  # skip paths without editing its workflow (#723).
+                  test_skip_include_paths: |
+                      ${{ inputs.test_skip_include_paths }}
+                      ${{ vars.CLDMV_TEST_SKIP_INCLUDE_PATHS }}
+                  test_skip_exclude_paths: |
+                      ${{ inputs.test_skip_exclude_paths }}
+                      ${{ vars.CLDMV_TEST_SKIP_EXCLUDE_PATHS }}
+                  # This workflow's jobs consume test_skip, so its run summary
+                  # names the skip; other paths-gate consumers (CodeQL gating)
+                  # leave this off (#723).
+                  test_skip_summary: "true"
             - name: Note skipped Node chain
               if: inputs.node_project == false || inputs.node_project == 'false'
               run: echo "⏭️ Node chain skipped because \`node_project\` is false (no Node project in this repo)." >> "$GITHUB_STEP_SUMMARY"
@@ -574,6 +620,48 @@ jobs:
             BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+    # Roll the caller-facing `no_node` output up after the gates and the legs
+    # (#723). The caller's Required PR Check green-lights on `no_node=true`
+    # (newer mirrors also on `test_skip=true`), so green-lighting must mean
+    # the run actually passed. On a test-skipped change the cheap legs still
+    # run (unless they have their own skip reason, e.g. `skip_type_check`),
+    # so a failing type check, lint/format, commit subject, summary or `ci`
+    # leg forces `no_node=false` here — including for older mirrors that only
+    # read `no_node`, which then fall through to the run's own result. With a
+    # Python command there is a test result to
+    # report, so `no_node` stays false unless the change is test-skipped
+    # (#688) — the Python job skips on a test-skipped change too, so there is
+    # no Python result to fall through to. This is a job (not a
+    # workflow-level expression) because workflow outputs can't read
+    # `jobs.<id>.result`; the heavy jobs above keep gating on the paths-gate
+    # output, not this one.
+    required-check:
+        name: "🧾 Required PR Check Outputs"
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        needs: [sync-gate, paths-gate, commit-gate, commit-subjects, type-check, lint-format, ci, summary]
+        # `!cancelled()` is load-bearing: on a cancelled run the rollup skips
+        # entirely, so the workflow-level no_node output is empty and the
+        # caller's mirror falls through past the skip branches to the run's
+        # own non-success result — red, instead of green-lighting an
+        # incomplete run. The leg fold in the expression can't do this job:
+        # every leg's own `!cancelled()` if skips it first, so it ends
+        # `skipped` — indistinguishable from a designed skip. `!cancelled()`
+        # (not `always()`) keeps the rollup running for every non-cancelled
+        # outcome, so a failed leg or gate still reaches the expression.
+        if: ${{ !cancelled() }}
+        outputs:
+            # A leg or gate that ended in anything but success or skipped (a
+            # failure) folds no_node to false, so failed gates red-light old
+            # mirrors too instead of green-lighting an incomplete run (a
+            # failed paths-gate emits no outputs, and the expression would
+            # otherwise compute no_node from the inputs alone). Cancelled
+            # runs never reach this expression — the `!cancelled()` if above
+            # skips the rollup first.
+            no_node: ${{ ((needs.ci.result != 'success' && needs.ci.result != 'skipped' || needs.type-check.result != 'success' && needs.type-check.result != 'skipped' || needs.lint-format.result != 'success' && needs.lint-format.result != 'skipped' || needs.commit-subjects.result != 'success' && needs.commit-subjects.result != 'skipped' || needs.summary.result != 'success' && needs.summary.result != 'skipped' || needs.paths-gate.result != 'success' && needs.paths-gate.result != 'skipped' || needs.sync-gate.result != 'success' && needs.sync-gate.result != 'skipped' || needs.commit-gate.result != 'success' && needs.commit-gate.result != 'skipped') && 'false' || (needs.commit-subjects.outputs.ok == 'false' && 'false' || ((inputs.python_test_command != '' && needs.paths-gate.outputs.test_skip != 'true') && 'false' || ((inputs.node_project == false || inputs.node_project == 'false' || needs.paths-gate.outputs.test_skip == 'true') && 'true' || 'false')))) }}
+        steps:
+            - name: Roll up
+              run: echo "🧾 Rolled up the Required PR Check outputs (see this job's outputs)."
+
     # Type check, once per run (not per matrix leg). Runs wherever `ci` runs,
     # so a feature branch's push run — the one that reports the PR's required
     # check — catches type errors before the PR merges into next. The coverage
@@ -586,11 +674,15 @@ jobs:
     type-check:
         name: "🔎 Type Check"
         needs: [sync-gate, paths-gate, commit-gate]
+        # Reads `node_project` directly, NOT the paths-gate `no_node` output —
+        # that output folds in `test_skip` (#723), and a test-skipped change
+        # still gets this job's cheap build + type check. It only skips for a
+        # repo with no Node project, which is what `no_node` meant before.
         if: |
             !cancelled() &&
             needs.commit-gate.outputs.should_skip != 'true' &&
             needs.paths-gate.outputs.docs_only != 'true' &&
-            needs.paths-gate.outputs.no_node != 'true' &&
+            !(inputs.node_project == false || inputs.node_project == 'false') &&
             needs.sync-gate.outputs.is_master_sync != 'true' &&
             !(inputs.skip_type_check == true || inputs.skip_type_check == 'true')
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
@@ -1334,9 +1426,10 @@ jobs:
                   retention-days: 1
 
     # Python tests, once per run on Linux (#688). Opt-in: skipped unless
-    # `python_test_command` is set. Docs-only changes, master syncs and bump
-    # commits skip it like the Node jobs, but `node_project: false` doesn't:
-    # a Python repo has no Node project, and this is the job that tests it. A
+    # `python_test_command` is set. Docs-only changes, test-skipped changes,
+    # master syncs and bump commits skip it like the Node jobs, but
+    # `node_project: false` doesn't: a Python repo has no Node project, and
+    # this is the job that tests it. A
     # failure fails this reusable's result, and the `no_node` output reports
     # false when the command is set, so the caller's `✅ Required PR Check`
     # mirrors that result without a caller change.
@@ -1348,6 +1441,7 @@ jobs:
             inputs.python_test_command != '' &&
             needs.commit-gate.outputs.should_skip != 'true' &&
             needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.test_skip != 'true' &&
             needs.sync-gate.outputs.is_master_sync != 'true'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:
@@ -1436,9 +1530,13 @@ jobs:
     lint-format:
         name: "🎨 Lint & Format"
         needs: [sync-gate, paths-gate, commit-gate]
+        # Reads `node_project` directly, NOT the paths-gate `no_node` output —
+        # that output folds in `test_skip` (#723), and a test-skipped change
+        # still gets this cheap post-merge pass. It only skips for a repo with
+        # no Node project, which is what `no_node` meant before.
         if: |
             !cancelled() &&
-            needs.paths-gate.outputs.no_node != 'true' &&
+            !(inputs.node_project == false || inputs.node_project == 'false') &&
             github.event_name == 'push' &&
             (github.ref_name == 'next' || github.ref_name == 'hotfixes') &&
             needs.commit-gate.outputs.should_skip != 'true' &&
@@ -1759,11 +1857,16 @@ jobs:
 
     summary:
         name: "📊 CI Summary"
-        needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, browser-test-plan, browser-test-legs, extra-os, lint-format, coverage-badge, coverage-pr-comment ]
+        needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, browser-test-plan, browser-test-legs, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard, extra-os, lint-format, type-check, commit-subjects, python-test, coverage-badge, coverage-pr-comment ]
         # `always()` is already there so skipped gates don't suppress the
         # summary; the sync-gate / paths-gate / commit-gate output checks
         # then decide whether the summary is meaningful enough to produce.
-        if: always() && needs.commit-gate.outputs.should_skip != 'true' && needs.paths-gate.outputs.docs_only != 'true' && needs.paths-gate.outputs.no_node != 'true' && needs.sync-gate.outputs.is_master_sync != 'true'
+        # Reads `node_project` directly, NOT the paths-gate `no_node` output —
+        # that output folds in `test_skip` (#723), and the summary is exactly
+        # where a test-skip is reported, so it must still run then. It only
+        # skips for a repo with no Node project, which is what `no_node` meant
+        # before.
+        if: always() && needs.commit-gate.outputs.should_skip != 'true' && needs.paths-gate.outputs.docs_only != 'true' && !(inputs.node_project == false || inputs.node_project == 'false') && needs.sync-gate.outputs.is_master_sync != 'true'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Generate CI Summary
@@ -1772,7 +1875,16 @@ jobs:
                   package-name: ${{ inputs.package_name }}
                   node-version: ${{ inputs.node_version }}
                   package-manager: ${{ inputs.package_manager }}
+                  test-skip: ${{ needs.paths-gate.outputs.test_skip }}
                   ci-result: ${{ needs.ci.result }}
+                  # On a test-skipped change the ci job is skipped, so its
+                  # result alone can't carry a cheap leg's failure — fold the
+                  # results of every job that can fail the run (the gates,
+                  # the test legs and cheap legs, and the coverage publication
+                  # legs, whose sections cover the detail lines but not the
+                  # Overall Status line) here so the summary reports a failed
+                  # run as failed, not as a designed skip (#723).
+                  run-failed: ${{ ((needs.paths-gate.result != 'success' && needs.paths-gate.result != 'skipped' || needs.sync-gate.result != 'success' && needs.sync-gate.result != 'skipped' || needs.commit-gate.result != 'success' && needs.commit-gate.result != 'skipped' || needs.ci.result != 'success' && needs.ci.result != 'skipped' || needs.type-check.result != 'success' && needs.type-check.result != 'skipped' || needs.lint-format.result != 'success' && needs.lint-format.result != 'skipped' || needs.commit-subjects.result != 'success' && needs.commit-subjects.result != 'skipped' || needs.python-test.result != 'success' && needs.python-test.result != 'skipped' || needs.extra-os.result != 'success' && needs.extra-os.result != 'skipped' || needs.browser-test-plan.result != 'success' && needs.browser-test-plan.result != 'skipped' || needs.browser-test.result != 'success' && needs.browser-test.result != 'skipped' || needs.browser-test-legs.result != 'success' && needs.browser-test-legs.result != 'skipped' || needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped' || needs.browser-coverage.result != 'success' && needs.browser-coverage.result != 'skipped' || needs.coverage-shards-plan.result != 'success' && needs.coverage-shards-plan.result != 'skipped' || needs.coverage-shard.result != 'success' && needs.coverage-shard.result != 'skipped' || needs.coverage-badge.result != 'success' && needs.coverage-badge.result != 'skipped' || needs.coverage-pr-comment.result != 'success' && needs.coverage-pr-comment.result != 'skipped') && 'true' || 'false') }}
                   browser-test-result: ${{ inputs.browser_test_command != '' && ((inputs.browser_test_browsers == '' || inputs.browser_test_browsers == '[]') && needs.browser-test.result || ((needs.browser-test-plan.result != 'success' && needs.browser-test-plan.result != 'skipped') && 'failure' || needs.browser-test-legs.result)) || '' }}
                   enable-coverage-badge: ${{ inputs.enable_coverage_badge }}
                   badges-branch: ${{ inputs.badges_branch }}
