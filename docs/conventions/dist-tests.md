@@ -41,8 +41,6 @@ A script that hard-codes its own `--conditions=<pkg>-dev` defeats the point: the
 
 The inputs flow `ci.yml` → `workflow-ci.yml` → `reusable-build-and-test.yml` → the build-and-test composite, and `publish.yml` → `workflow-publish.yml` → the same reusable; the `extra_build_os` legs call the composite directly and get them too.
 
-Until `@v4` moves to a release carrying these inputs, a consumer repo cannot exercise dist mode: passing `test_target` to a `@v4` reusable workflow is an undeclared input, and GitHub rejects that at startup (`Invalid input`) — a hard failure, not a warning (only composite actions warn on undeclared inputs). Pin a consumer to a `next` SHA to try dist mode before that.
-
 ## Fallbacks to src mode
 
 dist mode needs a build in the leg that tests. When there is none, the leg falls back to src mode with a `::warning::` saying why, and the summary reports `src (no build to test)` (empty `build_command`) or `src (sharded run)` (a sharded run):

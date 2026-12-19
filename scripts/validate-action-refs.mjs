@@ -23,15 +23,16 @@
  *    are re-run. The same gap on the release-PR opener path (the two
  *    workflow-*-release.yml entry points, their local-* callers and what they
  *    reach) is an error, since the opener can't wait for a release. Inputs
- *    are checked the same way against v4's copy.
+ *    are checked the same way against v4's copy. Refs are read from
+ *    CLDMV/.github (origin when that's what origin is, else GitHub) into a
+ *    scratch ref namespace that's deleted at the end of the run, Ctrl-C
+ *    included; local tags and branches are never moved, and fetches are
+ *    depth 1 only in a clone that's shallow already.
  *
  * 4. **Pinned self-references** — CLDMV/.github references are always `@v4`
  *    (or `./` from a local-* workflow). A commit SHA, a branch or another tag
- *    is the `sha-pin` error. Refs are read from CLDMV/.github (origin when
- *    that's what origin is, else GitHub) into a scratch ref namespace that's
- *    deleted at the end of the run, Ctrl-C included; local tags and branches
- *    are never moved, and fetches are depth 1 only in a clone that's shallow
- *    already. See docs/conventions/new-internal-actions.md.
+ *    is the `sha-pin` error, for any `uses:` of CLDMV/.github at any path
+ *    (the repo root included). See docs/conventions/new-internal-actions.md.
  *
  * Designed to run as a step in local-ci.yml. Exits 1 on any finding; writes
  * a per-finding section to $GITHUB_STEP_SUMMARY when running under Actions.
@@ -119,8 +120,19 @@ const flowWith = []; // `with: { ... }` blocks the parser can't read
 function extractUsesBlocks(file, record = true, text = readFileSync(file, "utf8")) {
 	const lines = text.split("\n");
 	const blocks = [];
+	// Lines inside a block scalar (`run: |`, `>-`, ...) are text, not keys.
+	let blockIndent = -1;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
+		if (blockIndent >= 0) {
+			if (line.trim() === "" || line.match(/^(\s*)/)[1].length > blockIndent) continue;
+			blockIndent = -1;
+		}
+		const bm = line.match(/^(\s*)(-\s+)?(?:[\w.-]+|"[^"]*"|'[^']*'):\s*[|>][+-]?\d*\s*(?:#.*)?$/);
+		if (bm) {
+			blockIndent = bm[1].length + (bm[2] ?? "").length;
+			continue;
+		}
 		const m = line.match(/^(\s*)(-\s+)?uses:\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
 		if (!m) continue;
 		// The step's keys sit where `uses:` starts, past any `- `.
@@ -163,6 +175,18 @@ function extractUsesBlocks(file, record = true, text = readFileSync(file, "utf8"
 	return blocks;
 }
 
+/** The ref of any `uses:` of CLDMV/.github at any path, the repo root included; null for anything else. */
+function otherSelfRef(uses) {
+	const m = uses.match(/^cldmv\/\.github(?:\/[\w./-]*)?@(.+)$/i);
+	return m ? m[1] : null;
+}
+
+/** The ref of a CLDMV/.github self-reference that isn't exactly the release tag, else null. */
+function pinnedSelfRef(uses, ref) {
+	const at = ref?.self ? ref.self.ref : otherSelfRef(uses);
+	return at !== null && at !== undefined && at !== RELEASE_TAG ? at : null;
+}
+
 /** Resolve a `uses:` ref to either a local action.yml path (if self-ref or relative) or { remote: { owner, repo, version } }. */
 function resolveRef(uses, _) {
 	// Self-repo absolute: CLDMV/.github/.github/actions/foo@v3
@@ -192,6 +216,8 @@ function resolveRef(uses, _) {
 	}
 	// Docker action: docker://...
 	if (uses.startsWith("docker://")) return null;
+	// Any other path in CLDMV/.github: nothing to resolve, the sha-pin check reads it.
+	if (otherSelfRef(uses) !== null) return null;
 	// Remote action: owner/repo@version (with optional subpath)
 	const remoteMatch = uses.match(/^([\w-]+)\/([\w.-]+)(?:\/[\w./-]+)?@(.+)$/);
 	if (remoteMatch) {
@@ -635,7 +661,7 @@ for (const file of listExampleFiles(join(REPO_ROOT, "examples"))) {
 	}
 	for (const block of blocks) {
 		const ref = resolveRef(block.uses);
-		if (ref?.self && ref.self.ref !== RELEASE_TAG) {
+		if (pinnedSelfRef(block.uses, ref) !== null) {
 			findings.push({
 				kind: "sha-pin",
 				file: rel,
@@ -659,6 +685,16 @@ for (const file of files) {
 	}
 	for (const block of blocks) {
 		const ref = resolveRef(block.uses, file);
+		// CLDMV/.github references are always @v4 (or ./ from a local-* workflow).
+		// Any other ref, a commit SHA, a branch or another tag, is an error.
+		if (pinnedSelfRef(block.uses, ref) !== null) {
+			findings.push({
+				kind: "sha-pin",
+				file: rel,
+				line: block.line,
+				message: `\`uses: ${block.uses}\` — CLDMV/.github references are always @${RELEASE_TAG} (or ./ from a local-* workflow); never pin a SHA, branch or other tag. See ${NOTE_PATH}`
+			});
+		}
 		if (!ref) continue;
 
 		// Self-reference: the path must exist at the ref it names. Needs a
@@ -717,16 +753,6 @@ for (const file of files) {
 					});
 				}
 			}
-		}
-		// CLDMV/.github references are always @v4 (or ./ from a local-* workflow).
-		// Any other ref, a commit SHA, a branch or another tag, is an error.
-		if (ref.self && ref.self.ref !== RELEASE_TAG) {
-			findings.push({
-				kind: "sha-pin",
-				file: rel,
-				line: block.line,
-				message: `\`uses: ${block.uses}\` — CLDMV/.github references are always @${RELEASE_TAG} (or ./ from a local-* workflow); never pin a SHA, branch or other tag. See ${NOTE_PATH}`
-			});
 		}
 		// A @v4 reference in a file this repo's own runs take from the pushed
 		// commit is read against the v4 tag, which is the last release.

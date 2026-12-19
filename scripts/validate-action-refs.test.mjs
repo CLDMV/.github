@@ -771,6 +771,39 @@ console.log("sha-pin:");
 	fs.rmSync(path.join(full, ".github/workflows/tagonly.yml"));
 	r = run(full, ["actions/checkout@" + "a".repeat(40)]);
 	ok("a SHA pin of another owner's action isn't a sha-pin finding", !/sha-pin/.test(r.out), r.out);
+	// Any path in CLDMV/.github counts, the repo root included.
+	r = run(full, [`CLDMV/.github@${"a".repeat(40)}`]);
+	ok("a pin of the repo root is a sha-pin error", r.code === 1 && count(r) === 1, r.out);
+	r = run(full, ["cldmv/.github/some/other/path@v3"]);
+	ok("an odd subpath at another tag is a sha-pin error", r.code === 1 && count(r) === 1, r.out);
+	r = run(full, ["CLDMV/.github/scripts@main"]);
+	ok("an odd subpath at a branch is a sha-pin error", r.code === 1 && count(r) === 1, r.out);
+	r = run(full, ["CLDMV/.github/some/other/path@v4"]);
+	ok("an odd subpath at v4 isn't a sha-pin finding", !/sha-pin/.test(r.out), r.out);
+}
+
+console.log("block scalars:");
+{
+	const wf = (steps) => `on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n${steps}`;
+	const fake = `CLDMV/.github/.github/actions/old@${"d".repeat(40)}`;
+	const hits = (r) => (r.out.match(/::error .*\[sha-pin\]/g) || []).length;
+	write(
+		full,
+		".github/workflows/heredoc.yml",
+		wf(`      - run: |\n          cat <<EOF\n          uses: ${fake}\n\n            - uses: ${fake}\n          EOF\n`)
+	);
+	let r = runAsIs(full);
+	ok("a fake pin inside a run: | block is ignored", r.code === 0 && hits(r) === 0, r.out);
+	write(full, ".github/workflows/heredoc.yml", wf(`      - run: |\n          echo hi\n      - uses: ${fake}\n`));
+	r = runAsIs(full);
+	ok("a uses: right after a run block ends is still checked", r.code === 1 && hits(r) === 1, r.out);
+	write(full, ".github/workflows/heredoc.yml", wf(`      - name: x\n        run: >-\n          uses: ${fake}\n        shell: bash\n`));
+	r = runAsIs(full);
+	ok("a fake pin inside a >- block is ignored", r.code === 0 && hits(r) === 0, r.out);
+	write(full, ".github/workflows/heredoc.yml", wf(`      - name: x\n        run: >-\n          echo hi\n        uses: ${fake}\n`));
+	r = runAsIs(full);
+	ok("a uses: key after a >- block at the key's indent is checked", r.code === 1 && hits(r) === 1, r.out);
+	fs.rmSync(path.join(full, ".github/workflows/heredoc.yml"), { force: true });
 }
 
 console.log("own-run gaps are warnings:");
