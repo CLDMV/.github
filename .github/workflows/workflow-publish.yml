@@ -313,7 +313,8 @@ jobs:
         name: "🏗️ Build and Test"
         # Boolean input passed through `${{ }}` can arrive as a string: check both.
         if: ${{ !(inputs.node_project == false || inputs.node_project == 'false') }}
-        uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@v4
+        # pinned until the next release, then @v4
+        uses: CLDMV/.github/.github/workflows/reusable-build-and-test.yml@4c7445756be19dea852e4c4a5dc1fce402c69d7a
         with:
             runs_on: ${{ inputs.runs_on }}
             package_name: ${{ inputs.package_name }}
