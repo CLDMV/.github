@@ -160,10 +160,12 @@ const NEXT_PREFIXES = ["feat", "feature", "fix", "docs", "chore", "deps", "refac
 /**
  * Built-in default test-skip paths (#723): categories whose changes have no
  * covering tests in a typical repo — docs, the repo's own metadata, dev
- * tooling and non-workflow `.github` content. Opt out with
- * `test_skip_default: false`; extend with `test_skip_paths` and the
- * caller's `CLDMV_TEST_SKIP_PATHS` variable. The negation keeps CI
- * configuration (workflow edits change what CI even runs) out of the skip.
+ * tooling and non-workflow `.github` content. Applied only when the caller
+ * passes `test_skip_default: true` (the CI workflow does by default; other
+ * consumers of this action stay off, as does a missing or empty input);
+ * extend with `test_skip_paths` and the caller's `CLDMV_TEST_SKIP_PATHS`
+ * variable. The negation keeps CI configuration (workflow edits change what
+ * CI even runs) out of the skip.
  */
 const DEFAULT_TEST_SKIP_PATHS = [
 	"**.md",
@@ -354,7 +356,7 @@ try {
 		exclude: []
 	};
 	const skipSet = mergeSets(
-		getInput("test_skip_default") !== "false" ? compilePatterns(DEFAULT_TEST_SKIP_PATHS.join("\n")) : { include: [], exclude: [] },
+		getInput("test_skip_default") === "true" ? compilePatterns(DEFAULT_TEST_SKIP_PATHS.join("\n")) : { include: [], exclude: [] },
 		compilePatterns(getInput("test_skip_paths")),
 		compilePatterns(getInput("test_skip_paths_variable"))
 	);

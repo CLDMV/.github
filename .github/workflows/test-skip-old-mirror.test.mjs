@@ -2,8 +2,13 @@
 // template mirror must never green-light a run that didn't pass. The old
 // mirror checks NO_NODE before CI_RESULT, so the reusable's `no_node` output
 // is the only thing that can green-light a cancelled run — the rollup has to
-// fold cancelled runs away from `true` (and away from a green light of any
-// kind). The script below is the old template's mirror embedded verbatim from
+// keep it away from `true` on every incomplete run. Each scenario's NO_NODE
+// here is DERIVED the way the workflow derives it — the rollup job's `if`
+// (a skipped rollup leaves the workflow-level output empty) applied first,
+// then the `no_node` output expression — and only that value is fed to the
+// mirror, so a rollup change that green-lights an incomplete run fails this
+// test on its own (hand-written NO_NODE values would keep passing). The
+// script below is the old template's mirror embedded verbatim from
 // examples/individual-repo-workflows/core-cicd/ci.yml at 8054e92f8 — the
 // commit #723 branches from, i.e. the last template state every current
 // consumer runs until it re-syncs. Embedded as a fixture rather than
@@ -11,7 +16,13 @@
 // pods that carry no .git directory.
 // Run: node .github/workflows/test-skip-old-mirror.test.mjs
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ci = fs.readFileSync(path.join(here, "workflow-ci.yml"), "utf8");
 
 // Verbatim `run: |` body of the old template's required-check job at
 // 8054e92f8, dedented from its 16-space YAML indent. Backticks in the
@@ -62,12 +73,86 @@ else
   exit 1
 fi`;
 
+// Context paths, literals, comparisons, !, &&, ||, always(), cancelled() and
+// format('refs/heads/{0}', x) mean the same in JavaScript here (same
+// evaluator as test-skip-gating.test.mjs, with cancelled() parameterized so
+// a scenario can model a cancelled run).
+function evaluate(expression, context, { cancelled = false } = {}) {
+	const js = expression
+		.replace(/format\('refs\/heads\/\{0\}', inputs\.default_branch\)/g, "'refs/heads/' + inputs_default_branch")
+		.replace(/'[^']*'|\b(?:inputs|needs|github|vars|steps|jobs)(?:\.[\w-]+)+|\binputs_default_branch\b/g, (token) => {
+			if (token.startsWith("'")) return token;
+			if (token === "inputs_default_branch") return JSON.stringify(context.inputs.default_branch);
+			const value = token.split(".").reduce((v, key) => v?.[key], context);
+			return typeof value === "boolean" || typeof value === "number" ? String(value) : JSON.stringify(value ?? "");
+		});
+	return Function(
+		"cancelled",
+		"always",
+		"contains",
+		`return (${js});`
+	)(
+		() => cancelled,
+		() => true,
+		(haystack, needle) => String(haystack).toLowerCase().includes(String(needle).toLowerCase())
+	);
+}
+
+function job(text, name) {
+	const lines = text.split("\n");
+	const start = lines.indexOf(`    ${name}:`);
+	if (start === -1) return "";
+	const length = lines.slice(start + 1).findIndex((line) => line !== "" && !line.startsWith("     ") && !line.startsWith("    #"));
+	return lines.slice(start + 1, length === -1 ? undefined : start + 1 + length).join("\n");
+}
+
+const rollup = job(ci, "required-check");
+// The `if` is read with or without its `${{ }}` wrapper, so a rollup whose
+// if no longer evaluates per-run (a bare `always()` again, say) still runs
+// the scenarios and fails them on the derived no_node, instead of bailing
+// out at the extraction guard.
+const rollupIf = rollup.match(/^ {8}if: \$\{\{ (.*) \}\}$/m)?.[1] ?? rollup.match(/^ {8}if: (.*)$/m)?.[1] ?? "";
+const noNodeExpr = rollup.match(/^\s*no_node: \$\{\{ (.*) \}\}$/m)?.[1] ?? "";
+
+// The rollup's `needs`, per scenario. The defaults model a healthy run; a
+// scenario overrides the leg/gate results and the paths-gate outputs it
+// changes.
+const defaultNeeds = {
+	"sync-gate": { result: "success", outputs: { is_master_sync: "false" } },
+	"paths-gate": { result: "success", outputs: { docs_only: "false", no_node: "false", test_skip: "false" } },
+	"commit-gate": { result: "success", outputs: { should_skip: "false" } },
+	"commit-subjects": { result: "success", outputs: { ok: "true" } },
+	"type-check": { result: "success" },
+	"lint-format": { result: "success" },
+	ci: { result: "success" },
+	summary: { result: "success" }
+};
+
+/**
+ * Compute the workflow-level no_node output for one scenario, exactly as the
+ * workflow computes it: the rollup job's `if` runs first (a skipped rollup
+ * leaves the workflow-level output empty), then the output expression.
+ * @param {object} scenario
+ * @param {boolean} [scenario.cancelled] - The run was cancelled.
+ * @param {object} [scenario.needs] - Per-job result/output overrides.
+ * @param {object} [scenario.inputs] - Workflow-input overrides.
+ * @returns {string} The no_node value the caller's mirror reads.
+ */
+function rollupNoNode({ cancelled = false, needs = {}, inputs = {} } = {}) {
+	const context = {
+		inputs: { python_test_command: "", node_project: true, default_branch: "master", ...inputs },
+		needs: { ...defaultNeeds, ...needs }
+	};
+	if (!evaluate(rollupIf, context, { cancelled })) return "";
+	return String(evaluate(noNodeExpr, context));
+}
+
 /**
  * Run the old mirror script against one rollup-output scenario.
- * @param {Record<string, string>} env - The values the old mirror reads.
+ * @param {object} env - The values the old mirror reads.
  * @returns {number|null} Exit status.
  */
-function runMirror(env) {
+function runMirror({ noNode, docsOnly, isMasterSync, ciResult }) {
 	return spawnSync("bash", ["-c", OLD_MIRROR], {
 		encoding: "utf8",
 		env: {
@@ -75,11 +160,10 @@ function runMirror(env) {
 			HOME: process.env.HOME,
 			OWNS_STATUS: "true",
 			OWNER_RESULT: "success",
-			IS_MASTER_SYNC: "",
-			DOCS_ONLY: "",
-			NO_NODE: "",
-			CI_RESULT: "",
-			...env
+			IS_MASTER_SYNC: isMasterSync ?? "",
+			DOCS_ONLY: docsOnly ?? "",
+			NO_NODE: noNode ?? "",
+			CI_RESULT: ciResult ?? ""
 		}
 	}).status;
 }
@@ -88,52 +172,108 @@ let failures = 0;
 const cases = [
 	{
 		name: "a passing run green-lights",
-		env: { CI_RESULT: "success", DOCS_ONLY: "false", NO_NODE: "false" },
+		ciResult: "success",
 		expected: 0
 	},
 	{
 		name: 'a test-skipped change green-lights on no_node (the old mirror can\'t name the reason — its log says "No Node project")',
-		env: { CI_RESULT: "skipped", NO_NODE: "true", TEST_SKIP: "true" },
+		needs: {
+			"paths-gate": { result: "success", outputs: { docs_only: "false", test_skip: "true" } },
+			ci: { result: "skipped" }
+		},
+		ciResult: "skipped",
 		expected: 0
 	},
 	{
 		name: "a docs-only change green-lights (an empty diff sets docs_only and no_node; the old mirror checks no_node first, so the reason line is wrong there too)",
-		env: { CI_RESULT: "skipped", DOCS_ONLY: "true", NO_NODE: "true" },
+		needs: {
+			"paths-gate": { result: "success", outputs: { docs_only: "true", test_skip: "true" } },
+			"type-check": { result: "skipped" },
+			"lint-format": { result: "skipped" },
+			ci: { result: "skipped" },
+			summary: { result: "skipped" }
+		},
+		ciResult: "skipped",
 		expected: 0
 	},
 	{
 		name: "a repo with no Node project green-lights on no_node",
-		env: { CI_RESULT: "skipped", NO_NODE: "true" },
+		inputs: { node_project: "false" },
+		needs: {
+			"type-check": { result: "skipped" },
+			"lint-format": { result: "skipped" },
+			ci: { result: "skipped" },
+			summary: { result: "skipped" }
+		},
+		ciResult: "skipped",
 		expected: 0
 	},
 	{
 		name: "a failed ci leg on a test-skipped change goes red (the rollup folds a failed leg to no_node=false)",
-		env: { CI_RESULT: "failure", DOCS_ONLY: "false", NO_NODE: "false", TEST_SKIP: "true" },
+		needs: {
+			"paths-gate": { result: "success", outputs: { docs_only: "false", test_skip: "true" } },
+			ci: { result: "failure" }
+		},
+		ciResult: "failure",
 		expected: 1
 	},
 	{
-		name: "a run cancelled while a cheap leg was running goes red (the cancelled leg folds no_node=false)",
-		env: { CI_RESULT: "cancelled", DOCS_ONLY: "false", NO_NODE: "false", TEST_SKIP: "true" },
+		name: "a run cancelled while a cheap leg was running goes red (the rollup's !cancelled() if skips it, so no_node is empty and the mirror falls through to the cancelled result)",
+		cancelled: true,
+		needs: {
+			"paths-gate": { result: "success", outputs: { docs_only: "false", test_skip: "true" } },
+			"type-check": { result: "cancelled" }
+		},
+		ciResult: "cancelled",
 		expected: 1
 	},
 	{
-		name: "a run cancelled before the cheap legs started goes red (#724: the rollup's cancellation fold keeps no_node=false — before the fold it computed true here and the old mirror exited 0 on a cancelled run)",
-		env: { CI_RESULT: "cancelled", DOCS_ONLY: "false", NO_NODE: "false", TEST_SKIP: "true" },
+		name: "a run cancelled before the cheap legs started goes red (#724: the skipped rollup keeps no_node empty — before the !cancelled() if the rollup computed true here and the old mirror exited 0 on a cancelled run)",
+		cancelled: true,
+		needs: {
+			"paths-gate": { result: "success", outputs: { docs_only: "false", test_skip: "true" } },
+			"type-check": { result: "skipped" },
+			"lint-format": { result: "skipped" },
+			ci: { result: "skipped" },
+			summary: { result: "skipped" }
+		},
+		ciResult: "cancelled",
 		expected: 1
 	},
 	{
 		name: 'a skipped ci result with no skip reason goes red ("produced no pass/fail")',
-		env: { CI_RESULT: "skipped", DOCS_ONLY: "false", NO_NODE: "false" },
+		needs: {
+			"commit-gate": { result: "success", outputs: { should_skip: "true" } },
+			"type-check": { result: "skipped" },
+			"lint-format": { result: "skipped" },
+			ci: { result: "skipped" },
+			summary: { result: "skipped" }
+		},
+		ciResult: "skipped",
 		expected: 1
 	}
 ];
 
-for (const { name, env, expected } of cases) {
-	const status = runMirror(env);
-	if (status === expected) console.log(`  ✅ ${name}`);
+if (!rollupIf || !noNodeExpr) {
+	console.error("  ❌ could not extract the rollup's `if` or `no_node` expression from workflow-ci.yml");
+	console.error(`     if: ${JSON.stringify(rollupIf)}`);
+	console.error(`     no_node: ${JSON.stringify(noNodeExpr.slice(0, 80))}…`);
+	process.exit(1);
+}
+
+for (const { name, cancelled = false, needs = {}, inputs = {}, ciResult, expected } of cases) {
+	const gate = needs["paths-gate"]?.outputs ?? {};
+	const noNode = rollupNoNode({ cancelled, needs, inputs });
+	const status = runMirror({
+		noNode,
+		docsOnly: gate.docs_only ?? "",
+		isMasterSync: needs["sync-gate"]?.outputs?.is_master_sync ?? "",
+		ciResult
+	});
+	if (status === expected) console.log(`  ✅ ${name} (no_node=${JSON.stringify(noNode)})`);
 	else {
 		failures++;
-		console.error(`  ❌ ${name}\n     expected exit ${expected}, got ${status}`);
+		console.error(`  ❌ ${name}\n     derived no_node=${JSON.stringify(noNode)}, expected exit ${expected}, got ${status}`);
 	}
 }
 

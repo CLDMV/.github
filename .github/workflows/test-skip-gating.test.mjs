@@ -167,13 +167,16 @@ if (noNodeExpr) {
 			inner
 		)
 	);
-	ok("the rollup runs even when legs skip or fail (if: always())", /^ {8}if: always\(\)$/m.test(rollup));
+	ok(
+		"the rollup runs on every non-cancelled outcome and skips a cancelled run (if: !cancelled() — the cancelled run's no_node output is empty, so old mirrors fall through past the skip branches to the run's non-success result instead of green-lighting it)",
+		/^ {8}if: \$\{\{ !cancelled\(\) \}\}$/m.test(rollup)
+	);
 	ok(
 		"the rollup needs the legs and gates it folds",
 		/needs: \[sync-gate, paths-gate, commit-gate, commit-subjects, type-check, lint-format, ci, summary\]/.test(rollup)
 	);
 	ok(
-		"no_node=false when the type check was cancelled (old mirrors red-light a cancelled run too)",
+		"no_node=false when the type check ended cancelled (the fold covers any non-success, non-skipped leg result; a whole-run cancellation is handled by the rollup's own !cancelled() if)",
 		evaluate(
 			inner,
 			withJobs(
@@ -292,72 +295,6 @@ if (noNodeExpr) {
 	ok(
 		"no_node=false when commit subjects failed",
 		evaluate(inner, withJobs(base({}, { "commit-subjects": { result: "success", outputs: { ok: "false" } } }))) === "false"
-	);
-	ok(
-		"no_node=false when a test-skipped run was cancelled before the cheap legs started (their !cancelled() ifs skip them, so the leg fold can't see it — the type-check-skipped fold does; old mirrors read no_node before CI_RESULT and fall through past the skip branches to the non-success result, red)",
-		evaluate(
-			inner,
-			withJobs(
-				base(
-					{ python_test_command: "", node_project: true },
-					{
-						"paths-gate": { result: "success", outputs: { test_skip: "true" } },
-						"type-check": { result: "skipped" },
-						"lint-format": { result: "skipped" },
-						ci: { result: "skipped" },
-						summary: { result: "skipped" }
-					}
-				)
-			)
-		) === "false"
-	);
-	ok(
-		"the cancellation fold only fires for a real test-skip (a docs-only change keeps no_node=true — its type check is skipped by design)",
-		evaluate(
-			inner,
-			withJobs(
-				base(
-					{ python_test_command: "", node_project: true },
-					{
-						"paths-gate": { result: "success", outputs: { test_skip: "true", docs_only: "true" } },
-						"type-check": { result: "skipped" },
-						"lint-format": { result: "skipped" },
-						ci: { result: "skipped" },
-						summary: { result: "skipped" }
-					}
-				)
-			)
-		) === "true"
-	);
-	ok(
-		"the cancellation fold does not fire when skip_type_check explains the skipped type check",
-		evaluate(
-			inner,
-			withJobs(
-				base(
-					{ python_test_command: "", node_project: true, skip_type_check: true },
-					{
-						"paths-gate": { result: "success", outputs: { test_skip: "true" } },
-						"type-check": { result: "skipped" },
-						"lint-format": { result: "skipped" },
-						ci: { result: "skipped" },
-						summary: { result: "skipped" }
-					}
-				)
-			)
-		) === "true"
-	);
-	ok(
-		"the cancellation fold does not fire when the type check ran (a completed cheap leg means the run wasn't cancelled before it)",
-		evaluate(
-			inner,
-			withJobs(
-				base(
-					{ python_test_command: "", node_project: true },
-					{ "paths-gate": { result: "success", outputs: { test_skip: "true" } }, "type-check": { result: "success" } }
-				)
-			)
-		) === "true"
 	);
 } else {
 	ok("the no_node output expression was found", false, `could not extract the value line: ${noNodeLine}`);

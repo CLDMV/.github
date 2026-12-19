@@ -77,21 +77,29 @@ function run({ eventName, event, routes = {}, inputs = {} }) {
 	const outFile = path.join(scratch, "output.txt");
 	fs.writeFileSync(eventFile, JSON.stringify(event));
 	fs.rmSync(outFile, { force: true });
+	const env = {
+		...process.env,
+		INPUT_PATHS_IGNORE: PATTERNS,
+		// The CI workflow (workflow-ci.yml) passes test_skip_default:
+		// inputs.default_test_skip_paths, whose default is true — the rows
+		// below test that caller. A row overrides it, or sets it to
+		// `undefined` to drop the variable entirely and pin the
+		// missing/empty behaviour.
+		INPUT_TEST_SKIP_DEFAULT: "true",
+		"INPUT_GITHUB-TOKEN": "test-token",
+		GITHUB_REPOSITORY: "CLDMV/example",
+		GITHUB_EVENT_NAME: eventName,
+		GITHUB_EVENT_PATH: eventFile,
+		GITHUB_OUTPUT: outFile,
+		GITHUB_SHA: AFTER,
+		GITHUB_REF: "",
+		MOCK_ROUTES: JSON.stringify(routes),
+		...inputs
+	};
+	for (const [key, value] of Object.entries(inputs)) if (value === undefined) delete env[key];
 	const r = spawnSync(process.execPath, ["--import", pathToFileURL(mockPath).href, actionPath], {
 		encoding: "utf8",
-		env: {
-			...process.env,
-			INPUT_PATHS_IGNORE: PATTERNS,
-			"INPUT_GITHUB-TOKEN": "test-token",
-			GITHUB_REPOSITORY: "CLDMV/example",
-			GITHUB_EVENT_NAME: eventName,
-			GITHUB_EVENT_PATH: eventFile,
-			GITHUB_OUTPUT: outFile,
-			GITHUB_SHA: AFTER,
-			GITHUB_REF: "",
-			MOCK_ROUTES: JSON.stringify(routes),
-			...inputs
-		}
+		env
 	});
 	const out = fs.existsSync(outFile) ? fs.readFileSync(outFile, "utf8") : "";
 	const docs = out.match(/^docs_only=(.*)$/m);
@@ -485,6 +493,31 @@ try {
 	});
 	eq(r.docsOnly, "true", "opting out of the defaults leaves docs_only untouched");
 	eq(r.testSkip, "false", "opting out of the defaults → test_skip=false for the same diff");
+
+	console.log("test_skip — test_skip_default semantics (missing/empty is OFF, only an explicit true turns it on):");
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_DEFAULT: undefined },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "README.md" }] } } }
+	});
+	eq(r.testSkip, "false", "a missing test_skip_default → the built-in defaults stay off");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_DEFAULT: "" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "README.md" }] } } }
+	});
+	eq(r.testSkip, "false", "an empty test_skip_default → the built-in defaults stay off");
+
+	r = run({
+		eventName: "push",
+		event: push(),
+		inputs: { INPUT_TEST_SKIP_DEFAULT: "true" },
+		routes: { [compareRoute]: { status: 200, body: { status: "ahead", files: [{ filename: "README.md" }] } } }
+	});
+	eq(r.testSkip, "true", "an explicit test_skip_default=true → the built-in defaults apply");
 
 	console.log("test_skip — independent of paths_ignore:");
 	r = run({
