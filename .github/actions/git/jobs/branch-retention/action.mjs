@@ -22,7 +22,11 @@ import { api } from "../../../github/api/_api/core.mjs";
  */
 const PERMANENT_BRANCHES = new Set(["master", "main", "next", "hotfixes"]);
 
-/** fnmatch-style glob (`*` matches non-/, `**` matches any). */
+/** fnmatch-style glob (`*` matches non-/, `**` matches any). Note: the
+ * paths-gate matcher (test-skip paths, #723) uses GitHub paths-ignore
+ * segment semantics (a `**` followed by a slash crosses whole segments)
+ * and is deliberately stricter than this one — keep the difference in
+ * mind when copying globs between them. */
 function globMatch(name, pattern) {
 	let re = "^";
 	let i = 0;
