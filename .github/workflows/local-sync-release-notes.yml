@@ -7,8 +7,10 @@
 # @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
 
-# Dogfood: runs the local workflow-sync-release-notes.yml against this repo
-# (relative uses:, so a dispatch from a branch tests that branch's version).
+# Dogfood: runs the local workflow-sync-release-notes.yml against this repo.
+# The relative `uses:` loads this branch's copy of the workflow YAML, but the
+# workflow calls create-app-token@v4 and sync-release-notes@v4, so it does not
+# exercise changes to those actions' code.
 #
 # Part of the STANDARD v4 set — every v4 repo carries this file.
 #
