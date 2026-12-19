@@ -15,6 +15,7 @@ The precedence, in order:
 - An exclusion wins over everything — a file matching `test_skip_exclude_paths` (or the exclude variable) runs the tests even when a default or include glob matches it.
 - Otherwise a file is skippable when it matches the defaults ∪ the include list.
 - Tests are skipped only when **every** changed file is skippable; one file with tests anywhere in the diff runs the full matrix.
+- A renamed file is judged by BOTH of its paths — the old and the new. A rename counts as skippable (or docs-only) only when both paths are, so `git mv src/lib/util.mjs tools/` runs the tests, and a rename out of `.github/workflows/**` trips the fixed rule on its old path.
 - `.github/workflows/**` ALWAYS runs the tests. That rule is fixed in the paths gate, not a list entry — no input or variable can override it, so a change to what CI even runs is never skipped, and there is no `!` negation syntax anywhere in the lists.
 
 The matcher follows GitHub's `paths-ignore` segment semantics, and that applies to `paths_ignore` too, not just the test-skip lists: `**` glued to text now needs its own segment boundary, so `src**` matches `src/a` but not `srcfile`, and `**/docs` matches `a/docs` but not `mydocs`. The tightening can only turn `docs_only` from true to false — a file that no longer matches an ignore glob counts as tracked and runs the full CI — so stricter matching is safe for existing `paths_ignore` lists.

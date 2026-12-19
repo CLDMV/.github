@@ -598,6 +598,76 @@ try {
 	);
 	eq(r.testSkip, "true", "a default list of globs applies");
 
+	console.log("test_skip — renames are judged by BOTH paths (#723):");
+	// A rename entry arrives as one file list row carrying previous_filename;
+	// judging only the new path would let `git mv src/lib/util.mjs tools/`
+	// skip the tests while every importer breaks.
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "push",
+			event: push(),
+			routes: {
+				[compareRoute]: {
+					status: 200,
+					body: { status: "ahead", files: [{ filename: "tools/util.mjs", previous_filename: "src/lib/util.mjs" }] }
+				}
+			}
+		}
+	);
+	eq(r.testSkip, "false", "rename src/** → tools/** runs the tests (the old path is not skippable)");
+	eq(r.docsOnly, "false", "a rename out of source is not docs_only");
+
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "push",
+			event: push(),
+			routes: {
+				[compareRoute]: {
+					status: 200,
+					body: { status: "ahead", files: [{ filename: "docs/b.md", previous_filename: "docs/a.md" }] }
+				}
+			}
+		}
+	);
+	eq(r.docsOnly, "true", "rename docs/** → docs/** is docs_only (both paths match paths_ignore)");
+	eq(r.testSkip, "true", "rename docs/** → docs/** skips the tests (both paths skippable)");
+
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "push",
+			event: push(),
+			routes: {
+				[compareRoute]: {
+					status: 200,
+					body: { status: "ahead", files: [{ filename: ".github/ci-helper.yml", previous_filename: ".github/workflows/ci.yml" }] }
+				}
+			}
+		}
+	);
+	eq(r.testSkip, "false", "renaming a workflow out of .github/workflows/** runs the tests (the fixed rule sees the old path)");
+
+	// The docs_only shape of the same hole, pre-existing before #723: judging
+	// only the new path would call this docs-only while the deleted source
+	// still needs its tests.
+	r = runWith(
+		{ INPUT_TEST_SKIP_DEFAULT_PATHS: DEFAULTS },
+		{
+			eventName: "push",
+			event: push(),
+			routes: {
+				[compareRoute]: {
+					status: 200,
+					body: { status: "ahead", files: [{ filename: "docs/a.md", previous_filename: "src/util.mjs" }] }
+				}
+			}
+		}
+	);
+	eq(r.docsOnly, "false", "rename src/** → docs/** is not docs_only (the old path is tracked)");
+	eq(r.testSkip, "false", "rename src/** → docs/** runs the tests");
+
 	console.log("test_skip — independent of paths_ignore:");
 	r = runWith(
 		{ INPUT_TEST_SKIP_DEFAULT_PATHS: "tools/**" },

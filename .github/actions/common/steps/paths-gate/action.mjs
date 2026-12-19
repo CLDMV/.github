@@ -185,16 +185,34 @@ function resolvePrBase(branch, defaultBranch) {
 }
 
 /**
- * Turn a compare response into a file list, refusing one the API may have cut short.
+ * The paths a diff entry touches. A rename (or any entry carrying a
+ * `previous_filename`) touches BOTH its old and new path, so both are
+ * returned and both are judged: an entry is only ignored/skippable when
+ * every path it touches is (#723) — a rename out of a docs/tools/.github
+ * area still runs the tests, and a rename out of `.github/workflows/**`
+ * trips the fixed exclusion on its old path.
+ *
+ * @param {object} entry - A compare or PR-files entry.
+ * @returns {string[]} The entry's changed paths (one, or two for a rename).
+ */
+function entryPaths(entry) {
+	return [entry?.filename, entry?.previous_filename].filter(Boolean);
+}
+
+/**
+ * Turn a compare response into a changed-path list, refusing one the API may
+ * have cut short. Rename entries contribute both of their paths (see
+ * {@link entryPaths}).
  *
  * @param {object} compare - GET /compare response.
  * @param {string} label - Range description for the log.
  * @returns {{files: string[] | null, reason: string, fallback?: boolean}}
  */
 function compareFiles(compare, label) {
-	const files = (compare?.files || []).map((f) => f.filename);
-	if (files.length >= COMPARE_FILE_CAP) {
-		return { files: null, fallback: true, reason: `${label} lists ${files.length} files, the API's cap, so the list may be truncated` };
+	const entries = compare?.files || [];
+	const files = [...new Set(entries.flatMap(entryPaths))];
+	if (entries.length >= COMPARE_FILE_CAP) {
+		return { files: null, fallback: true, reason: `${label} lists ${entries.length} files, the API's cap, so the list may be truncated` };
 	}
 	return { files, reason: label };
 }
@@ -220,7 +238,7 @@ async function collectChangedFiles({ token, owner, repo }) {
 		if (!prNumber) return { files: null, reason: "pull_request event without PR number" };
 		try {
 			const { items } = await paginate(`/pulls/${prNumber}/files`, { token, owner, repo });
-			return { files: items.map((f) => f.filename), reason: `PR #${prNumber}` };
+			return { files: [...new Set(items.flatMap(entryPaths))], reason: `PR #${prNumber}` };
 		} catch (error) {
 			return { files: null, fallback: true, reason: `listing PR #${prNumber} files failed (${error.message})` };
 		}
@@ -358,6 +376,10 @@ try {
 		setOutputs({ docs_only: "true", test_skip: "true" });
 	} else {
 		console.log(`📂 Changed files (${files.length}, source: ${reason}):`);
+		// `files` is a flat path list in which a rename contributes both its
+		// old and new path (#723), so an entry counts as tracked/skipped only
+		// when BOTH of its paths are — judged per path below, the aggregate
+		// `docs_only` / `test_skip` come out right either way.
 		let tracked = 0;
 		let withTests = 0;
 		for (const f of files) {
