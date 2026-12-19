@@ -18,6 +18,7 @@
 
 import { appendFileSync, readFileSync } from "fs";
 import { validateLabelCatalog } from "./validate-catalog.mjs";
+import { parseSkipForks, parseRepoNames, splitForks, checkExplicitRepos } from "./fork-filter.mjs";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -26,6 +27,8 @@ const ORG = process.env.ORG;
 const DRY_RUN = process.env.DRY_RUN === "true";
 const DEBUG = process.env.DEBUG === "true";
 const REPOS = (process.env.REPOS || "").trim();
+// Opt-in: leave forks alone. The value can arrive as the string "true".
+const SKIP_FORKS = parseSkipForks(process.env.SKIP_FORKS);
 const LABELS_JSON_PATH = process.env.LABELS_JSON_PATH;
 const SUMMARY_FILE = process.env.GITHUB_STEP_SUMMARY;
 
@@ -135,6 +138,23 @@ if (catalogProblems.length > 0) {
 		`❌ ${LABELS_JSON_PATH} has ${catalogProblems.length} invalid entr${catalogProblems.length === 1 ? "y" : "ies"}; no repo was touched.`
 	);
 	process.exit(1);
+}
+
+// With skip_forks on, an explicit repos list that names a fork (or a repo that can't be read) fails here,
+// before validateToken() or any repo is written to. Reads only.
+const explicitNames = parseRepoNames(REPOS);
+const explicitResolved = [];
+if (SKIP_FORKS && explicitNames.length > 0) {
+	for (const name of explicitNames) {
+		const { status, body } = await api(`/repos/${ORG}/${name}`);
+		explicitResolved.push({ name, status, data: status === 200 ? body : null });
+	}
+	const verdict = checkExplicitRepos(explicitResolved, SKIP_FORKS);
+	if (!verdict.ok) {
+		console.error(`::error title=Forks not allowed::${verdict.message}`);
+		summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${verdict.message}`);
+		process.exit(1);
+	}
 }
 
 await validateToken();
@@ -429,20 +449,17 @@ let allRepos;
 // like `CLDMV/` or separators-only (`,`) can't leave an empty repo name — which
 // would make an invalid `GET /repos/${ORG}/` call or a misleading "scoped to 0
 // repos" no-op. If nothing resolves, fall back to the full-org sweep.
-const scoped = REPOS
-	? [
-			...new Set(
-				REPOS.split(/[\s,]+/)
-					.map((n) => n.replace(/^.*\//, "").trim())
-					.filter(Boolean)
-			)
-		]
-	: [];
+const scoped = explicitNames;
+let forksSkipped = [];
 if (scoped.length > 0) {
 	console.log(`🎯 Scoped sync to ${scoped.length} repo(s): ${scoped.join(", ")}`);
 	allRepos = [];
+	// Reuse the reads from the skip_forks pre-check when they were made.
+	const resolved = explicitResolved.length > 0 ? explicitResolved : null;
 	for (const name of scoped) {
-		const { status, body } = await api(`/repos/${ORG}/${name}`);
+		const { status, data: body } = resolved
+			? resolved.find((r) => r.name === name)
+			: await api(`/repos/${ORG}/${name}`).then((r) => ({ status: r.status, data: r.body }));
 		if (status !== 200) {
 			console.error(`⚠️  Skipping ${ORG}/${name}: GET /repos/${ORG}/${name} → ${status}`);
 			continue;
@@ -454,6 +471,7 @@ if (scoped.length > 0) {
 	if (REPOS) console.log(`ℹ️  repos input '${REPOS}' resolved to no repo names — falling back to the full-org sweep.`);
 	// Fetch all repos in the org, sort alphabetically
 	allRepos = (await paginate(`/orgs/${ORG}/repos`)).sort((a, b) => a.name.localeCompare(b.name));
+	({ kept: allRepos, forks: forksSkipped } = splitForks(allRepos, SKIP_FORKS));
 }
 console.log(`📦 Found ${allRepos.length} repositories`);
 
@@ -549,6 +567,13 @@ if (cleanRepos.length > 0) {
 	summary(`\n---\n\n## ✅ Already Up To Date (${cleanRepos.length})\n`);
 	for (const repo of cleanRepos) {
 		summary(`- ${repoLink(repo)}`);
+	}
+}
+
+if (forksSkipped.length > 0) {
+	summary(`\n---\n\n## 🍴 Forks skipped (${forksSkipped.length})\n`);
+	for (const name of forksSkipped) {
+		summary(`- ${repoLink(name)}`);
 	}
 }
 

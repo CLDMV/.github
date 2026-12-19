@@ -49,6 +49,7 @@ import { getInput, setOutput, appendSummary } from "../../../common/common/core.
 import { api } from "../../api/_api/core.mjs";
 import { createOrphanBadgesBranch } from "./badges-branch.mjs";
 import { BRANCH_MODEL_PROPERTY, parseBranchModel, readBranchModel, branchModelSkipReason, branchModelPatchBody } from "./branch-model.mjs";
+import { parseRefuseForks, forkGuard } from "./fork-guard.mjs";
 import { evaluatePolicies } from "./prt-policy.mjs";
 import { buildAll, DEFAULT_OPTS } from "../../../../../docs/tools/ruleset-generator/builders.mjs";
 
@@ -137,6 +138,8 @@ async function main() {
 	// Empty = leave the branch-model property alone (the org fanout default).
 	const branchModel = parseBranchModel(getInput("branch_model"));
 	const force = getInput("force") === "true";
+	// Opt-in: fail on a fork (or an unreadable repo) before any phase runs. `force` and `dry_run` don't override it.
+	const refuseForks = parseRefuseForks(getInput("refuse_forks"));
 	for (const [name, val] of [
 		["code_security", codeSecurityPolicy],
 		["secret_protection", secretProtectionPolicy]
@@ -164,11 +167,15 @@ async function main() {
 
 	// ── PRECHECK ───────────────────────────────────────────────────────────
 	let repoInfo;
+	let readError = "";
 	try {
 		repoInfo = await api("GET", "", null, ctx);
 	} catch (err) {
-		throw new Error(`Could not GET repo ${owner}/${repo}: ${err.message}`, { cause: err });
+		readError = err.message;
+		if (!refuseForks) throw new Error(`Could not GET repo ${owner}/${repo}: ${err.message}`, { cause: err });
 	}
+	const forkVerdict = forkGuard({ refuse: refuseForks, repo: repoInfo, error: readError, slug: `${owner}/${repo}` });
+	if (forkVerdict.action === "fail") throw new Error(forkVerdict.message);
 	if (repoInfo.archived) return finish("skipped", "archived");
 	const defaultBranch = repoInfo.default_branch || "master";
 	if (defaultBranch !== "master") {

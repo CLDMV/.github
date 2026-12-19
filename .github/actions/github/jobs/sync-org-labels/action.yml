@@ -13,6 +13,10 @@ inputs:
     description: "Optional comma / space / newline separated repo list (each with or without an `owner/` prefix) to scope the sync to just those repos — e.g. to fix one newly-onboarded repo on demand. Empty (default) sweeps every repo in the org."
     required: false
     default: ""
+  skip-forks:
+    description: "Set to `true` to leave forks alone. A full-org sweep skips repos that are forks and lists them in a `Forks skipped` summary section; an explicit `repos` list that names a fork (or a repo that can't be read) fails before any repo is written to. Default `false`: the org's own tooling turns it on so it only runs on the org's own repos."
+    required: false
+    default: "false"
   dry-run:
     description: "Dry run — report changes without applying them"
     required: false
@@ -32,6 +36,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         ORG: ${{ inputs.org }}
         REPOS: ${{ inputs.repos }}
+        SKIP_FORKS: ${{ inputs.skip-forks }}
         DRY_RUN: ${{ inputs.dry-run }}
         DEBUG: ${{ inputs.debug }}
         # github.action_path is the action's own directory inside the runner's _actions cache,

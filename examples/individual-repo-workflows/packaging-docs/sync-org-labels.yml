@@ -42,6 +42,9 @@ jobs:
     sync-labels:
         uses: CLDMV/.github/.github/workflows/workflow-sync-org-labels.yml@v4
         with:
+            # The org's tooling only runs on the org's own repos, never on forks:
+            # the sweep skips them and lists them in the summary.
+            skip_forks: true
             dry_run: ${{ github.event.inputs.dry_run == 'true' }}
             debug: ${{ github.event.inputs.debug == 'true' }}
         secrets:

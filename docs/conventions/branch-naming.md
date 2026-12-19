@@ -45,7 +45,7 @@ Org admins and the bot App bypass the ruleset, so release automation and one-off
 
 ## Forks
 
-A ruleset only applies to the repo it's on. A contributor's fork belongs to them, so their branch names are up to them, and their PRs arrive as `refs/pull/*`, not as branches in our repo. CLDMV-owned forks are skipped by onboarding by default (`include_forks: false`), so they don't get the ruleset, which keeps upstream branch syncs working.
+A ruleset only applies to the repo it's on. A contributor's fork belongs to them, so their branch names are up to them, and their PRs arrive as `refs/pull/*`, not as branches in our repo. The org's onboarding tooling only runs on the org's own repos, never on forks (auto-discovery drops them, and an explicit list that names one is an error), so forks don't get the ruleset, which keeps upstream branch syncs working.
 
 ## Branch retention rules
 

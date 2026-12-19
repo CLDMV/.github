@@ -68,11 +68,6 @@ on:
                 description: "Comma-separated `owner/name` entries to skip from auto-discovery. Ignored when `repos` / `repos_file` is set (those are already explicit lists)."
                 required: false
                 default: ""
-            include_forks:
-                description: "Include forks in auto-discovery. Default off — forks shouldn't carry the org's release flow."
-                type: boolean
-                required: false
-                default: false
             dry_run:
                 description: "Dry-run: preview every mutation (PUT/POST/PATCH/DELETE) without firing it. Default `false` — actually applies changes. CHECK to preview only."
                 type: boolean
@@ -100,7 +95,7 @@ on:
                 description: "Subset of phases to run, comma-separated. Default runs everything."
                 required: false
                 # No code_scanning_config override input here: workflow_dispatch
-                # caps at 10 inputs and this workflow already carries 9. The
+                # caps at 10 inputs and this workflow already carries 8. The
                 # org fanout uses the data/code-scanning-skips.json bundled with
                 # the CLDMV/.github action. That file is public, so a private
                 # repo's name must never go into its `scan` opt-in list; if one
@@ -162,7 +157,6 @@ jobs:
                   REPOS_INLINE: ${{ github.event.inputs.repos }}
                   REPOS_FILE: ${{ github.event.inputs.repos_file }}
                   EXCLUDE: ${{ github.event.inputs.exclude }}
-                  INCLUDE_FORKS: ${{ github.event.inputs.include_forks }}
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   GH_OWNER: ${{ github.repository_owner }}
                   SOURCE_REPO: ${{ github.repository_owner }}/.github
@@ -190,16 +184,18 @@ jobs:
                   else
                       # AUTO-DISCOVERY: every non-archived repo in the org.
                       # `--paginate` walks all pages; default per_page=30 is
-                      # fine, gh handles the link-header chase. Forks excluded
-                      # unless include_forks=true. Archived always excluded.
+                      # fine, gh handles the link-header chase. Forks and
+                      # archived repos are always dropped: the org's tooling
+                      # only runs on the org's own repos, never on forks.
                       mode="auto-discover"
-                      include_forks="${INCLUDE_FORKS:-false}"
-                      fork_jq='select(.fork == false)'
-                      if [ "$include_forks" = "true" ]; then
-                          fork_jq='.'
-                      fi
-                      raw=$(gh api --paginate "orgs/$GH_OWNER/repos?per_page=100&type=all" \
-                          --jq ".[] | select(.archived == false) | $fork_jq | .full_name")
+                      discovered=$(gh api --paginate "orgs/$GH_OWNER/repos?per_page=100&type=all" \
+                          --jq '.[] | select(.archived == false) | "\(.fork)\t\(.full_name)"')
+                      while IFS=$'\t' read -r is_fork full_name; do
+                          if [ "$is_fork" = "true" ]; then
+                              echo "::notice::Skipping $full_name (fork)"
+                          fi
+                      done <<< "$discovered"
+                      raw=$(printf '%s\n' "$discovered" | awk -F'\t' '$1 == "false" {print $2}')
                       if [ -z "$raw" ]; then
                           echo "::error::Auto-discovery returned no repos for org '$GH_OWNER'. Bot App may lack org:read or have no repos installed." >&2
                           exit 1
@@ -266,6 +262,27 @@ jobs:
                           exit 1
                       fi
                   done <<< "$list"
+
+                  # The org's tooling only runs on the org's own repos, never on
+                  # forks. An explicit list (inline or file) that names a fork, or
+                  # a repo that can't be read, stops the run here, before the
+                  # matrix starts. Auto-discovery already dropped forks above.
+                  if [ "$mode" != "auto-discover" ]; then
+                      fork_hits=""
+                      while IFS= read -r entry; do
+                          if ! fork_flag=$(gh api "repos/$entry" --jq '.fork' 2>/dev/null); then
+                              echo "::error::Could not read $entry to check whether it is a fork" >&2
+                              fork_hits="${fork_hits}${entry} (unreadable) "
+                          elif [ "$fork_flag" = "true" ]; then
+                              echo "::error::$entry is a fork. The org's tooling only runs on the org's own repos." >&2
+                              fork_hits="${fork_hits}${entry} "
+                          fi
+                      done <<< "$list"
+                      if [ -n "$fork_hits" ]; then
+                          echo "::error::Nothing was run. Remove from the list: $fork_hits" >&2
+                          exit 1
+                      fi
+                  fi
 
                   count=$(printf '%s\n' "$list" | wc -l)
 
@@ -348,6 +365,8 @@ jobs:
                   steps: ${{ github.event.inputs.steps }}
                   code_security: ${{ github.event.inputs.code_security }}
                   secret_protection: ${{ github.event.inputs.secret_protection }}
+                  # Fail on a fork before any phase runs (a second check behind the plan step).
+                  refuse_forks: "true"
 
     bootstrap:
         name: "🏗️ ${{ matrix.repo }}"
@@ -409,6 +428,8 @@ jobs:
                   steps: ${{ github.event.inputs.steps }}
                   code_security: ${{ github.event.inputs.code_security }}
                   secret_protection: ${{ github.event.inputs.secret_protection }}
+                  # Fail on a fork before any phase runs (a second check behind the plan step).
+                  refuse_forks: "true"
 
     # Repos 257-512 of the list. Runs after the first batch so the
     # `concurrency` input still caps the whole run; `always()` so a failed
