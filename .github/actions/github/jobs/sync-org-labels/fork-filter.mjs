@@ -74,18 +74,20 @@ export function checkExplicitRepos(resolved, skip) {
 
 /**
  * The token diagnostic in sync.mjs writes a temporary label to the org's `.github` repo.
- * With `skip` on, that repo must be readable and not a fork before the write happens.
+ * With `skip` on: a fork fails the run before any write; a repo that can't be read only skips the diagnostic write
+ * (a notice is returned) and the sync carries on.
  * @param {{ status: number, data?: {fork?: boolean}|null }} read - result of `GET /repos/{org}/.github`
  * @param {boolean} skip
  * @param {string} slug - `org/.github`, used in the message
- * @returns {{ ok: true } | { ok: false, message: string }}
+ * @returns {{ ok: true, diagnostic: boolean, notice?: string } | { ok: false, message: string }}
  */
 export function checkDiagnosticRepo(read, skip, slug) {
-	if (!skip) return { ok: true };
+	if (!skip) return { ok: true, diagnostic: true };
 	if (read.status !== 200) {
 		return {
-			ok: false,
-			message: `skip_forks is on and ${slug} could not be read (HTTP ${read.status}), so the token diagnostic won't write to it. No repo was changed.`
+			ok: true,
+			diagnostic: false,
+			notice: `${slug} could not be read (HTTP ${read.status}), so the token diagnostic that writes a temporary label there is skipped.`
 		};
 	}
 	if (read.data?.fork === true) {
@@ -94,5 +96,5 @@ export function checkDiagnosticRepo(read, skip, slug) {
 			message: `skip_forks is on and ${slug} is a fork. The org's tooling only runs on the org's own repos, never on forks. No repo was changed.`
 		};
 	}
-	return { ok: true };
+	return { ok: true, diagnostic: true };
 }

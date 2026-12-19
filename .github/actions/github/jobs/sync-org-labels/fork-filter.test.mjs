@@ -33,14 +33,17 @@ assert.match(bad2.message, /could not be read: c/);
 
 // checkDiagnosticRepo
 const diagSlug = "example-org/.github";
-assert.deepEqual(checkDiagnosticRepo({ status: 500, data: null }, false, diagSlug), { ok: true });
-assert.deepEqual(checkDiagnosticRepo({ status: 200, data: { fork: true } }, false, diagSlug), { ok: true });
-assert.deepEqual(checkDiagnosticRepo({ status: 200, data: { fork: false } }, true, diagSlug), { ok: true });
+assert.deepEqual(checkDiagnosticRepo({ status: 500, data: null }, false, diagSlug), { ok: true, diagnostic: true });
+assert.deepEqual(checkDiagnosticRepo({ status: 200, data: { fork: true } }, false, diagSlug), { ok: true, diagnostic: true });
+assert.deepEqual(checkDiagnosticRepo({ status: 200, data: { fork: false } }, true, diagSlug), { ok: true, diagnostic: true });
 const diagFork = checkDiagnosticRepo({ status: 200, data: { fork: true } }, true, diagSlug);
 assert.equal(diagFork.ok, false);
 assert.match(diagFork.message, /example-org\/\.github is a fork/);
+// unreadable: carry on, but skip the diagnostic write
 const diagGone = checkDiagnosticRepo({ status: 404, data: null }, true, diagSlug);
-assert.equal(diagGone.ok, false);
-assert.match(diagGone.message, /could not be read \(HTTP 404\)/);
+assert.equal(diagGone.ok, true);
+assert.equal(diagGone.diagnostic, false);
+assert.match(diagGone.notice, /could not be read \(HTTP 404\)/);
+assert.match(diagGone.notice, /skipped/);
 
 console.log("fork-filter tests passed");

@@ -59,7 +59,7 @@ function authHeaders() {
  * whether the token is an app installation token and what
  * permissions the installation was granted.
  */
-async function validateToken() {
+async function validateToken({ writeCheck = true } = {}) {
 	console.log("::group::🔑 Token diagnostics");
 
 	// ── 1. Rate-limit check ─────────────────────────────────────────────
@@ -90,6 +90,13 @@ async function validateToken() {
 		console.log(`Install    : ✅ Valid installation token — ${instBody.total_count ?? "unknown"} repos accessible`);
 	} else {
 		console.log(`Install    : ❌ GET /installation/repositories → ${instRes.status} (not an installation token?)`);
+	}
+
+	// With skip_forks on and the org's .github repo unreadable, the write check is skipped (nothing is written there).
+	if (!writeCheck) {
+		console.log("Label write: skipped (the org .github repo could not be read)");
+		console.log("::endgroup::");
+		return;
 	}
 
 	// ── 3. Targeted label write test ────────────────────────────────────
@@ -140,35 +147,47 @@ if (catalogProblems.length > 0) {
 	process.exit(1);
 }
 
+// Fail before any write: log the error, add a summary line, exit 1.
+function failForks(message) {
+	console.error(`::error title=Forks not allowed::${message}`);
+	summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${message}`);
+	process.exit(1);
+}
+
 // With skip_forks on, an explicit repos list that names a fork (or a repo that can't be read) fails here,
-// before validateToken() or any repo is written to. Reads only.
+// before validateToken() or any repo is written to. Reads only. A read that throws (network error) fails the same way.
 const explicitNames = parseRepoNames(REPOS);
 const explicitResolved = [];
 if (SKIP_FORKS && explicitNames.length > 0) {
 	for (const name of explicitNames) {
-		const { status, body } = await api(`/repos/${ORG}/${name}`);
-		explicitResolved.push({ name, status, data: status === 200 ? body : null });
+		try {
+			const { status, body } = await api(`/repos/${ORG}/${name}`);
+			explicitResolved.push({ name, status, data: status === 200 ? body : null });
+		} catch (err) {
+			failForks(`skip_forks is on and ${ORG}/${name} could not be read: ${err.message}. No repo was changed.`);
+		}
 	}
 	const verdict = checkExplicitRepos(explicitResolved, SKIP_FORKS);
-	if (!verdict.ok) {
-		console.error(`::error title=Forks not allowed::${verdict.message}`);
-		summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${verdict.message}`);
-		process.exit(1);
-	}
+	if (!verdict.ok) failForks(verdict.message);
 }
 
 // validateToken() writes a temporary label to the org's .github repo; with skip_forks on, make sure that repo isn't a fork first.
+// If it can't be read, only that diagnostic write is skipped.
+let runDiagnostic = true;
 if (SKIP_FORKS) {
-	const diag = await api(`/repos/${ORG}/.github`);
-	const verdict = checkDiagnosticRepo({ status: diag.status, data: diag.status === 200 ? diag.body : null }, SKIP_FORKS, `${ORG}/.github`);
-	if (!verdict.ok) {
-		console.error(`::error title=Forks not allowed::${verdict.message}`);
-		summary(`# 🏷️ Org Label Sync — ${ORG}\n\n❌ ${verdict.message}`);
-		process.exit(1);
+	let diag;
+	try {
+		diag = await api(`/repos/${ORG}/.github`);
+	} catch (err) {
+		failForks(`skip_forks is on and ${ORG}/.github could not be read: ${err.message}. No repo was changed.`);
 	}
+	const verdict = checkDiagnosticRepo({ status: diag.status, data: diag.status === 200 ? diag.body : null }, SKIP_FORKS, `${ORG}/.github`);
+	if (!verdict.ok) failForks(verdict.message);
+	runDiagnostic = verdict.diagnostic;
+	if (verdict.notice) console.log(`::notice::${verdict.notice}`);
 }
 
-await validateToken();
+await validateToken({ writeCheck: runDiagnostic });
 
 /**
  * Makes an authenticated GitHub API request.

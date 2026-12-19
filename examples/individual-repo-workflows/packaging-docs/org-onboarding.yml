@@ -270,15 +270,18 @@ jobs:
                   # Commands in the loop read from /dev/null so they can't swallow the rest of the list.
                   if [ "$mode" != "auto-discover" ]; then
                       fork_hits=""
+                      err_file=$(mktemp)
                       while IFS= read -r entry; do
-                          if ! fork_flag=$(gh api "repos/$entry" --jq '.fork' 2>/dev/null </dev/null); then
-                              echo "::error::Could not read $entry to check whether it is a fork" >&2
+                          if ! fork_flag=$(gh api "repos/$entry" --jq '.fork' 2>"$err_file" </dev/null); then
+                              first_err=$(head -n 1 "$err_file")
+                              echo "::error::Could not read $entry to check whether it is a fork: ${first_err:-no error output}" >&2
                               fork_hits="${fork_hits}${entry} (unreadable) "
                           elif [ "$fork_flag" = "true" ]; then
                               echo "::error::$entry is a fork. The org's tooling only runs on the org's own repos." >&2
                               fork_hits="${fork_hits}${entry} "
                           fi
                       done <<< "$list"
+                      rm -f "$err_file"
                       if [ -n "$fork_hits" ]; then
                           echo "::error::Nothing was run. Remove from the list: $fork_hits" >&2
                           exit 1
