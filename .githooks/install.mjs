@@ -21,8 +21,9 @@
  *   - CI:                nothing commits on CI, skip.
  *   - inside node_modules: this package installed as a dependency, skip.
  *   - not a git checkout: tarball / export, or git isn't available, skip.
- *   - checkout of another repo: this folder sits inside a different repo's
- *     tree (an extracted tarball, say), skip rather than touch that repo.
+ *   - not the top of its checkout: this folder sits inside a different repo's
+ *     tree (an extracted tarball, say) or below its own repo's root, skip
+ *     rather than install for the wrong folder.
  *
  * The hook goes into the common git dir (`git rev-parse --git-common-dir`),
  * so it also works when `.git` is a worktree pointer file: every worktree of
@@ -40,6 +41,31 @@ if (process.env.CI) process.exit(0);
 if (repoRoot.split(sep).includes("node_modules")) process.exit(0);
 
 /**
+ * Repo-location variables git exports to hooks (`git rev-parse --local-env-vars`).
+ * An `npm install` run from inside a hook inherits them, and a GIT_DIR would
+ * make git answer for that repo instead of the folder this script sits in.
+ */
+const gitLocalEnv = [
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_COMMON_DIR",
+	"GIT_CONFIG",
+	"GIT_CONFIG_COUNT",
+	"GIT_CONFIG_PARAMETERS",
+	"GIT_DIR",
+	"GIT_GRAFT_FILE",
+	"GIT_IMPLICIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_NO_REPLACE_OBJECTS",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_PREFIX",
+	"GIT_REPLACE_REF_BASE",
+	"GIT_SHALLOW_FILE",
+	"GIT_WORK_TREE"
+];
+const gitEnv = { ...process.env };
+for (const name of gitLocalEnv) delete gitEnv[name];
+
+/**
  * Runs a git command in the repo root and returns its trimmed stdout, or null
  * when git isn't installed or the folder isn't a git checkout.
  * @param {string[]} args
@@ -47,14 +73,25 @@ if (repoRoot.split(sep).includes("node_modules")) process.exit(0);
  */
 function git(args) {
 	try {
-		return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+		return execFileSync("git", args, { cwd: repoRoot, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 	} catch {
 		return null;
 	}
 }
 
+/**
+ * Resolves a path to its real location for comparison. Windows paths compare
+ * case-insensitively, since git and npm can disagree on drive-letter case.
+ * @param {string} path
+ * @returns {string}
+ */
+function samePathKey(path) {
+	const real = realpathSync.native(path);
+	return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
 const topLevel = git(["rev-parse", "--show-toplevel"]);
-if (!topLevel || realpathSync(topLevel) !== realpathSync(repoRoot)) process.exit(0);
+if (!topLevel || samePathKey(topLevel) !== samePathKey(repoRoot)) process.exit(0);
 
 const commonDir = git(["rev-parse", "--git-common-dir"]);
 if (!commonDir) process.exit(0);
