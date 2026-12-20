@@ -4,18 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.59.2 (December 2026)
+### Latest: v4.59.3 (December 2026)
 
-- **Never pin CLDMV/.github references** — every internal reference is `@v4`, and `validate-action-refs` fails a SHA, branch or other-tag reference in any workflow, action or `examples/` template. A gap that the next release closes is now a warning: the run is re-run once `v4` moves. The release-PR opener stays strict.
-- **Docker publish works for callers** — `workflow-docker-publish.yml` loads its image-name step from `@v4` instead of a `./` path that pointed into the caller's repo.
-- [View full v4.59.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.2.md)
+- **The pre-commit hook installs from a git worktree** — the `examples/git-hooks/install.mjs` template writes to the common git dir every worktree shares, so a repo worked only from worktrees gets its lint and format check. It skips when the folder isn't the top of its checkout, and clears `GIT_DIR` and similar variables first, so an install run from inside a git hook still targets the right repo.
+- [View full v4.59.3 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.3.md)
 
 ### Recent Releases
 
+- **v4.59.2** (December 2026) — CLDMV/.github references are always `@v4`, the validator fails a pin, and docker publish loads its image-name step from `v4` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.2.md))
 - **v4.59.1** (December 2026) — publishing works again after v4.59.0's publish workflow pointed at a commit that was gone ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.1.md))
 - **v4.59.0** (December 2026) — skip the test matrix for changes no test covers, and run the tests against the built `dist/` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.0.md))
 - **v4.58.0** (December 2026) — the org bootstrap and label sync can refuse forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md))
-- **v4.57.0** (December 2026) — browser tests as one job per browser on every CI run, pull requests included ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.57.0.md))
 
 ## 📋 Quick Start
 
