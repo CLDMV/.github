@@ -20,9 +20,16 @@
  * Guards (each exits 0 — install is best-effort, never fails a build):
  *   - CI:                nothing commits on CI, skip.
  *   - inside node_modules: this package installed as a dependency, skip.
- *   - no `.git` dir:     tarball / shallow export / worktree pointer, skip.
+ *   - not a git checkout: tarball / export, or git isn't available, skip.
+ *   - checkout of another repo: this folder sits inside a different repo's
+ *     tree (an extracted tarball, say), skip rather than touch that repo.
+ *
+ * The hook goes into the common git dir (`git rev-parse --git-common-dir`),
+ * so it also works when `.git` is a worktree pointer file: every worktree of
+ * the repo shares that one hooks folder.
  */
-import { existsSync, mkdirSync, copyFileSync, chmodSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, copyFileSync, chmodSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,10 +39,27 @@ const repoRoot = resolve(here, "..");
 if (process.env.CI) process.exit(0);
 if (repoRoot.split(sep).includes("node_modules")) process.exit(0);
 
-const gitDir = join(repoRoot, ".git");
-if (!existsSync(gitDir) || !statSync(gitDir).isDirectory()) process.exit(0);
+/**
+ * Runs a git command in the repo root and returns its trimmed stdout, or null
+ * when git isn't installed or the folder isn't a git checkout.
+ * @param {string[]} args
+ * @returns {string | null}
+ */
+function git(args) {
+	try {
+		return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+	} catch {
+		return null;
+	}
+}
 
-const hooksDir = join(gitDir, "hooks");
+const topLevel = git(["rev-parse", "--show-toplevel"]);
+if (!topLevel || realpathSync(topLevel) !== realpathSync(repoRoot)) process.exit(0);
+
+const commonDir = git(["rev-parse", "--git-common-dir"]);
+if (!commonDir) process.exit(0);
+
+const hooksDir = join(resolve(repoRoot, commonDir), "hooks");
 mkdirSync(hooksDir, { recursive: true });
 
 const dest = join(hooksDir, "pre-commit");
@@ -45,4 +69,4 @@ try {
 } catch {
 	/* Windows has no executable bit — ignore. */
 }
-console.log("✓ installed .git/hooks/pre-commit (CLDMV lint/format gate)");
+console.log(`✓ installed ${dest} (CLDMV lint/format gate)`);
