@@ -410,6 +410,8 @@ Runs the OpenSSF Scorecard on `branch_protection_rule` events, weekly Monday 07:
 
 **Private repos auto-skip.** Every scorecard job neutral-skips on a private repo (green run, nothing executes): scorecard-action force-disables publishing for private repos in its own code — there is no paid tier — so running would only burn paid runner minutes producing neither badge nor SARIF. Safe to carry this workflow on any repo; it costs nothing where it can't work.
 
+**The image is checked first.** scorecard-action runs its container image by tag, so a small job compares that tag's current digest with the expected one and stops the Scorecard job if they differ or the lookup fails.
+
 **Publish path runs on a literal `ubuntu-latest`.** OpenSSF's server verifies the static YAML of the submitting workflow and requires the scorecard job's `runs-on` to be one literal GitHub-hosted Ubuntu label, so the `runs_on` input only affects the SARIF path (`publish_results: false`), never the publish path.
 
 **Required `package.json` scripts** — none.
@@ -615,7 +617,7 @@ Builds and pushes a Docker image to GHCR on every push to default (and manual di
 
 **Key inputs** — `image_namespace` (default `cldmv`), `pre_publish_command`, `dockerfile` path.
 
-**Optional pre-push vulnerability gate.** Set `enable_container_scan: true` to run Trivy against the image _before_ it's pushed. The workflow builds the image once into an OCI tarball (`outputs: type=oci`), feeds the tarball to Trivy via its native `--input` mode, optionally uploads SARIF to the GitHub Security tab, and only pushes when the scan exits 0. The same OCI artifact is then shipped to the registry by [`crane push`](https://github.com/google/go-containerregistry/tree/main/cmd/crane) (SHA-pinned `imjasonh/setup-crane`) — multi-platform manifest lists are preserved intact, so the gate works for single- and multi-platform builds with one code path. Knobs: `scan_severity` (default `CRITICAL,HIGH`), `scan_fail_on_severity` (default `true` — set `false` for report-only), `scan_ignore_unfixed` (default `true`), `scan_sarif_upload` (default `true`), `scan_sarif_category` (default `trivy`).
+**Optional pre-push vulnerability gate.** Set `enable_container_scan: true` to run Trivy against the image _before_ it's pushed. The workflow builds the image once into an OCI tarball (`outputs: type=oci`), feeds the tarball to Trivy via its native `--input` mode, optionally uploads SARIF to the GitHub Security tab, and only pushes when the scan exits 0. The same OCI artifact is then shipped to the registry by [`crane push`](https://github.com/google/go-containerregistry/tree/main/cmd/crane) (a fixed crane release, checked against its sha256) — multi-platform manifest lists are preserved intact, so the gate works for single- and multi-platform builds with one code path. Knobs: `scan_severity` (default `CRITICAL,HIGH`), `scan_fail_on_severity` (default `true` — set `false` for report-only), `scan_ignore_unfixed` (default `true`), `scan_sarif_upload` (default `true`), `scan_sarif_category` (default `trivy`).
 
 ---
 

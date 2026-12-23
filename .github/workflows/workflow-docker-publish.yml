@@ -248,13 +248,36 @@ jobs:
                   sarif_file: trivy.sarif
                   category: ${{ inputs.scan_sarif_category }}
 
-            # imjasonh/setup-crane is maintained by a go-containerregistry
-            # author (Google). SHA-pinned (not @v0.5) so a tag re-point can't
-            # silently swap the tool — matches the security posture used for
-            # aquasecurity/trivy-action above. Re-verify the SHA before bumping.
-            - name: Setup crane
+            # A fixed crane release, checked against the sha256 below before it
+            # runs. To bump: change CRANE_VERSION and copy both sums from that
+            # release's checksums.txt. No login here: crane reads the registry
+            # login docker/login-action already wrote.
+            # https://github.com/google/go-containerregistry/releases
+            - name: Install crane
               if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true')
-              uses: imjasonh/setup-crane@6da1ae018866400525525ce74ff892880c099987 # v0.5
+              shell: bash
+              env:
+                  CRANE_VERSION: v0.22.1
+                  CRANE_SHA256_X86_64: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+                  CRANE_SHA256_ARM64: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+              run: |
+                  set -euo pipefail
+                  case "$(uname -s)/$(uname -m)" in
+                      Linux/x86_64) arch=x86_64; sum="$CRANE_SHA256_X86_64" ;;
+                      Linux/aarch64|Linux/arm64) arch=arm64; sum="$CRANE_SHA256_ARM64" ;;
+                      *) echo "::error::No crane checksum for $(uname -s)/$(uname -m)."; exit 1 ;;
+                  esac
+                  dir="$(mktemp -d "${RUNNER_TEMP}/crane.XXXXXX")"
+                  curl -fsSL --retry 5 --retry-delay 1 --retry-all-errors -o "$dir/crane.tar.gz" \
+                      "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_${arch}.tar.gz"
+                  if ! echo "${sum}  ${dir}/crane.tar.gz" | sha256sum -c -; then
+                      echo "::error::crane ${CRANE_VERSION} (${arch}) doesn't match its expected sha256."
+                      exit 1
+                  fi
+                  mkdir "$dir/bin"
+                  tar -xzf "$dir/crane.tar.gz" -C "$dir/bin" crane
+                  "$dir/bin/crane" version
+                  echo "$dir/bin" >> "$GITHUB_PATH"
 
             # crane push reads the OCI archive directly and copies it to the
             # registry. Multi-platform manifest lists are pushed intact — no

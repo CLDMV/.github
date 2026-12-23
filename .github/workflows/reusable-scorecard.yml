@@ -141,9 +141,64 @@ jobs:
                   echo "private=$private" >> "$GITHUB_OUTPUT"
                   echo "🔎 $REPO private: ${private:-unknown}"
 
+    # scorecard-action is pinned to a commit SHA, but its action.yaml runs its
+    # image by tag. This looks up what that tag points at now and stops the
+    # Scorecard jobs unless it's the digest below. The publish job can't run
+    # the image by digest itself: OpenSSF's server doesn't recognise a
+    # `docker://...@sha256:` step and rejects the results.
+    #
+    # A short gap remains: the Scorecard job pulls the tag again a moment
+    # later (or later still if only that job is re-run), so a tag that moves
+    # between this check and that pull isn't caught.
+    #
+    # Bumping scorecard-action means changing both values here together with
+    # the two `uses:` pins; scorecard-image-digest.test.mjs fails otherwise.
+    # No id-token here: the verifier allows it only on the scorecard job.
+    image:
+        name: "🔎 Scorecard image digest"
+        needs: [ visibility ]
+        if: ${{ needs.visibility.outputs.private != 'true' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        timeout-minutes: 10
+        permissions:
+            contents: read
+        steps:
+            - name: Compare the image tag with its expected digest
+              shell: bash
+              env:
+                  ACTION_SHA: 4eaacf0543bb3f2c246792bd56e8cdeffafb205a # v2.4.3
+                  EXPECTED_DIGEST: sha256:2dd6a6d60100f78ef24e14a47941d0087a524b4d3642041558239b1c6097c941
+              run: |
+                  set -euo pipefail
+                  fetch() { curl -fsSL --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 2 --retry-all-errors "$@"; }
+                  stop() { echo "::error::$1"; exit 1; }
+
+                  action="$(fetch "https://raw.githubusercontent.com/ossf/scorecard-action/${ACTION_SHA}/action.yaml")" \
+                      || stop "Couldn't read scorecard-action's action.yaml at ${ACTION_SHA}, so its image wasn't checked."
+                  image="$(sed -nE 's#^[[:space:]]*image:[[:space:]]*"?docker://([^"[:space:]]+)"?[[:space:]]*$#\1#p' <<< "$action")"
+                  [[ "$image" =~ ^ghcr\.io/([a-z0-9._/-]+):([A-Za-z0-9._-]+)$ ]] \
+                      || stop "scorecard-action at ${ACTION_SHA} runs '${image}', not a ghcr.io image tag. Update this check to match."
+                  repo="${BASH_REMATCH[1]}"
+                  tag="${BASH_REMATCH[2]}"
+
+                  token="$(fetch "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -er .token)" \
+                      || stop "Couldn't get a read token for ${image}, so its digest wasn't checked."
+                  manifest="$(mktemp)"
+                  fetch -o "$manifest" \
+                      -H "Authorization: Bearer ${token}" \
+                      -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+                      "https://ghcr.io/v2/${repo}/manifests/${tag}" \
+                      || stop "Couldn't look up ${image}, so its digest wasn't checked."
+                  digest="sha256:$(sha256sum "$manifest" | cut -d' ' -f1)"
+
+                  if [ "$digest" != "$EXPECTED_DIGEST" ]; then
+                      stop "${image} is now ${digest}, expected ${EXPECTED_DIGEST}. If the change is a scorecard-action bump you meant to make, set ACTION_SHA and EXPECTED_DIGEST in reusable-scorecard.yml to the new release. If not, the tag has moved: find out why before updating it."
+                  fi
+                  echo "✅ ${image} is ${digest}"
+
     analyze:
         name: "🔬 Scorecard Analysis"
-        needs: [ visibility ]
+        needs: [ visibility, image ]
         if: ${{ (inputs.publish_results == true || inputs.publish_results == 'true') && needs.visibility.outputs.private != 'true' }}
         # Literal on purpose — verifier rule 1 above. Never make this dynamic.
         runs-on: ubuntu-latest
@@ -167,7 +222,8 @@ jobs:
               # fails to resolve at runtime. SHA-pin (not the mutable tag)
               # matches the posture for other third-party security actions here
               # (trivy). Keep this pin in lockstep with the SARIF-path copy in
-              # reusable-scorecard-sarif.yml. Re-verify against
+              # reusable-scorecard-sarif.yml and with the image job above.
+              # Re-verify against
               # https://github.com/ossf/scorecard-action/releases before bumping.
               uses: ossf/scorecard-action@4eaacf0543bb3f2c246792bd56e8cdeffafb205a # v2.4.3
               with:
@@ -186,7 +242,7 @@ jobs:
     # declare id-token: write (this one declares nothing).
     analyze-sarif:
         name: "🔬 Scorecard Analysis (SARIF)"
-        needs: [ visibility ]
+        needs: [ visibility, image ]
         if: ${{ !(inputs.publish_results == true || inputs.publish_results == 'true') && needs.visibility.outputs.private != 'true' }}
         uses: CLDMV/.github/.github/workflows/reusable-scorecard-sarif.yml@v4
         with:

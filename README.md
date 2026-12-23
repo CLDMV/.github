@@ -4,17 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.59.3 (December 2026)
+### Latest: v4.59.4 (December 2026)
 
-- **The pre-commit hook installs from a git worktree** — the `examples/git-hooks/install.mjs` template writes to the common git dir every worktree shares, so a repo worked only from worktrees gets its lint and format check. It skips when the folder isn't the top of its checkout, and clears `GIT_DIR` and similar variables first, so an install run from inside a git hook still targets the right repo.
-- [View full v4.59.3 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.3.md)
+- **The Scorecard image is checked before it runs** — the pinned Scorecard action runs its container image by tag, so a short job compares that tag's digest with the expected one first and stops the Scorecard jobs if they differ.
+- **Docker publish installs a fixed crane version** — checked against a sha256, instead of the latest release without a checksum.
+- [View full v4.59.4 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.4.md)
 
 ### Recent Releases
 
+- **v4.59.3** (December 2026) — the pre-commit hook template installs from a git worktree ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.3.md))
 - **v4.59.2** (December 2026) — CLDMV/.github references are always `@v4`, the validator fails a pin, and docker publish loads its image-name step from `v4` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.2.md))
 - **v4.59.1** (December 2026) — publishing works again after v4.59.0's publish workflow pointed at a commit that was gone ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.1.md))
 - **v4.59.0** (December 2026) — skip the test matrix for changes no test covers, and run the tests against the built `dist/` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.0.md))
-- **v4.58.0** (December 2026) — the org bootstrap and label sync can refuse forks ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.58.0.md))
 
 ## 📋 Quick Start
 

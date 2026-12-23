@@ -107,7 +107,9 @@ jobs:
             max_node_major: "26"
             lts_only_matrix: true
             package_manager: "auto"
-            test_command: "echo '✓ Tests already ran on the PR via local-ci.yml; skipping here.'"
+            # local-ci.yml ran these on the release PR, but a run started by hand
+            # or a release commit pushed straight to master never had one.
+            test_command: "bash scripts/test-in-ci.sh"
             build_command: "echo '✓ No build step for a workflows + actions package.'"
             build_subpackages_command: ""
             build_cache_paths: ""
