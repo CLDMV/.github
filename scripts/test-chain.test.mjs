@@ -9,7 +9,9 @@
 // chain, and local-ci.yml runs that chain in the required check. A test file
 // nobody listed would otherwise never run, without any sign of it.
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -107,6 +109,37 @@ ok(
 		/for n in [^\n]*"\$tests"/.test(validate)
 );
 ok("the required check depends on it", /^ +needs: \[[^\]]*\bvalidate\b[^\]]*\]$/m.test(requiredCheck));
+
+const publish = fs.readFileSync(path.join(root, ".github", "workflows", "local-publish.yml"), "utf8");
+ok("a release runs the chain before it publishes", /^ +test_command: "bash scripts\/test-in-ci\.sh"$/m.test(publish));
+{
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-tests-"));
+	fs.writeFileSync(
+		path.join(dir, "npm"),
+		'#!/bin/bash\necho "ran $* [${GITHUB_OUTPUT-}${NODE_OPTIONS-}${NODE_ENV-}]"\nexit "$STUB_EXIT"\n',
+		{ mode: 0o755 }
+	);
+	const run = (code) =>
+		spawnSync("bash", [path.join(root, "scripts", "test-in-ci.sh")], {
+			encoding: "utf8",
+			env: {
+				PATH: `${dir}:${process.env.PATH}`,
+				STUB_EXIT: code,
+				GITHUB_OUTPUT: "/x",
+				NODE_OPTIONS: "--no-warnings",
+				NODE_ENV: "development"
+			}
+		});
+	const passed = run("0");
+	ok(
+		"test-in-ci.sh runs npm test without the job's variables",
+		passed.status === 0 && passed.stdout.includes("ran test []"),
+		passed.stdout
+	);
+	ok("and prints it with workflow commands off", /^::stop-commands::(\S+)\n[^]*\n::\1::\n$/.test(passed.stdout), passed.stdout);
+	ok("and passes on a failure", run("3").status === 3);
+	fs.rmSync(dir, { recursive: true, force: true });
+}
 
 if (failures > 0) {
 	console.error(`❌ ${failures} check(s) failed`);

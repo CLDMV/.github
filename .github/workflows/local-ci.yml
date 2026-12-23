@@ -430,8 +430,7 @@ jobs:
               shell: bash
               # The whole `test` chain in package.json. Checks that guard this
               # repo live there (third-party actions pinned to a SHA, credential
-              # scopes, the self-release mirror, ...), so it has to run here: the
-              # release run skips tests because this job already ran them.
+              # scopes, the self-release mirror, ...), so it has to run here.
               # `set +e`: see the action-refs step above.
               run: |
                   set +e
