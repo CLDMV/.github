@@ -680,11 +680,9 @@ jobs:
     pack-extras:
         name: "🛰️ Pack ${{ matrix.name }}"
         # Packs each satellite's release tarball in a job that holds no
-        # credential at all: packing runs the satellite's own pack lifecycle
-        # scripts (repo code), so it happens here — no secrets, no token mint,
-        # no write permissions — and the finished tarball travels to the
-        # publish job as data. Reads the same build artifact the publish jobs
-        # consume.
+        # credential at all: no secrets, no token mint, no write permissions.
+        # The finished tarball travels to the publish job as data. Reads the
+        # same build artifact the publish jobs consume.
         if: |
             !cancelled()
             && inputs.run_create_release == true
@@ -732,6 +730,13 @@ jobs:
               env:
                   SAT_DIR: ${{ matrix.dir }}
                   PM: ${{ steps.pm.outputs.package-manager }}
+                  # npm gets this folder published with --ignore-scripts, so the
+                  # release asset is packed without its lifecycle scripts too.
+                  # One variable each for npm (and older pnpm) and pnpm; Yarn classic
+                  # gets the flag below, because Yarn Berry fails on a YARN_ variable
+                  # it doesn't know.
+                  npm_config_ignore_scripts: "true"
+                  pnpm_config_ignore_scripts: "true"
               run: |
                   set -euo pipefail
                   dest="${RUNNER_TEMP}/sat-asset"
@@ -751,10 +756,20 @@ jobs:
                       tgz=$(cd "$dest" && find . -maxdepth 1 -name '*.tgz' -printf '%T@\t%f\n' | sort -rn | head -n1 | cut -f2)
                       ;;
                     yarn)
-                      # Flag-less `yarn pack` (NOT `--out`, which is Yarn Berry-only):
+                      # `yarn pack` without `--out` (that is Yarn Berry-only):
                       # classic (v1) writes <name>-v<ver>.tgz and Berry (v2+) writes
                       # package.tgz, both into the CURRENT dir — move it into $dest.
-                      ( cd "./artifact/${SAT_DIR}" && { corepack enable >/dev/null 2>&1 || true; } && yarn pack >/dev/null && mv ./*.tgz "$dest/" )
+                      # Only classic can pack without scripts; Berry has no such option.
+                      (
+                        cd "./artifact/${SAT_DIR}"
+                        corepack enable >/dev/null 2>&1 || true
+                        version=$(yarn --version)
+                        case "$version" in
+                          1.*) yarn pack --ignore-scripts >/dev/null ;;
+                          *) yarn pack >/dev/null ;;
+                        esac
+                        mv ./*.tgz "$dest/"
+                      )
                       tgz=$(cd "$dest" && find . -maxdepth 1 -name '*.tgz' -printf '%T@\t%f\n' | sort -rn | head -n1 | cut -f2)
                       ;;
                     *)
