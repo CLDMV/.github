@@ -7,6 +7,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
 import { publishCommandShellProblem } from "../../utilities/publish-command/build.mjs";
 
 /**
@@ -33,6 +34,44 @@ import { publishCommandShellProblem } from "../../utilities/publish-command/buil
  */
 export function isVersionAlreadyPublishedError(output) {
 	return /cannot publish over.*previously published version/i.test(String(output ?? ""));
+}
+
+/**
+ * The part of a failed publish's output that says what went wrong. Leaves out
+ * npm's file list (`npm notice`) and the line naming its log file, whose
+ * timestamp and file names can contain "403" or "timeout" by chance.
+ *
+ * @public
+ * @param {string} output - Combined stdout/stderr from the publish command.
+ * @returns {string}
+ */
+export function errorLines(output) {
+	return stripVTControlCharacters(String(output ?? ""))
+		.split("\n")
+		.filter((line) => !/^npm notice\b/.test(line) && !/complete log of this run|_logs[\\/]/.test(line))
+		.join("\n");
+}
+
+/**
+ * Whether a failed publish was refused for lack of a login or permission.
+ *
+ * @public
+ * @param {string} output - Combined stdout/stderr from the publish command.
+ * @returns {boolean}
+ */
+export function isAuthError(output) {
+	return /\bE?40[13]\b|\bENEEDAUTH\b|authentication|Unauthorized|Forbidden/.test(errorLines(output));
+}
+
+/**
+ * Whether a publish failed on the connection to the registry.
+ *
+ * @public
+ * @param {string} output - Combined stdout/stderr from the publish command.
+ * @returns {boolean}
+ */
+export function isNetworkError(output) {
+	return /network|timeout|ENOTFOUND|ETIMEDOUT/.test(errorLines(output));
 }
 
 /**

@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { setOutputs } from "../../../common/common/core.mjs";
-import { isVersionAlreadyPublishedError, splitPublishCommand } from "./_impl.mjs";
+import { isAuthError, isNetworkError, isVersionAlreadyPublishedError, splitPublishCommand } from "./_impl.mjs";
 
 const packageName = process.env.PACKAGE_NAME || "";
 const packageVersion = process.env.PACKAGE_VERSION || "";
@@ -149,7 +149,7 @@ if (isVersionAlreadyPublishedError(output)) {
 		"is-registry-available": "false"
 	});
 	process.exit(1);
-} else if (/403|401|authentication|Unauthorized|Forbidden/.test(output)) {
+} else if (isAuthError(output)) {
 	console.log("❌ Authentication/authorization error");
 	setOutputs({
 		published: "false",
@@ -159,7 +159,7 @@ if (isVersionAlreadyPublishedError(output)) {
 		"is-registry-available": "unknown"
 	});
 	process.exit(1);
-} else if (/network|timeout|ENOTFOUND|ETIMEDOUT/.test(output)) {
+} else if (isNetworkError(output)) {
 	console.log("❌ Network error");
 	setOutputs({
 		published: "false",
