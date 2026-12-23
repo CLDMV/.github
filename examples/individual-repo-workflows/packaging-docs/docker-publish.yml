@@ -43,6 +43,7 @@ jobs:
             contents: read
             packages: write
             id-token: write
+            security-events: write # the called job declares it; used by the container scan
         uses: CLDMV/.github/.github/workflows/workflow-docker-publish.yml@v4
         with:
             debug: ${{ github.event.inputs.debug == 'true' }}
@@ -63,5 +64,5 @@ jobs:
             # scan_ignore_unfixed: true
             # scan_sarif_upload: true
         secrets:
-            BOT_APP_ID: ${{ secrets.CLDMV_BOT_APP_ID }}
+            BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
