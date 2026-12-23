@@ -1,0 +1,340 @@
+#
+# @Project: workflows
+# @Filename: /reusable-attest.yml
+# @Date: 2026-12-22 00:00:00 -08:00 (1797926400)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Reusable: sign build provenance for the tarballs a publish run uploaded
+# (issue #750). Called by a second job in the caller's publish.yml, in the same
+# run, after the publish job:
+#
+#     provenance:
+#         needs: publish-package
+#         if: <public repo, real publish: not a dry run, not a prerelease>
+#         permissions:
+#             id-token: write # signing identity
+#             attestations: write # store the signed provenance on GitHub
+#             contents: write # attach it to the release
+#         uses: CLDMV/.github/.github/workflows/reusable-attest.yml@v4
+#         with:
+#             version: ${{ needs.publish-package.outputs.version }}
+#
+# The publish jobs keep a tarball as a run artifact only when its sha512 equals
+# the dist.integrity the registry reports for the published version. The core
+# package's artifacts are named published-npm / published-ghp and a satellite's
+# published-npm-<asset> / published-ghp-<asset> (reusable-publishing.yml). This
+# workflow signs those files, so the digest in the provenance is the digest of
+# what the registry serves. Nothing is packed again here.
+#
+# Two jobs, and neither checks out or runs repo code:
+#   sign   - id-token + attestations only; downloads the tarballs, signs them
+#            with one attestation, hands the bundle on as an artifact.
+#   upload - contents: write only; attaches the bundle to release v<version>.
+#
+# Provenance is best effort: a failing step doesn't fail the run. It shows up
+# as a ::warning:: and a job summary saying what is missing and why. (A job
+# that calls a reusable workflow cannot carry continue-on-error, so the steps
+# inside do.) A lost runner or a job timeout can still fail the run.
+#
+# Public repositories only: the signature lands in the public transparency
+# log. The job conditions repeat the caller's guard.
+#
+# Prerequisite: this file has to exist at @v4 before a caller names it.
+name: 🔏 Provenance (v4 reusable)
+
+on:
+    workflow_call:
+        inputs:
+            version:
+                description: "Version that was published (for example 1.2.3, no leading v). The provenance is attached to the release v<version>."
+                required: true
+                type: string
+            dry_run:
+                description: "Dry run: nothing was published, so nothing is signed."
+                required: false
+                type: boolean
+                default: false
+            is_prerelease:
+                description: "Prerelease: not signed."
+                required: false
+                type: boolean
+                default: false
+            runs_on:
+                description: "Runner label. Must be a Linux/GNU runner (the jobs assume bash, gh and sha256sum). Empty = auto: the caller's RUNS_ON_DEFAULT Actions variable, else cldmv-runners for private CLDMV repos, else ubuntu-latest."
+                required: false
+                type: string
+                default: ""
+
+permissions:
+    contents: read
+
+jobs:
+    sign:
+        name: "🔏 Sign the published tarballs"
+        timeout-minutes: 10
+        if: ${{ inputs.dry_run != true && inputs.dry_run != 'true' && inputs.is_prerelease != true && inputs.is_prerelease != 'true' && github.event.repository.visibility == 'public' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            id-token: write # signing identity
+            attestations: write # store the signed provenance on GitHub
+        outputs:
+            signed: ${{ steps.report.outputs.signed }}
+        steps:
+            - name: Check the version
+              id: check
+              shell: bash
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+                    echo "ok=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "ok=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            # download-artifact reads this run's own artifacts with the run's
+            # artifact token, so no actions: read is needed. A pattern that
+            # matches nothing is not an error. One match lands flat in the
+            # path, several land in one folder each.
+            - name: Download the published tarballs
+              id: download
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: published-*
+                  path: ${{ runner.temp }}/published
+
+            # npm's tarball is signed; the GitHub Packages one only when there is
+            # no npm one. Both were packed from the same folder, so when both
+            # exist and differ the summary says so.
+            - name: Choose the tarballs to sign
+              id: select
+              if: steps.download.outcome == 'success'
+              continue-on-error: true
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  shopt -s nullglob
+                  base="${RUNNER_TEMP}/published"
+                  subjects="${RUNNER_TEMP}/attest-subjects"
+                  notes="${RUNNER_TEMP}/attest-notes.txt"
+                  rm -rf "$subjects"
+                  mkdir -p "$subjects"
+                  : > "$notes"
+                  declare -A npm_files=() ghp_files=() flat_files=()
+                  # With several artifacts each lands in a folder named after it
+                  # (published-npm for core, published-npm-<asset> for a
+                  # satellite); a single artifact lands flat in the path.
+                  for f in "$base"/published-npm/*.tgz "$base"/published-npm-*/*.tgz; do npm_files["${f##*/}"]="$f"; done
+                  for f in "$base"/published-ghp/*.tgz "$base"/published-ghp-*/*.tgz; do ghp_files["${f##*/}"]="$f"; done
+                  for f in "$base"/*.tgz; do flat_files["${f##*/}"]="$f"; done
+                  chosen=()
+                  choose() {
+                    cp -- "$2" "$subjects/$1"
+                    chosen+=("$1")
+                  }
+                  for name in "${!npm_files[@]}"; do
+                    choose "$name" "${npm_files[$name]}"
+                    if [ -n "${ghp_files[$name]:-}" ]; then
+                      a=$(sha256sum "${npm_files[$name]}" | cut -d' ' -f1)
+                      b=$(sha256sum "${ghp_files[$name]}" | cut -d' ' -f1)
+                      if [ "$a" != "$b" ]; then
+                        echo "The npm and GitHub Packages tarballs for $name differ (npm $a, GitHub Packages $b). The npm one is signed." >> "$notes"
+                      fi
+                    fi
+                  done
+                  for name in "${!ghp_files[@]}"; do
+                    if [ -z "${npm_files[$name]:-}" ]; then choose "$name" "${ghp_files[$name]}"; fi
+                  done
+                  for name in "${!flat_files[@]}"; do
+                    if [ -z "${npm_files[$name]:-}" ] && [ -z "${ghp_files[$name]:-}" ]; then choose "$name" "${flat_files[$name]}"; fi
+                  done
+                  count=${#chosen[@]}
+                  names=""
+                  if [ "$count" -gt 0 ]; then names=$(printf '%s\n' "${chosen[@]}" | sort | paste -sd' ' -); fi
+                  echo "count=$count" >> "$GITHUB_OUTPUT"
+                  echo "names=$names" >> "$GITHUB_OUTPUT"
+                  echo "Tarballs to sign: ${names:-none}"
+
+            # One attestation covers every tarball. The public signing service
+            # is chosen from github.event.repository.visibility.
+            - name: Sign the tarballs
+              id: attest
+              if: steps.check.outputs.ok == 'true' && steps.select.outputs.count != '' && steps.select.outputs.count != '0'
+              continue-on-error: true
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-path: ${{ runner.temp }}/attest-subjects/*.tgz
+
+            - name: Name the provenance file
+              id: bundle
+              if: steps.attest.outcome == 'success'
+              continue-on-error: true
+              shell: bash
+              env:
+                  BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+                  NAMES: ${{ steps.select.outputs.names }}
+                  COUNT: ${{ steps.select.outputs.count }}
+              run: |
+                  set -euo pipefail
+                  out="${RUNNER_TEMP}/attest-out"
+                  rm -rf "$out"
+                  mkdir -p "$out"
+                  if [ "$COUNT" = "1" ]; then
+                    file="${NAMES}.intoto.jsonl"
+                  else
+                    file="multiple.intoto.jsonl"
+                  fi
+                  [ -s "$BUNDLE_PATH" ]
+                  cp -- "$BUNDLE_PATH" "$out/$file"
+                  echo "file=$out/$file" >> "$GITHUB_OUTPUT"
+
+            - name: Hand the provenance file to the upload job
+              id: handoff
+              if: steps.bundle.outcome == 'success'
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: attest-bundle
+                  path: ${{ steps.bundle.outputs.file }}
+                  retention-days: 1
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Report
+              id: report
+              if: always()
+              shell: bash
+              env:
+                  VERSION_OK: ${{ steps.check.outputs.ok }}
+                  DOWNLOAD: ${{ steps.download.outcome }}
+                  SELECT: ${{ steps.select.outcome }}
+                  COUNT: ${{ steps.select.outputs.count }}
+                  ATTEST: ${{ steps.attest.outcome }}
+                  BUNDLE: ${{ steps.bundle.outcome }}
+                  HANDOFF: ${{ steps.handoff.outcome }}
+                  FILE: ${{ steps.bundle.outputs.file }}
+                  REPO: ${{ github.repository }}
+              run: |
+                  set -uo pipefail
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  notes="${RUNNER_TEMP}/attest-notes.txt"
+                  subjects="${RUNNER_TEMP}/attest-subjects"
+                  say() {
+                    echo "::warning::$2"
+                    {
+                      echo "### 🔏 Provenance: $1"
+                      echo
+                      echo "$2"
+                    } >> "$summary"
+                    echo "signed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  }
+                  unsigned() { say "this release is unsigned" "This release is unsigned: $1"; }
+                  if [ "$DOWNLOAD" != "success" ]; then unsigned "the published tarballs could not be downloaded."; fi
+                  if [ "$SELECT" != "success" ]; then unsigned "the tarballs could not be listed."; fi
+                  if [ "${COUNT:-0}" = "0" ]; then
+                    say "no tarball" "No tarball was handed over for signing. If this run published a package, it is unsigned; the publish job's log says why."
+                  fi
+                  if [ "$VERSION_OK" != "true" ]; then unsigned "the version passed to the workflow is not a plain version number."; fi
+                  if [ "$ATTEST" != "success" ]; then unsigned "signing failed."; fi
+                  if [ "$BUNDLE" != "success" ]; then
+                    say "signed, file not on the release" "The provenance is signed and stored on GitHub, but its file could not be written, so it is not on the release."
+                  fi
+                  if [ "$HANDOFF" != "success" ]; then
+                    say "signed, file not on the release" "The provenance is signed and stored on GitHub, but its file could not be handed to the upload job, so it is not on the release."
+                  fi
+                  {
+                    echo "### 🔏 Provenance signed"
+                    echo
+                    echo "File: \`${FILE##*/}\`"
+                    echo
+                    echo "| Tarball | sha256 |"
+                    echo "| --- | --- |"
+                    for f in "$subjects"/*.tgz; do
+                      echo "| \`${f##*/}\` | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"
+                    done
+                    echo
+                    if [ -s "$notes" ]; then
+                      cat "$notes"
+                      echo
+                    fi
+                    echo "Verify a downloaded tarball:"
+                    echo
+                    echo '```'
+                    echo "gh attestation verify <tgz> --repo $REPO --signer-workflow CLDMV/.github/.github/workflows/reusable-attest.yml"
+                    echo '```'
+                  } >> "$summary"
+                  echo "signed=true" >> "$GITHUB_OUTPUT"
+
+    upload:
+        name: "🔏 Attach the provenance to the release"
+        timeout-minutes: 5
+        needs: sign
+        if: ${{ needs.sign.outputs.signed == 'true' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: write # attach the file to the release
+        steps:
+            - name: Check the version
+              id: check
+              shell: bash
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+                    echo "ok=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "ok=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - name: Download the provenance file
+              id: download
+              if: steps.check.outputs.ok == 'true'
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  name: attest-bundle
+                  path: ${{ runner.temp }}/attest-bundle
+
+            - name: Attach the provenance to the release
+              id: attach
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REPO: ${{ github.repository }}
+                  VERSION: ${{ inputs.version }}
+                  VERSION_OK: ${{ steps.check.outputs.ok }}
+                  DOWNLOAD: ${{ steps.download.outcome }}
+              run: |
+                  set -uo pipefail
+                  shopt -s nullglob
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  # Signing already worked in the sign job: the provenance is
+                  # stored on GitHub whatever happens to the release file.
+                  not_attached() {
+                    echo "::warning::The provenance is signed and stored on GitHub, but its file is not on the release: $1"
+                    {
+                      echo "### 🔏 Provenance: signed, file not on the release"
+                      echo
+                      echo "The provenance is signed and stored on GitHub, but its file is not on the release: $1"
+                    } >> "$summary"
+                    exit 0
+                  }
+                  if [ "$VERSION_OK" != "true" ]; then not_attached "the version passed to the workflow is not a plain version number."; fi
+                  if [ "$DOWNLOAD" != "success" ]; then not_attached "the provenance file could not be downloaded."; fi
+                  files=("${RUNNER_TEMP}"/attest-bundle/*.intoto.jsonl)
+                  if [ "${#files[@]}" -eq 0 ]; then not_attached "no provenance file was found to attach."; fi
+                  if ! gh release upload "v${VERSION}" "${files[@]}" --clobber --repo "$REPO"; then
+                    not_attached "it could not be attached to release v${VERSION}."
+                  fi
+                  {
+                    echo "### 🔏 Provenance attached"
+                    echo
+                    echo "Attached to release v${VERSION}: \`${files[0]##*/}\`"
+                  } >> "$summary"

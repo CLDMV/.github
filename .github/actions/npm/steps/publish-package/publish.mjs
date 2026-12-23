@@ -7,9 +7,9 @@
  */
 
 import fs from "node:fs";
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { setOutputs } from "../../../common/common/core.mjs";
-import { isVersionAlreadyPublishedError } from "./_impl.mjs";
+import { isVersionAlreadyPublishedError, splitPublishCommand } from "./_impl.mjs";
 
 const packageName = process.env.PACKAGE_NAME || "";
 const packageVersion = process.env.PACKAGE_VERSION || "";
@@ -63,6 +63,21 @@ if (!publishCmd) {
 	process.exit(1);
 }
 
+// The command runs without a shell, so one that needs a shell is refused
+// before anything is published.
+const command = splitPublishCommand(publishCmd);
+if (command.problem) {
+	setOutputs({
+		published: "false",
+		"error-type": "unsupported-command",
+		"error-message": `The publish command cannot be run: ${command.problem}`,
+		"suggested-fix":
+			"Use a plain command such as 'npm publish --access public --ignore-scripts', or leave the command empty to use the generated one"
+	});
+	console.error(`::error::The publish command cannot be run: ${command.problem}. Nothing was published.`);
+	process.exit(1);
+}
+
 if (dryRun) {
 	console.log("🧪 DRY RUN MODE: Validating publish setup without executing");
 	console.log(`📝 Would execute command: ${publishCmd}`);
@@ -80,16 +95,12 @@ if (dryRun) {
 	process.exit(0);
 }
 
-// Execute the publish command, capturing combined stdout/stderr.
-console.log(`🔧 Running command: ${publishCmd}`);
-let output;
-let success = false;
-try {
-	output = execSync(`${publishCmd} 2>&1`, { encoding: "utf8", env });
-	success = true;
-} catch (error) {
-	output = `${error.stdout || ""}${error.stderr || ""}`;
-}
+// Execute the publish command (no shell), capturing stdout and stderr. npm
+// lists every file of the package, so the 1 MB default buffer is too small.
+console.log(`🔧 Running command: ${command.argv.join(" ")}`);
+const result = spawnSync(command.argv[0], command.argv.slice(1), { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 });
+const output = `${result.stdout || ""}${result.stderr || ""}${result.error ? result.error.message : ""}`;
+const success = result.status === 0 && !result.error;
 
 if (success) {
 	console.log(`✅ Successfully published to ${registryName}`);

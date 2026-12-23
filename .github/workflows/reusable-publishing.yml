@@ -377,6 +377,30 @@ jobs:
                   npm-token: ${{ secrets.NPM_TOKEN }}
                   artifact-name: ${{ steps.names.outputs.artifact-name }}
 
+            # Hand the tarball on to the attest job of the caller's run. The
+            # publish step sets it only when the registry's own digest for this
+            # version equals that file's, so what gets signed is what the
+            # registry serves. The core package uses the bare name and a
+            # satellite adds its asset, so no satellite can collide with core.
+            # A failed hand-over must not fail a publish that already
+            # happened, so it warns instead.
+            - name: Keep the published tarball for signing
+              id: keep-tarball
+              if: steps.publish.outputs.tarball != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: published-npm
+                  path: ${{ steps.publish.outputs.tarball }}
+                  retention-days: 7
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Warn when the tarball could not be kept
+              if: steps.publish.outputs.tarball != '' && steps.keep-tarball.outcome == 'failure'
+              shell: bash
+              run: echo "::warning::The package was published, but its tarball could not be kept for signing; this release will have no provenance."
+
     publish-github-packages:
         name: "📦 Publish to GitHub Packages"
         # Mirrors the NPM gate (assumes NPM + GH Packages stay in sync, which is
@@ -428,6 +452,30 @@ jobs:
                   #   github-token: ${{ steps.app-token.outputs.token }}
                   github-token: ${{ github.token }}
                   artifact-name: ${{ steps.names.outputs.artifact-name }}
+
+            # Hand the tarball on to the attest job of the caller's run. The
+            # publish step sets it only when the registry's own digest for this
+            # version equals that file's, so what gets signed is what the
+            # registry serves. The core package uses the bare name and a
+            # satellite adds its asset, so no satellite can collide with core.
+            # A failed hand-over must not fail a publish that already
+            # happened, so it warns instead.
+            - name: Keep the published tarball for signing
+              id: keep-tarball
+              if: steps.publish.outputs.tarball != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: published-ghp
+                  path: ${{ steps.publish.outputs.tarball }}
+                  retention-days: 7
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Warn when the tarball could not be kept
+              if: steps.publish.outputs.tarball != '' && steps.keep-tarball.outcome == 'failure'
+              shell: bash
+              run: echo "::warning::The package was published, but its tarball could not be kept for signing; this release will have no provenance."
 
     create-release:
         name: "📋 Create GitHub Release"
@@ -846,6 +894,7 @@ jobs:
                   version: ${{ needs.detect-version.outputs.version }}
 
             - name: Publish ${{ matrix.name }} to NPM
+              id: publish-npm
               if: inputs.run_publish_npm == true
               uses: CLDMV/.github/.github/actions/npm/jobs/publish-npm@v4
               with:
@@ -859,7 +908,32 @@ jobs:
                   npm-token: ${{ secrets.NPM_TOKEN }}
                   artifact-name: ${{ steps.names.outputs.artifact-name }}
 
+            # Hand the tarball on to the attest job of the caller's run. The
+            # publish step sets it only when the registry's own digest for this
+            # version equals that file's, so what gets signed is what the
+            # registry serves. The core package uses the bare name and a
+            # satellite adds its asset, so no satellite can collide with core.
+            # A failed hand-over must not fail a publish that already
+            # happened, so it warns instead.
+            - name: Keep the published tarball for signing
+              id: keep-npm-tarball
+              if: steps.publish-npm.outputs.tarball != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: published-npm-${{ matrix.asset }}
+                  path: ${{ steps.publish-npm.outputs.tarball }}
+                  retention-days: 7
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Warn when the tarball could not be kept
+              if: steps.publish-npm.outputs.tarball != '' && steps.keep-npm-tarball.outcome == 'failure'
+              shell: bash
+              run: echo "::warning::The package was published, but its tarball could not be kept for signing; this release will have no provenance."
+
             - name: Publish ${{ matrix.name }} to GitHub Packages
+              id: publish-ghp
               if: inputs.run_publish_github_packages == true
               uses: CLDMV/.github/.github/actions/npm/jobs/publish-github-packages@v4
               with:
@@ -872,6 +946,30 @@ jobs:
                   dry-run: ${{ inputs.dry_run }}
                   github-token: ${{ github.token }}
                   artifact-name: ${{ steps.names.outputs.artifact-name }}
+
+            # Hand the tarball on to the attest job of the caller's run. The
+            # publish step sets it only when the registry's own digest for this
+            # version equals that file's, so what gets signed is what the
+            # registry serves. The core package uses the bare name and a
+            # satellite adds its asset, so no satellite can collide with core.
+            # A failed hand-over must not fail a publish that already
+            # happened, so it warns instead.
+            - name: Keep the published tarball for signing
+              id: keep-ghp-tarball
+              if: steps.publish-ghp.outputs.tarball != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: published-ghp-${{ matrix.asset }}
+                  path: ${{ steps.publish-ghp.outputs.tarball }}
+                  retention-days: 7
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Warn when the tarball could not be kept
+              if: steps.publish-ghp.outputs.tarball != '' && steps.keep-ghp-tarball.outcome == 'failure'
+              shell: bash
+              run: echo "::warning::The package was published, but its tarball could not be kept for signing; this release will have no provenance."
 
             # --- Per-satellite release: prefixed tag + GitHub Release + tarball asset ---
             - name: Create App token (auto-detect)
