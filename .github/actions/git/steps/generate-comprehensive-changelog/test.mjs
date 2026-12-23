@@ -13,7 +13,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readVersionChangelogFile, findVersionChangelogFile, buildCoAuthorTrailers, extractTrailingPrNumber } from "./action.mjs";
-import { neutralizeJsdocTagMentions } from "./action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -181,19 +180,6 @@ console.log("\nreadVersionChangelogFile — log sanitization (no CR/LF / workflo
 	eq(extractTrailingPrNumber("chore: mentions (#12) mid-subject but ends here"), null, "a mid-subject (#N) is not the trailing ref → null");
 	eq(extractTrailingPrNumber(""), null, "empty subject → null");
 	eq(extractTrailingPrNumber(undefined), null, "undefined subject → null");
-}
-
-// --- neutralizeJsdocTagMentions: escape a tag once, however often it runs ---
-{
-	console.log("\nneutralizeJsdocTagMentions — escapes a tag once:");
-	const escape = neutralizeJsdocTagMentions;
-	eq(escape("adds @param docs"), "adds \\@param docs", "a plain tag is escaped");
-	eq(escape("@license and (@deprecated)"), "\\@license and (\\@deprecated)", "at the start of a line and in brackets");
-	eq(escape("adds \\@param docs"), "adds \\@param docs", "an escaped tag is left alone");
-	eq(escape(escape("@param, @returns.")), escape("@param, @returns."), "a second pass changes nothing");
-	eq(escape("a \\\\@param"), "a \\\\\\@param", "after an escaped backslash the tag is still live, so it is escaped");
-	eq(escape("mail me@mail.test, ask @someone"), "mail me@mail.test, ask @someone", "other text with an @ is left alone");
-	eq(escape(""), "", "empty content");
 }
 
 fs.rmSync(scratch, { recursive: true, force: true });

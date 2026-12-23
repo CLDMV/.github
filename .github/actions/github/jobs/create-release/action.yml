@@ -147,6 +147,8 @@ runs:
         COMMIT_SHA: ${{ steps.prepare.outputs.commit-sha }}
         TAG_NAME: ${{ inputs.tag-name || format('v{0}', steps.prepare.outputs.version) }}
         GENERATED_BODY: ${{ steps.release-notes.outputs.changelog-content }}
+        # Lets GitHub's Markdown API tell which names are code.
+        GITHUB_TOKEN: ${{ inputs.github-token }}
 
     - name: Calculate artifact and release names
       id: names
