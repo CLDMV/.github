@@ -5,6 +5,7 @@
  */
 
 import { buildPublishCommand, customPublishCommandProblem } from "./build.mjs";
+import { publishCommandShellProblem } from "./build.mjs";
 
 let failures = 0;
 function eq(name, got, want) {
@@ -100,6 +101,38 @@ eq(
 	"it is not a package-manager command"
 );
 eq("an arbitrary script is refused", customPublishCommandProblem("./publish.sh --ignore-scripts"), "it is not a package-manager command");
+
+console.log("publishCommandShellProblem (the publish step runs the command without a shell):");
+eq("a plain command needs no shell", publishCommandShellProblem("npm publish --access public --ignore-scripts --provenance"), null);
+eq("a flag with =value needs no shell", publishCommandShellProblem("npm publish --tag=next --ignore-scripts"), null);
+for (const [what, command] of [
+	["a double quote", 'npm publish --tag "x" --ignore-scripts'],
+	["a single quote", "npm publish --tag 'x' --ignore-scripts"],
+	["a backslash", "npm publish --tag a\\b --ignore-scripts"],
+	["a dollar sign", "npm publish --tag $TAG --ignore-scripts"],
+	["a glob", "npm publish *.tgz --ignore-scripts"],
+	["a tilde", "npm publish ~/x --ignore-scripts"],
+	["a leading VAR=value", "A=1 npm publish --ignore-scripts"]
+]) {
+	const problem = publishCommandShellProblem(command);
+	eq(
+		`${what} is refused with a reason that points at publishConfig`,
+		Boolean(problem) && /needs a shell/.test(problem) && /publishConfig/.test(problem),
+		true
+	);
+	// A leading VAR=value is already "not a package-manager command" there; any refusal is enough.
+	eq(`${what} also fails the custom-command check`, Boolean(customPublishCommandProblem(command)), true);
+}
+
+for (const command of ["npm publish --ignore-scripts # note", "npm publish #x --ignore-scripts"]) {
+	const problem = publishCommandShellProblem(command);
+	eq(
+		`a hash in ${JSON.stringify(command)} is refused and named`,
+		Boolean(problem) && problem.includes("#") && /publishConfig/.test(problem),
+		true
+	);
+	eq(`  the custom-command check refuses ${JSON.stringify(command)} too`, Boolean(customPublishCommandProblem(command)), true);
+}
 
 if (failures) {
 	console.log(`\n❌ ${failures} failure(s)`);

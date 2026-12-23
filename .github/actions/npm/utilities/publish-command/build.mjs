@@ -34,6 +34,36 @@
  * @returns {string} The publish command.
  */
 /**
+ * Whether a publish command needs a shell to mean what it says. The publish
+ * step runs the command without one: it splits the text on whitespace and
+ * starts the program with the pieces as its arguments. Quotes, escapes,
+ * variables, globs, redirects, chaining, a leading `VAR=value` and the like
+ * would reach npm as literal text, so they are refused up front instead.
+ *
+ * npm has no way to pass an argument that contains a space through such a
+ * command, and none is invented here: put the option in the package's
+ * `publishConfig` (registry, tag, access, provenance) instead.
+ *
+ * @public
+ * @param {string} command - The publish command.
+ * @returns {string|null} null when it needs no shell, else a short reason.
+ */
+export function publishCommandShellProblem(command) {
+	const text = String(command || "").trim();
+	const advice =
+		"the command runs without a shell, split on whitespace, so an argument that contains a space cannot be passed; set such options in the package's publishConfig instead";
+	if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) {
+		return `it starts with a VAR=value assignment, which needs a shell (${advice})`;
+	}
+	const found = text.match(/[\r\n]|["'\\$`*?[\]{}~()&|;<>#]/);
+	if (found) {
+		const shown = found[0] === "\n" ? "a newline" : found[0] === "\r" ? "a carriage return" : `"${found[0]}"`;
+		return `it contains ${shown}, which needs a shell (${advice})`;
+	}
+	return null;
+}
+
+/**
  * Whether a custom publish command is safe to run inside the job that holds
  * the registry token: a package-manager command (npm, pnpm or yarn) whose
  * `--ignore-scripts` is present as its own token — `--ignore-scripts=false`
@@ -48,6 +78,8 @@ export function customPublishCommandProblem(command) {
 	const text = String(command || "").trim();
 	if (!/^\s*(?:npm|pnpm|yarn)\b/.test(text)) return "it is not a package-manager command";
 	if (/[&|<>;\n`]/.test(text) || /\$\(/.test(text) || /(^|\s)--\s/.test(text)) return "it contains shell operators or a -- separator";
+	const shellProblem = publishCommandShellProblem(text);
+	if (shellProblem) return shellProblem;
 	if (/(?:^|\s)--ignore-scripts(?:\s|$)/.test(text)) return null;
 	return "it does not carry --ignore-scripts as its own token";
 }

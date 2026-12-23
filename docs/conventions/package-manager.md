@@ -115,4 +115,20 @@ So the default publish command — for both npm and GitHub Packages, with any pa
 
 The npm CLI is used even for pnpm and yarn repos: the manager-specific work (resolving `workspace:*`) already happened at pack time, `pnpm publish` refuses to run from the artifact directory because its git checks see the untracked files, and the publish jobs don't provision pnpm or yarn. Without `--ignore-scripts`, lifecycle scripts such as `prepack` or `prepublishOnly` would fire a second time inside the artifact, and any that need devDependencies — a bundler build behind `"prepack": "npm run build"`, for example — fail with `command not found` and abort the publish. A repo does not need to guard its own `prepack` against this.
 
-The builder lives in `.github/actions/npm/utilities/publish-command/build.mjs`. A caller-supplied `publish_command` / `github_packages_publish_command` is used verbatim, with no flags added — include `--ignore-scripts` in a custom command too unless a lifecycle script genuinely has to run against the packed tree.
+The publish step runs the command as given against the package folder, as it always did. The command is run without a shell: the text is split on whitespace and started as a program with arguments, so quoting, escapes, `$` variables, globs, `~`, redirects, `&`, `|`, `;`, `#`, a newline and a leading `VAR=value` are refused with an error before anything is published, for the generated command and for a custom one alike. npm has no way to pass an argument that contains a space through such a command; set options like that in the package's `publishConfig` instead.
+
+For signing, the publish-package action has two more steps around the publish. Both have `continue-on-error: true`; composite steps take no `timeout-minutes`, so each script enforces its own limits.
+
+- **Pack step**, just before the publish: removes any `.npmrc`, runs `npm pack --ignore-scripts` on the same folder with no registry token in that process and a 3 minute limit, and outputs the packed file's path. Skipped on a dry run.
+- **Publish step**: as described above; it writes its outputs and exit code on its own.
+- **Match step**, after the publish, only when it succeeded (or found the version already published) and it is not a dry run:
+  - it asks the registry for the version's `dist.integrity` with a direct request (`fetch`, not `npm view`), first at `<registry>/<name, with / as %2f>/<version>` and then in the package document's `versions[<version>].dist.integrity`; both are tried every round, so a 405 or 404 on the first still reaches the second (GitHub Packages answers 405 for the per-version URL);
+  - only the per-version URL is served uncached; the package document can be up to 5 minutes old, so the lookup keeps going for 6 minutes in all, with a 15 second limit per request and a round every 10 seconds for network errors, 404s and 5xx;
+  - it stops at once on a digest that differs or on a 401/403, and says which;
+  - the token is sent only if the publish had one, only to the registry's own origin, and a redirect to another origin is followed without it;
+  - its `tarball` output, which is the action's `tarball` output, is set only when the digests are equal.
+- **Problems** in the pack or match step (a lookup that finds nothing, a version served without an integrity, an answer that can't be read) produce one warning naming the HTTP status and URL path, or npm's `npm error code` line, and leave `tarball` empty. The publish result is not affected.
+
+The publish jobs keep the tarball as the run artifact `published-npm` / `published-ghp` (core) or `published-npm-<asset>` / `published-ghp-<asset>` (a satellite), and `reusable-attest.yml` signs those files.
+
+The builder lives in `.github/actions/npm/utilities/publish-command/build.mjs`. A caller-supplied `publish_command` / `github_packages_publish_command` is used verbatim, with no flags added — include `--ignore-scripts` in a custom command too unless a lifecycle script genuinely has to run against the packed tree. Because the registry's digest decides whether a tarball is kept, a custom command takes part in signing like the generated one.

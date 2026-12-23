@@ -161,3 +161,27 @@ jobs:
             TAGGER_EMAIL: ${{ secrets.CLDMV_BOT_EMAIL }}
             GPG_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_GPG_PRIVATE_KEY }}
             GPG_PASSPHRASE: ${{ secrets.CLDMV_BOT_GPG_PASSPHRASE }}
+
+    # Signed build provenance for the tarballs publish-package handed over, made
+    # in this run and attached to the release as <tarball>.intoto.jsonl. Public
+    # repos, real publishes only. A repo with this job must not also carry
+    # security/provenance.yml: both write the same release asset.
+    # A failing step inside doesn't fail the run; a problem shows as a warning
+    # and a job summary saying what is missing. A lost runner or a job timeout
+    # still can. Needs reusable-attest.yml to exist at @v4. See
+    # examples/guides/WORKFLOW-SETUP-GUIDE.md.
+    provenance:
+        needs: publish-package
+        # !cancelled() lets it run after a publish that partly failed (the core
+        # package published, a satellite did not): what was published still gets
+        # signed. A skipped publish-package has nothing to sign.
+        if: ${{ !cancelled() && needs.publish-package.result != 'skipped' && github.event.repository.visibility == 'public' && github.event.inputs.dry_run != 'true' }}
+        permissions:
+            id-token: write # signing identity
+            attestations: write # store the signed provenance on GitHub
+            contents: write # attach it to the release
+        uses: CLDMV/.github/.github/workflows/reusable-attest.yml@v4
+        with:
+            version: ${{ needs.publish-package.outputs.version }}
+            dry_run: ${{ github.event.inputs.dry_run == 'true' }}
+            is_prerelease: false

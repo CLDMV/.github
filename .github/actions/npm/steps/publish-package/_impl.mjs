@@ -1,9 +1,13 @@
 /**
  * @fileoverview Pure, side-effect-free helpers for the publish-package action,
  * factored out so the fragile publish-error classification can be unit-tested
- * (see test.mjs) without running a real publish. Dependency-free.
+ * (see test.mjs) without running a real publish. Depends only on node:crypto
+ * and the publish-command builder.
  * @module @cldmv/.github.npm.steps.publish-package._impl
  */
+
+import { createHash } from "node:crypto";
+import { publishCommandShellProblem } from "../../utilities/publish-command/build.mjs";
 
 /**
  * Whether a failed `npm publish` output means the EXACT version is already
@@ -29,4 +33,52 @@
  */
 export function isVersionAlreadyPublishedError(output) {
 	return /cannot publish over.*previously published version/i.test(String(output ?? ""));
+}
+
+/**
+ * Turn the publish command into a program and its arguments, for running
+ * without a shell: the text is split on whitespace. A command that needs a
+ * shell (see publishCommandShellProblem) or whose program is not npm, pnpm
+ * or yarn is refused with a reason.
+ *
+ * @public
+ * @param {string} command - The publish command.
+ * @returns {{argv: string[]}|{problem: string}} The words to run, or why not.
+ */
+export function splitPublishCommand(command) {
+	const text = String(command ?? "").trim();
+	const problem = publishCommandShellProblem(text);
+	if (problem) return { problem };
+	const argv = text.split(/\s+/).filter(Boolean);
+	if (!["npm", "pnpm", "yarn"].includes(argv[0])) return { problem: "it does not start with npm, pnpm or yarn" };
+	return { argv };
+}
+
+/**
+ * The `sha512-<base64>` integrity string npm records for a file.
+ *
+ * @public
+ * @param {Buffer|Uint8Array} bytes - The file's bytes.
+ * @returns {string}
+ */
+export function integrityOf(bytes) {
+	return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+}
+
+/**
+ * The most telling line of npm's error output: its `npm error code …` line,
+ * else the first `npm error` line, else the first line there is.
+ *
+ * @public
+ * @param {string} text - What npm printed on stderr.
+ * @returns {string}
+ */
+export function npmErrorLine(text) {
+	const lines = String(text ?? "")
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean);
+	return (
+		lines.find((line) => /^npm error code /.test(line)) ?? lines.find((line) => /^npm error/.test(line)) ?? lines[0] ?? "no error output"
+	);
 }
