@@ -208,96 +208,6 @@ function stripInternalContributorLines(content) {
 }
 
 /**
- * Neutralize JSDoc-style @tags so markdown doesn't treat them as GitHub mentions.
- * @param {string} content - Markdown content.
- * @returns {string} Content with JSDoc tags escaped.
- */
-function neutralizeJsdocTagMentions(content) {
-	if (!content) {
-		return "";
-	}
-
-	const jsdocTags = [
-		"abstract",
-		"access",
-		"alias",
-		"async",
-		"augments",
-		"author",
-		"borrows",
-		"callback",
-		"class",
-		"classdesc",
-		"constant",
-		"constructs",
-		"default",
-		"deprecated",
-		"description",
-		"enum",
-		"event",
-		"example",
-		"exports",
-		"extends",
-		"external",
-		"file",
-		"fires",
-		"function",
-		"generator",
-		"global",
-		"hideconstructor",
-		"ignore",
-		"implements",
-		"inheritdoc",
-		"inner",
-		"instance",
-		"interface",
-		"kind",
-		"lends",
-		"license",
-		"listens",
-		"member",
-		"memberof",
-		"mixes",
-		"mixin",
-		"module",
-		"name",
-		"namespace",
-		"override",
-		"package",
-		"param",
-		"private",
-		"property",
-		"protected",
-		"public",
-		"readonly",
-		"returns",
-		"return",
-		"see",
-		"since",
-		"static",
-		"summary",
-		"template",
-		"this",
-		"throws",
-		"todo",
-		"tutorial",
-		"type",
-		"typedef",
-		"variation",
-		"version",
-		"yields",
-		"yield",
-		"internal"
-	];
-
-	// Only a tag that isn't escaped yet: one with no backslash before it, or an
-	// even number (those escape each other). A release PR body that was escaped
-	// once becomes the release commit's message and comes through here again.
-	const tagPattern = new RegExp(`(?<=(?<!\\\\)(?:\\\\\\\\)*)@(${jsdocTags.join("|")})(?=$|[\\s.,;:!?()[\\]{}])`, "gi");
-	return content.replace(tagPattern, "\\@$1");
-}
-
-/**
  * Wrap stray `@name` mentions in a code span so GitHub doesn't ping accounts
  * that only appear in the notes (JSDoc tags such as `@param`, package names).
  * The Contributors block's handles stay live. GitHub's Markdown API says what is
@@ -1485,6 +1395,5 @@ export {
 	findVersionChangelogFile,
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
-	neutralizeJsdocTagMentions,
 	neutralizeNotes
 };
