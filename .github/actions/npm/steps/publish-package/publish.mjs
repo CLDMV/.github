@@ -7,7 +7,7 @@
  */
 
 import fs from "node:fs";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { setOutputs } from "../../../common/common/core.mjs";
 import { isVersionAlreadyPublishedError } from "./_impl.mjs";
 
@@ -108,7 +108,8 @@ if (isVersionAlreadyPublishedError(output)) {
 	// The version may have been published then unpublished — check availability.
 	let registryAvailable;
 	try {
-		execSync(`npm view "${packageName}@${packageVersion}" version`, { stdio: ["ignore", "pipe", "ignore"] });
+		// With the publish's own token: GitHub Packages refuses reads without one.
+		execFileSync("npm", ["view", `${packageName}@${packageVersion}`, "version"], { stdio: ["ignore", "pipe", "ignore"], env });
 		registryAvailable = true;
 	} catch {
 		registryAvailable = false;
