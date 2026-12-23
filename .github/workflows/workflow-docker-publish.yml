@@ -73,12 +73,12 @@ on:
                 required: false
                 type: string
                 default: "CRITICAL,HIGH"
-                description: "Comma-sep Trivy severities to report (block when scan_fail_on_severity is true). Only used when enable_container_scan is true."
+                description: "Comma-sep Trivy severities to report, an exact list: HIGH alone leaves out CRITICAL (they block when scan_fail_on_severity is true). Only used when enable_container_scan is true."
             scan_fail_on_severity:
                 required: false
                 type: boolean
                 default: true
-                description: "Fail the job (and prevent the push) on any finding at scan_severity or above. Set false for report-only mode (still scans, still uploads SARIF, but push fires regardless)."
+                description: "Fail the job (and prevent the push) on any finding whose severity is listed in scan_severity. Set false for report-only mode (still scans, still uploads SARIF, but push fires regardless)."
             scan_ignore_unfixed:
                 required: false
                 type: boolean
@@ -343,6 +343,7 @@ jobs:
                   format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
                   output: ${{ inputs.scan_sarif_upload && 'trivy-1.sarif' || '' }}
                   severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
                   ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
                   exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
 
@@ -391,6 +392,7 @@ jobs:
                   format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
                   output: ${{ inputs.scan_sarif_upload && 'trivy-2.sarif' || '' }}
                   severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
                   ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
                   exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
 
@@ -439,6 +441,7 @@ jobs:
                   format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
                   output: ${{ inputs.scan_sarif_upload && 'trivy-3.sarif' || '' }}
                   severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
                   ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
                   exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
 
@@ -487,6 +490,7 @@ jobs:
                   format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
                   output: ${{ inputs.scan_sarif_upload && 'trivy-4.sarif' || '' }}
                   severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
                   ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
                   exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
 
