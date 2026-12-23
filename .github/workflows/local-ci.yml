@@ -132,10 +132,16 @@ jobs:
               # callers via workflow-ci.yml use the v4 pin.
               uses: ./.github/actions/common/steps/paths-gate
               with:
+                  # Only files no check in `validate` depends on. The README,
+                  # docs/conventions, docs/tools and the example guides are left
+                  # out: tests read some of them, and the stale-ref check reads
+                  # the rest.
                   paths_ignore: |
-                      **.md
-                      docs/**
-                      *.md
+                      docs/changelogs/**
+                      docs/migration/**
+                      docs/_config.yml
+                      docs/Gemfile
+                      docs/Gemfile.lock
                       LICENSE
                       .gitignore
                   # This repo's own tests cover its `.github/` content and
@@ -416,6 +422,51 @@ jobs:
                       exit 1
                   fi
 
+            - name: Repo tests (npm test)
+              id: tests
+              if: always()
+              continue-on-error: true
+              timeout-minutes: 10
+              shell: bash
+              # The whole `test` chain in package.json. Checks that guard this
+              # repo live there (third-party actions pinned to a SHA, credential
+              # scopes, the self-release mirror, ...), so it has to run here: the
+              # release run skips tests because this job already ran them.
+              # `set +e`: see the action-refs step above.
+              run: |
+                  set +e
+                  log="$RUNNER_TEMP/npm-test.log"
+                  # Tests run without this job's GITHUB_* variables, as they do
+                  # locally: some check what an action does when one isn't set,
+                  # and none may write to this job's outputs or summary.
+                  plain=()
+                  for name in $(compgen -e GITHUB_); do plain+=(-u "$name"); done
+                  npm ci --no-audit --no-fund > "$log" 2>&1 && env "${plain[@]}" npm test > "$log" 2>&1
+                  rc=$?
+                  # The tests print `::error::` lines of their own; without this
+                  # GitHub would show them as annotations on a passing run.
+                  token="tests-$RANDOM$RANDOM$RANDOM"
+                  echo "::stop-commands::$token"
+                  cat "$log"
+                  echo
+                  echo "::$token::"
+                  if [ "$rc" -eq 0 ]; then
+                      echo "### ✅ Repo tests (\`npm test\`) — all passed" >> "$GITHUB_STEP_SUMMARY"
+                  else
+                      echo "::error::npm test failed. The chain stops at the first failing file, so later ones may fail too."
+                      {
+                          echo "### ❌ Repo tests (\`npm test\`) — failed"
+                          echo
+                          echo "The chain stops at the first failing file."
+                          echo
+                          echo '```'
+                          tail -n 40 "$log"
+                          echo '```'
+                      } >> "$GITHUB_STEP_SUMMARY"
+                  fi
+                  echo "count=$rc" >> "$GITHUB_OUTPUT"
+                  exit "$rc"
+
             - name: 🧪 Summary
               if: always()
               shell: bash
@@ -425,11 +476,13 @@ jobs:
                   ACTIONLINT_COUNT: ${{ steps.actionlint.outputs.count }}
                   ACTIONREFS_COUNT: ${{ steps.actionrefs.outputs.count }}
                   STALEREFS_COUNT: ${{ steps.stalerefs.outputs.count }}
+                  TESTS_COUNT: ${{ steps.tests.outputs.count }}
                   NODE_OUTCOME: ${{ steps.node.outcome }}
                   YAML_OUTCOME: ${{ steps.yaml.outcome }}
                   ACTIONLINT_OUTCOME: ${{ steps.actionlint.outcome }}
                   ACTIONREFS_OUTCOME: ${{ steps.actionrefs.outcome }}
                   STALEREFS_OUTCOME: ${{ steps.stalerefs.outcome }}
+                  TESTS_OUTCOME: ${{ steps.tests.outcome }}
               # Render the overall pass/fail table at the top of $GITHUB_STEP_SUMMARY
               # and fail the job if any check failed. A "?" means the step never
               # produced an output — usually because checkout/setup failed. A
@@ -441,14 +494,16 @@ jobs:
                   al="$ACTIONLINT_COUNT"
                   ar="$ACTIONREFS_COUNT"
                   stale="$STALEREFS_COUNT"
+                  tests="$TESTS_COUNT"
                   count_or() { if [ -n "$1" ]; then echo "$1"; elif [ "$2" = failure ]; then echo err; else echo "?"; fi; }
                   node=$(count_or "$node" "$NODE_OUTCOME")
                   yaml=$(count_or "$yaml" "$YAML_OUTCOME")
                   al=$(count_or "$al" "$ACTIONLINT_OUTCOME")
                   ar=$(count_or "$ar" "$ACTIONREFS_OUTCOME")
                   stale=$(count_or "$stale" "$STALEREFS_OUTCOME")
+                  tests=$(count_or "$tests" "$TESTS_OUTCOME")
                   total_failed=0
-                  for n in "$node" "$yaml" "$al" "$ar" "$stale"; do
+                  for n in "$node" "$yaml" "$al" "$ar" "$stale" "$tests"; do
                       case "$n" in
                           0|"?") ;;
                           *) total_failed=$((total_failed + 1));;
@@ -479,6 +534,7 @@ jobs:
                       echo "| actionlint | $(status_for "$al") |"
                       echo "| Action refs (inputs, remote versions, self-references) | $(status_for "$ar") |"
                       echo "| Stale internal @v2/@v3 refs | $(status_for "$stale") |"
+                      echo "| Repo tests (\`npm test\`) | $(status_for "$tests") |"
                   } >> "$GITHUB_STEP_SUMMARY"
                   if [ "$total_failed" -gt 0 ]; then
                       exit 1
