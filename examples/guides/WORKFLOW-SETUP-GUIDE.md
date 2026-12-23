@@ -410,6 +410,8 @@ Runs the OpenSSF Scorecard on `branch_protection_rule` events, weekly Monday 07:
 
 **Private repos auto-skip.** Every scorecard job neutral-skips on a private repo (green run, nothing executes): scorecard-action force-disables publishing for private repos in its own code — there is no paid tier — so running would only burn paid runner minutes producing neither badge nor SARIF. Safe to carry this workflow on any repo; it costs nothing where it can't work.
 
+**The image is checked first.** scorecard-action runs its container image by tag, so a small job compares that tag's current digest with the expected one and stops the Scorecard job if they differ or the lookup fails.
+
 **Publish path runs on a literal `ubuntu-latest`.** OpenSSF's server verifies the static YAML of the submitting workflow and requires the scorecard job's `runs-on` to be one literal GitHub-hosted Ubuntu label, so the `runs_on` input only affects the SARIF path (`publish_results: false`), never the publish path.
 
 **Required `package.json` scripts** — none.
