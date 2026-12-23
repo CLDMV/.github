@@ -27,7 +27,7 @@ import { getInput, getBooleanInput, setOutputs, appendSummary, gitAuthEnv } from
 import { api, parseRepo } from "../../api/_api/core.mjs";
 import { run as createTag } from "../../api/tag/create/_impl.mjs";
 import {
-	buildReleaseBody,
+	buildReleaseBodyOutsideCode,
 	escapeTableCell,
 	pinRelativeLinks,
 	readChangelogAtRef,
@@ -52,6 +52,8 @@ const repoFull = getInput("repository").trim() || process.env.GITHUB_REPOSITORY 
 if (!/^[\w.-]+\/[\w.-]+$/.test(repoFull)) throw new Error(`repository must be owner/name, got "${repoFull}"`);
 const { owner, repo } = parseRepo(repoFull);
 const ctx = { token, owner, repo };
+// Shared by every release body below: after two failed Markdown API lookups in a row the run stops asking.
+const lookup = { token, breaker: { failures: 0, limit: 2 } };
 const dryRun = getBooleanInput("dry-run", true);
 const createTags = getBooleanInput("create-missing-tags", false);
 const createReleases = getBooleanInput("create-missing-releases", false);
@@ -268,7 +270,10 @@ for (const version of [...versions].sort(cmpVersion)) {
 			// Nothing to attach a release to.
 		} else if (createReleases) {
 			const base = git(["log", "-1", "--format=%B", relCommit || tagSha]);
-			const body = buildReleaseBody({ changelog: file?.content || "", baseBody: base, name: tagName, version, ...linkOpts });
+			const body = await buildReleaseBodyOutsideCode(
+				{ changelog: file?.content || "", baseBody: base, name: tagName, version, ...linkOpts },
+				lookup
+			);
 			if (dryRun) {
 				row.actions.push("would create release");
 			} else {
@@ -308,13 +313,16 @@ for (const version of [...versions].sort(cmpVersion)) {
 		row.release = primary.draft ? "draft" : "published";
 		const patch = {};
 		if (file || normalizeAll) {
-			const desired = buildReleaseBody({
-				changelog: file?.content || "",
-				baseBody: primary.body || "",
-				name: primary.name || tagName,
-				version,
-				...linkOpts
-			});
+			const desired = await buildReleaseBodyOutsideCode(
+				{
+					changelog: file?.content || "",
+					baseBody: primary.body || "",
+					name: primary.name || tagName,
+					version,
+					...linkOpts
+				},
+				lookup
+			);
 			if (!sameBody(desired, primary.body)) patch.body = desired;
 		}
 		if (primary.draft) {

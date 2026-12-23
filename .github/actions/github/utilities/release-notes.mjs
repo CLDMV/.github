@@ -11,14 +11,18 @@
  *   trailers (`Co-authored-by:` …) from commit-derived bodies.
  * - Pin the changelog's relative links to the release tag (`pinRelativeLinks`),
  *   since GitHub resolves a release body against the repo root.
- * - Neutralize accidental `@word` mentions in prose (wrap them in a code span)
- *   while keeping the intended Contributors handles live.
+ * - Neutralize accidental `@word` mentions in prose (wrap them in a code span;
+ *   a backslash doesn't stop GitHub) while keeping the intended Contributors
+ *   handles live. `neutralizeMentionsOutsideCode` asks GitHub's Markdown API
+ *   what is code and falls back to the line-based `neutralizeMentions`.
  *
- * Pure functions except `readChangelogAtRef`, which shells out to git.
+ * Pure functions except `readChangelogAtRef`, which shells out to git, and the
+ * `*OutsideCode` ones, which make one Markdown API request when a mention is found.
  */
 
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { findCodeMatches } from "./code-context.mjs";
 
 const CONTRIBUTORS_RE = /<details>\s*<summary>\s*👥 Contributors\s*<\/summary>[\s\S]*?<\/details>/i;
 const COVERAGE_RE = /<!-- coverage-start -->[\s\S]*?<!-- coverage-end -->/;
@@ -398,11 +402,101 @@ export function contributorHandles(body) {
 }
 
 /**
+ * One mention: its backslashes, an `@` (or the entity for it, which GitHub also
+ * renders as a mention), then `name`, `name/slug`, and any `@suffix` after it
+ * (`@scope/pkg@3.0.1`, `@scope/pkg@dev`, `@a@b`), so the whole token becomes one
+ * code span. Group 1 is the backslashes, group 2 the name with slug and suffixes.
+ * Every part is length-capped so a long run of name characters can't make the
+ * match quadratic. A part ends on a letter or digit, so a sentence's closing dot
+ * or an emphasis underscore stays outside the span.
+ */
+const MENTION_SRC = String.raw`(\\*)(?:@|&#0*64;|&#[xX]0*40;|&commat;)([A-Za-z0-9](?:[A-Za-z0-9_-]{0,98}[A-Za-z0-9])?(?:\/[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?)?(?:@[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?){0,4})`;
+
+/** A character before a mention that makes it part of a word (an e-mail address), so GitHub doesn't treat it as a mention. */
+const NOT_A_MENTION_BEFORE = /[A-Za-z0-9]/;
+
+/** A line that opens a code fence, possibly inside a quote or a list item. */
+const FENCE_LINE = /^(?:[ \t]{0,3}>)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/;
+
+/**
+ * How deeply a line is quoted.
+ * @param {string} line - One line.
+ * @returns {number} Number of leading `>` markers.
+ */
+function quoteDepth(line) {
+	const m = line.match(/^(?:[ \t]{0,3}>)+/);
+	return m ? m[0].split(">").length - 1 : 0;
+}
+
+/** A line that starts a new block: a list item or a heading. */
+const BLOCK_START = /^\s*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|^\s{0,3}#{1,6}(?:[ \t]|$)/;
+
+/** A link reference definition (`[label]: target`), which is not prose. Footnote definitions (`[^1]: …`) are. */
+const DEFINITION_LINE = /^\s{0,3}\[(?!\^)[^\]]{1,200}\]:[ \t]*\S/;
+
+/**
+ * Whether `line` starts a new block after `prev`: after a blank line, at a list item or heading, or where the quote depth changes.
+ * @param {string} line - The line.
+ * @param {string|undefined} prev - The line before it.
+ * @returns {boolean} True when a code span can't run from `prev` into `line`.
+ */
+function startsBlock(line, prev) {
+	return prev === undefined || !prev.trim() || !line.trim() || quoteDepth(line) !== quoteDepth(prev) || BLOCK_START.test(line);
+}
+
+/**
+ * How to write the code span around a mention. One backtick, unless the
+ * paragraph has a backtick that closes nothing: a lone backtick would pair with
+ * ours and leave the mention outside code, so the span then uses a longer run.
+ * @param {string} paragraph - Text around the mention, up to the nearest blank lines.
+ * @returns {string} The backtick run to put on both sides.
+ */
+function spanDelimiter(paragraph) {
+	const stray = paragraph.replace(/(`+)[^`]*?\1/g, "");
+	if (!stray.includes("`")) return "`";
+	const longest = Math.max(...(paragraph.match(/`+/g) || [""]).map((run) => run.length));
+	return "`".repeat(longest + 1);
+}
+
+/**
+ * What a mention becomes: a code span. Backslashes never stopped GitHub: `\@name`
+ * is a mention with the backslash eaten. An odd run is an escape someone added
+ * to stop it, so one backslash goes; an even run is literal backslashes and stays.
+ * Next to a backtick a span would merge with that run (and a text node that
+ * starts right after a code span still makes a mention), so `<code>` is used there.
+ * @param {string} slashes - The backslashes before the `@`.
+ * @param {string} name - The name after the `@`.
+ * @param {string} delimiter - Backtick run for the span.
+ * @param {string} before - The character before the mention.
+ * @param {string} after - The character after it.
+ * @returns {string} The replacement text.
+ */
+function wrapMention(slashes, name, delimiter, before = "", after = "") {
+	const keep = "\\".repeat(slashes.length % 2 ? slashes.length - 1 : slashes.length);
+	if (before === "`" || after === "`") return `${keep}<code>@${name}</code>`;
+	return `${keep}${delimiter}@${name}${delimiter}`;
+}
+
+/** The code spans that open a comment in a line don't count: `<!--` in a span is not a comment. */
+function withoutSpans(line) {
+	return line.replace(/(`+)[^`]*?\1/g, "");
+}
+
+/**
  * Wrap accidental `@word` / `@org/team` mentions in a code span so GitHub
  * neither pings the account nor adds it to the release's Contributors avatars.
+ * Line-based fallback for {@link neutralizeMentionsOutsideCode}, used when
+ * GitHub's Markdown API can't be reached.
  * Leaves alone: handles in `allowed` (the Contributors list), anything inside
- * fenced code blocks, inline code spans, HTML comments, link targets, URLs and
- * e-mail addresses. Idempotent: a wrapped mention is a code span next time.
+ * fenced code blocks (also inside a list item or a quote), inline code spans
+ * (also across lines), `<code>` / `<pre>`, HTML comments, link targets, URLs,
+ * e-mail addresses and `Co-authored-by` lines. It may put a code span inside
+ * code it can't recognize (an indented block), and in raw HTML blocks (`<div>`,
+ * `<details>`), where Markdown isn't read, the backticks show. A name directly
+ * between two `$` signs renders as math and stays a live mention, in code or not
+ * (also in the API path). A mention in prose is a code span next time, so a second
+ * run changes nothing; one inside a raw HTML block gets its backticks in the first
+ * run and is only stable from the second.
  * @param {string} body - Markdown body.
  * @param {Iterable<string>} [allowed] - Logins that may stay live mentions.
  * @returns {string} Body with prose mentions neutralized.
@@ -410,45 +504,189 @@ export function contributorHandles(body) {
 export function neutralizeMentions(body, allowed = []) {
 	if (!body) return "";
 	const allow = new Set([...allowed].map((h) => String(h).toLowerCase()));
-	// The release-PR generator neutralizes JSDoc tags with a zero-width space
-	// after the `@`; turn those back into plain text first so they get the
-	// code-span treatment instead of carrying an invisible character.
+	// The release-PR generator used to put a zero-width space after the `@`;
+	// turn those back into plain text first so they get the code-span treatment
+	// instead of carrying an invisible character.
 	const lines = String(body)
 		.replace(/\r\n/g, "\n")
 		.replace(/@\u200b/g, "@")
 		.split("\n");
 	let fence = null;
+	let fenceIndent = 0;
+	let fenceQuote = 0;
 	let inComment = false;
-	const token =
-		/(`+)[^`]*?\1|<!--.*?-->|\]\([^)]*\)|<[^<>\s]+>|https?:\/\/[^\s)<>]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9._-]+)?/g;
-	return lines
-		.map((line) => {
-			const fm = line.match(/^\s{0,3}(`{3,}|~{3,})/);
-			if (fence) {
-				if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && line.trim() === fm[1]) fence = null;
-				return line;
-			}
-			if (fm) {
-				fence = fm[1];
-				return line;
-			}
-			if (inComment) {
-				if (line.includes("-->")) inComment = false;
-				return line;
-			}
-			if (line.includes("<!--") && !line.slice(line.lastIndexOf("<!--")).includes("-->")) {
-				inComment = true;
-			}
-			return line.replace(token, (match, _ticks, offset, whole) => {
-				if (match[0] !== "@") return match;
-				const prev = offset > 0 ? whole[offset - 1] : "";
-				if (prev && /[\w`/.@-]/.test(prev)) return match;
-				const handle = match.slice(1);
-				if (!handle.includes("/") && allow.has(handle.toLowerCase())) return match;
-				return `\`${match}\``;
-			});
-		})
-		.join("\n");
+	const token = new RegExp(
+		[
+			"(`+)[^`]*?\\1",
+			"<!--[\\s\\S]{0,5000}?--!?>",
+			"<(code|pre)(?:\\s[^>]*)?>[\\s\\S]{0,5000}?<\\/\\2>",
+			"\\]\\([^)\\n]{0,2000}\\)",
+			"<\\/?[A-Za-z][^<>]{0,1000}>",
+			"https?:\\/\\/[^\\s)<>|]+",
+			"www\\.[^\\s)<>|]+",
+			"[\\w.+-]{1,64}@[\\w-]{1,63}(?:\\.[\\w-]{1,63}){1,8}",
+			MENTION_SRC
+		].join("|"),
+		"g"
+	);
+	const scan = (text) => {
+		const delimiter = spanDelimiter(text);
+		return text.replace(token, (match, _ticks, _tag, slashes, name, offset, whole) => {
+			if (name === undefined) return match;
+			const prev = offset > 0 ? whole[offset - 1] : "";
+			if (prev && NOT_A_MENTION_BEFORE.test(prev)) return match;
+			if (!name.includes("/") && allow.has(name.toLowerCase())) return match;
+			return wrapMention(slashes, name, delimiter, prev, whole[offset + match.length] || "");
+		});
+	};
+	const out = [];
+	let group = [];
+	// A paragraph is scanned as one text, so a code span that runs over several lines is seen whole.
+	// A table is scanned cell by cell: its cells are split before any code span is read.
+	const flush = () => {
+		if (!group.length) return;
+		const lines = group;
+		group = [];
+		if (lines.some((l) => /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(l) && l.includes("|"))) {
+			out.push(
+				lines
+					.map((l) =>
+						l
+							.split(/(?<!\\)\|/)
+							.map(scan)
+							.join("|")
+					)
+					.join("\n")
+			);
+		} else {
+			out.push(scan(lines.join("\n")));
+		}
+	};
+	for (const line of lines) {
+		let fm = line.match(FENCE_LINE);
+		// An opening backtick fence has no backtick after it: ```x``` is a code span.
+		if (fm && fm[1][0] === "`" && line.slice(fm[0].length).includes("`")) fm = null;
+		// A fence ends where its quote or list item does.
+		if (fence && fenceQuote && quoteDepth(line) < fenceQuote) fence = null;
+		else if (fence && !fenceQuote && line.trim() && line.match(/^\s*/)[0].length < fenceIndent) fence = null;
+		if (fence) {
+			if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && line.slice(fm[0].length).trim() === "") fence = null;
+			out.push(line);
+			continue;
+		}
+		if (fm) {
+			flush();
+			fence = fm[1];
+			fenceQuote = quoteDepth(line);
+			fenceIndent = line.match(/^\s*/)[0].length;
+			out.push(line);
+			continue;
+		}
+		if (inComment) {
+			if (/--!?>/.test(line)) inComment = false;
+			out.push(line);
+			continue;
+		}
+		if (!line.trim() || /^\s*co-authored-by\s*:/i.test(line) || DEFINITION_LINE.test(line)) {
+			flush();
+			out.push(line);
+			continue;
+		}
+		// A new block starts: a list item, a heading, or a different quote depth. A backtick can't pair across it.
+		if (group.length && startsBlock(line, group[group.length - 1])) flush();
+		group.push(line);
+		const bare = withoutSpans(line);
+		if (bare.includes("<!--") && !/--!?>/.test(bare.slice(bare.lastIndexOf("<!--")))) {
+			inComment = true;
+			flush();
+		}
+	}
+	flush();
+	return out.join("\n");
+}
+
+/**
+ * Same as {@link neutralizeMentions}, but GitHub's Markdown API says what is code,
+ * so a mention is wrapped only where it renders as prose: code spans and fences of
+ * any kind (nested in lists and quotes, over several lines), `<code>` / `<pre>`,
+ * link targets and URLs are left as written. Covers every stray `@name`, also after
+ * a `/`, `.`, `(`, `_` or in link text, and `@scope/name@version` as one span.
+ * A mention whose marker the API drops or repeats is wrapped, except one in an
+ * HTML comment or on a code fence's opening line (the API drops those). One request
+ * per body; with no mention there is none. When the lookup fails (no token, network,
+ * HTTP error, timeout, text too long, a reply with none of the markers) one
+ * `::warning::` is printed and the line-based {@link neutralizeMentions} runs
+ * instead, so a release never fails. Idempotent.
+ * @param {string} body - Markdown body.
+ * @param {Iterable<string>} [allowed] - Logins that may stay live mentions.
+ * @param {object} [options] - Options of `findCodeMatches` (`token`, `breaker`, `fetchImpl`, ...).
+ * @returns {Promise<string>} Body with prose mentions neutralized.
+ */
+export async function neutralizeMentionsOutsideCode(body, allowed = [], options = {}) {
+	if (!body) return "";
+	const allow = new Set([...allowed].map((h) => String(h).toLowerCase()));
+	const text = String(body)
+		.replace(/\r\n/g, "\n")
+		.replace(/@\u200b/g, "@");
+	// Comments without a blank line in them, and Co-authored-by lines, are not looked at.
+	const skip = [];
+	for (const m of text.matchAll(/<!--(?:(?!--!?>)[^\n]|\n(?![ \t]*\n))*--!?>|^[ \t]*co-authored-by[ \t]*:.*$/gim))
+		skip.push([m.index, m.index + m[0].length]);
+	// Every terminated comment, to tell a comment the API dropped from a mention it lost.
+	const comments = [...text.matchAll(/<!--[\s\S]*?--!?>/g)].map((m) => [m.index, m.index + m[0].length]);
+	const within = (ranges, index) => ranges.some(([from, to]) => index >= from && index < to);
+	const filter = (m) => {
+		const prev = m.index > 0 ? text[m.index - 1] : "";
+		if (prev && NOT_A_MENTION_BEFORE.test(prev)) return false;
+		if (!m[2].includes("/") && allow.has(m[2].toLowerCase())) return false;
+		return !within(skip, m.index);
+	};
+	const found = await findCodeMatches(text, new RegExp(MENTION_SRC, "g"), {
+		...options,
+		filter,
+		fallback: "using the line-based scanner, which can put a code span inside an indented code block"
+	});
+	if (!found) return neutralizeMentions(body, allowed);
+	// The block around each wrapped mention, to pick a span delimiter that a stray backtick can't break.
+	const rows = text.split("\n");
+	const rowStart = [];
+	const blockOf = [];
+	let offset = 0;
+	let block = -1;
+	rows.forEach((row, i) => {
+		rowStart.push(offset);
+		offset += row.length + 1;
+		if (startsBlock(row, rows[i - 1])) block++;
+		blockOf.push(block);
+	});
+	const blockText = (index) => {
+		let lo = 0;
+		let hi = rows.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (rowStart[mid] <= index) lo = mid;
+			else hi = mid - 1;
+		}
+		let from = lo;
+		let to = lo;
+		while (from > 0 && blockOf[from - 1] === blockOf[lo]) from--;
+		while (to < rows.length - 1 && blockOf[to + 1] === blockOf[lo]) to++;
+		return rows.slice(from, to + 1).join("\n");
+	};
+	const lineAt = (index) => rows[rowStart.findLastIndex((start) => start <= index)];
+	let out = "";
+	let at = 0;
+	found.matches.forEach((m, i) => {
+		out += text.slice(at, m.index);
+		at = m.index + m[0].length;
+		const where = found.contexts[i];
+		const keep =
+			where === "code" ||
+			where === "attr" ||
+			(where === "missing" && (within(comments, m.index) || FENCE_LINE.test(lineAt(m.index)) || DEFINITION_LINE.test(lineAt(m.index))));
+		out += keep ? m[0] : wrapMention(m[1], m[2], spanDelimiter(blockText(m.index)), text[m.index - 1] || "", text[at] || "");
+	});
+	return out + text.slice(at);
 }
 
 /**
@@ -468,15 +706,29 @@ export function neutralizeMentions(body, allowed = []) {
  * @param {string|((path: string) => string)} [opts.linkRef] - Ref the links are pinned to (default: `name`).
  * @returns {string} Final body.
  */
-export function buildReleaseBody({
-	changelog = "",
-	baseBody = "",
-	name = "",
-	version = "",
-	repo = "",
-	changelogPath = "",
-	linkRef = ""
-} = {}) {
+export function buildReleaseBody(opts = {}) {
+	const out = composeReleaseBody(opts);
+	return neutralizeMentions(out, contributorHandles(out));
+}
+
+/**
+ * Same as {@link buildReleaseBody}, with the mentions neutralized by
+ * {@link neutralizeMentionsOutsideCode}.
+ * @param {object} opts - Options of {@link buildReleaseBody}.
+ * @param {object} [lookup] - Options of `findCodeMatches` (`token`, ...).
+ * @returns {Promise<string>} Final body.
+ */
+export async function buildReleaseBodyOutsideCode(opts = {}, lookup = {}) {
+	const out = composeReleaseBody(opts);
+	return neutralizeMentionsOutsideCode(out, contributorHandles(out), lookup);
+}
+
+/**
+ * Assemble the release body before mentions are neutralized.
+ * @param {object} opts - Options of {@link buildReleaseBody}.
+ * @returns {string} Body with its mentions still live.
+ */
+function composeReleaseBody({ changelog = "", baseBody = "", name = "", version = "", repo = "", changelogPath = "", linkRef = "" } = {}) {
 	const base = stripCommitTrailers(stripReleaseSubject(baseBody, { name, version })).trim();
 	let out;
 	if (changelog && changelog.trim()) {
@@ -489,7 +741,7 @@ export function buildReleaseBody({
 	} else {
 		out = base;
 	}
-	return neutralizeMentions(out, contributorHandles(out));
+	return out;
 }
 
 /**
