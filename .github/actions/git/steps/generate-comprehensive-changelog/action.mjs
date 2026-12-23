@@ -290,7 +290,10 @@ function neutralizeJsdocTagMentions(content) {
 		"internal"
 	];
 
-	const tagPattern = new RegExp(`@(${jsdocTags.join("|")})(?=$|[\\s.,;:!?()[\\]{}])`, "gi");
+	// Only a tag that isn't escaped yet: one with no backslash before it, or an
+	// even number (those escape each other). A release PR body that was escaped
+	// once becomes the release commit's message and comes through here again.
+	const tagPattern = new RegExp(`(?<=(?<!\\\\)(?:\\\\\\\\)*)@(${jsdocTags.join("|")})(?=$|[\\s.,;:!?()[\\]{}])`, "gi");
 	return content.replace(tagPattern, "\\@$1");
 }
 
@@ -1468,5 +1471,6 @@ export {
 	readVersionChangelogFile,
 	findVersionChangelogFile,
 	buildCoAuthorTrailers,
-	extractTrailingPrNumber
+	extractTrailingPrNumber,
+	neutralizeJsdocTagMentions
 };
