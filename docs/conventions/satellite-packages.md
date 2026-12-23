@@ -63,7 +63,7 @@ The publish jobs do not run against the repo checkout. `build-and-test` runs `np
 
 1. The carve runs during the build and populates `dist-packages/<name>/`, each a complete publishable package with the version stamped to core.
 2. `build-and-test` includes `dist-packages/` in the uploaded artifact (no-op when the directory is absent).
-3. The satellite jobs download the same artifact and publish each `dist-packages/<name>/` directory.
+3. The satellite jobs download the same artifact and publish each `dist-packages/<name>/` directory. The `.tgz` on a satellite's release page is packed from the same directory, also with npm.
 
 This guarantees satellites are slices of the **tested** build output at the same commit, never a separate rebuild.
 
