@@ -144,6 +144,30 @@ on:
                 type: string
                 default: "[]"
                 description: "JSON list of extra runner labels to build and test on, e.g. '[\"macos-latest\", \"macos-15-intel\"]'. Each gets one 🍎 Build & Test (<os>) job on the latest LTS Node: install, `build_command`, `test_command`. No coverage, lint or Node matrix. Skipped on docs-only changes; a failure fails the run (and the Required PR Check) like a failed matrix leg. Default `[]` (off). macOS runners are scarce, so list only the OSes the build depends on."
+            # ── Test on another OS with files built on Linux (#798) ──────────
+            # Opt-in, for a package whose build only runs on Linux or macOS but
+            # whose result has to work elsewhere too. When the build itself has
+            # to work on the other OS, use `extra_build_os`.
+            prebuild_command:
+                required: false
+                type: string
+                default: ""
+                description: "Command run once on the normal runner in its own 🧱 Prebuild job: checkout, latest LTS Node, frozen install, restore of the build cache (`build_cache_paths` / `build_cache_key_files`), then this command, run the way `build_command` is. The `prebuild_paths` it produced are handed to the `extra_test_os` jobs, so the job only runs when `extra_test_os` lists a runner too. Skipped on the same runs as those jobs; a failure fails the run (and the Required PR Check). Re-running failed jobs more than a day later can't get the files (the artifact has expired): re-run all jobs. Empty (default) = no job."
+            prebuild_paths:
+                required: false
+                type: string
+                default: ""
+                description: "Newline-separated files and folders the 🧱 Prebuild job hands to the `extra_test_os` jobs, which put them back at the same paths (a one-day artifact). Required with `prebuild_command`, ignored without it. Each is a literal path relative to the repo root, with forward slashes and no `..`; globs aren't expanded. Hidden folders are included. A missing path, or a symlink at or under a path, fails the job."
+            extra_test_os:
+                required: false
+                type: string
+                default: "[]"
+                description: "JSON list of runner labels to run the tests on, e.g. '[\"windows-latest\"]'. Each gets one 🧪 Test (<os>) job on the latest LTS Node: checkout, frozen install, the `prebuild_paths` put back, then `extra_test_command` or `test_command`. No build, pack or upload. Waits for 🧱 Prebuild when there is one and skips if it didn't succeed. Skipped on docs-only changes; a failure fails the run (and the Required PR Check). Umbrella workspace installs (`workspace_repo`) don't work on Windows. Default `[]` (off)."
+            extra_test_command:
+                required: false
+                type: string
+                default: ""
+                description: "Command the `extra_test_os` jobs run; empty (default) = `test_command`. It runs the way `test_command` does: a leading `npm` / `npx` follows the package manager, NODE_ENV and --conditions come from `test_environment` (`test_target: dist` doesn't apply, since nothing is built). On Windows it runs in cmd.exe: a command with more than one line fails the job (join with `&&`), `VAR=1 cmd` doesn't work, and single quotes aren't quotes. An npm script is the safe way."
             browser_install_command:
                 required: false
                 type: string
@@ -198,7 +222,7 @@ on:
                 required: false
                 type: number
                 default: 1
-                description: "Split each Node matrix leg's tests across this many jobs (1-64; shards × Node versions must stay within GitHub's 256-job matrix limit). 1 (default) = no sharding. Each shard runs `test_command` with `--shard=k/n --blobs-dir=shard-blobs` appended (after `--` when the last command of a `&&` / `||` / `;` / newline chain is a plain `npm`, past any `NAME=value` prefixes, with no `--` yet (npx gets them as written; write `npx --no -- vitest-runner`, not `npx --no vitest-runner`); the command, or the npm script it calls, must end in the runner, so for a pipe, a wrapper such as `env` or `nice`, a subshell or a trailing comment use the placeholders; a shard whose flags miss the runner writes no manifest and fails), or with `{shard}` and `{blobs_dir}` filled in when the command has them (use both or neither). Jobs that run `test_command` unsharded (`extra_build_os`, publish) run it as written, so a command with placeholders only fits a repo that always shards. A 🧩 Test Shards job per Node version then checks every shard's manifest and fails on any failed or missing shard. Only shard 1 builds and uploads the build artifacts."
+                description: "Split each Node matrix leg's tests across this many jobs (1-64; shards × Node versions must stay within GitHub's 256-job matrix limit). 1 (default) = no sharding. Each shard runs `test_command` with `--shard=k/n --blobs-dir=shard-blobs` appended (after `--` when the last command of a `&&` / `||` / `;` / newline chain is a plain `npm`, past any `NAME=value` prefixes, with no `--` yet (npx gets them as written; write `npx --no -- vitest-runner`, not `npx --no vitest-runner`); the command, or the npm script it calls, must end in the runner, so for a pipe, a wrapper such as `env` or `nice`, a subshell or a trailing comment use the placeholders; a shard whose flags miss the runner writes no manifest and fails), or with `{shard}` and `{blobs_dir}` filled in when the command has them (use both or neither). Jobs that run `test_command` unsharded (`extra_build_os`, `extra_test_os`, publish) run it as written, so a command with placeholders only fits a repo that always shards. A 🧩 Test Shards job per Node version then checks every shard's manifest and fails on any failed or missing shard. Only shard 1 builds and uploads the build artifacts."
             coverage_shards:
                 required: false
                 type: number
@@ -1554,6 +1578,232 @@ jobs:
                   workspace-app-client-id: ${{ inputs.workspace_repo != '' && (secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID) || '' }}
                   workspace-app-private-key: ${{ inputs.workspace_repo != '' && secrets.BOT_APP_PRIVATE_KEY || '' }}
 
+    # Build once on Linux for the `extra_test_os` jobs (#798). Opt-in: skipped
+    # unless `prebuild_command` is set. The paths travel as one tar, because
+    # upload-artifact drops hidden folders and the common parent folder.
+    prebuild:
+        name: "🧱 Prebuild"
+        needs: [sync-gate, paths-gate, commit-gate]
+        if: |
+            !cancelled() &&
+            inputs.prebuild_command != '' &&
+            inputs.extra_test_os != '' &&
+            inputs.extra_test_os != '[]' &&
+            needs.commit-gate.outputs.should_skip != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.sync-gate.outputs.is_master_sync != 'true'
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: read
+        outputs:
+            artifact: ${{ steps.pack.outputs.artifact }}
+        steps:
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            - name: Setup Node.js
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              with:
+                  node-version: "lts/*"
+
+            - name: Install dependencies
+              if: inputs.workspace_repo == ''
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              env:
+                  CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            - name: Restore build cache
+              id: build-cache
+              if: inputs.build_cache_paths != ''
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              with:
+                  mode: restore
+                  paths: ${{ inputs.build_cache_paths }}
+                  key-files: ${{ inputs.build_cache_key_files }}
+                  build-command: ${{ inputs.prebuild_command }}
+
+            - name: Prebuild
+              uses: CLDMV/.github/.github/actions/common/steps/build-project@v4
+              with:
+                  build-command: ${{ inputs.prebuild_command }}
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Save build cache
+              if: steps.build-cache.outputs.save == 'true'
+              uses: CLDMV/.github/.github/actions/common/steps/build-cache@v4
+              with:
+                  mode: save
+                  paths: ${{ inputs.build_cache_paths }}
+                  key: ${{ steps.build-cache.outputs.key }}
+
+            - name: Pack prebuild_paths
+              id: pack
+              shell: bash
+              env:
+                  PREBUILD_PATHS: ${{ inputs.prebuild_paths }}
+              run: |
+                  set -euo pipefail
+                  fail() {
+                    echo "::error title=prebuild_paths::$1" >&2
+                    exit 1
+                  }
+                  root=$(pwd -P)
+                  members=()
+                  while IFS= read -r line || [ -n "$line" ]; do
+                    path="${line#"${line%%[![:space:]]*}"}"
+                    path="${path%"${path##*[![:space:]]}"}"
+                    [ -n "$path" ] || continue
+                    case "$path" in
+                      /* | [A-Za-z]:* | *\\*) fail "'$path' must be a relative path with forward slashes" ;;
+                    esac
+                    case "/$path/" in
+                      */../*) fail "'$path' must not contain '..'" ;;
+                    esac
+                    [ -e "$path" ] || [ -L "$path" ] || fail "'$path' does not exist after prebuild_command"
+                    # plain keeps symlinks, real follows them.
+                    plain=$(realpath -m -s -- "$path")
+                    real=$(realpath -m -- "$path")
+                    case "$real" in
+                      "$root"/*) ;;
+                      *) fail "'$path' does not resolve to something inside the workspace" ;;
+                    esac
+                    # Windows can't be relied on to recreate symlinks, so none go in the tar.
+                    [ "$plain" = "$real" ] || fail "'$path' goes through a symlink; list the real path"
+                    link=$(find "$plain" -type l -print -quit)
+                    [ -z "$link" ] || fail "'${link#"$root"/}' is a symlink; have prebuild_command write a real file there"
+                    members+=("${plain#"$root"/}")
+                  done <<< "$PREBUILD_PATHS"
+                  [ "${#members[@]}" -gt 0 ] || fail "prebuild_paths is empty; list what prebuild_command produces"
+                  out="$RUNNER_TEMP/cldmv-prebuild"
+                  rm -rf "$out"
+                  mkdir -p "$out"
+                  # Hard links are stored as plain files, for the same reason.
+                  tar --hard-dereference -cf "$out/prebuild.tar" -- "${members[@]}"
+                  # Unique, so two callers of this workflow in one run don't collide.
+                  echo "artifact=prebuild-files-$(node -e 'process.stdout.write(crypto.randomUUID())')" >> "$GITHUB_OUTPUT"
+
+            - name: Upload the prebuilt files
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: ${{ steps.pack.outputs.artifact }}
+                  path: ${{ runner.temp }}/cldmv-prebuild/prebuild.tar
+                  if-no-files-found: error
+                  include-hidden-files: true
+                  retention-days: 1
+
+    # Run the tests on other OSes without building there (#798). Opt-in:
+    # skipped unless `extra_test_os` lists runner labels. Gated like `extra-os`,
+    # and skipped when a wanted prebuild did not succeed. Every step has to work
+    # on Windows, so shell steps use bash and relative paths.
+    extra-test:
+        name: "🧪 Test (${{ matrix.os }})"
+        needs: [sync-gate, paths-gate, commit-gate, prebuild]
+        if: |
+            !cancelled() &&
+            inputs.extra_test_os != '' &&
+            inputs.extra_test_os != '[]' &&
+            (needs.prebuild.result == 'success' || inputs.prebuild_command == '' && needs.prebuild.result == 'skipped') &&
+            needs.commit-gate.outputs.should_skip != 'true' &&
+            needs.paths-gate.outputs.docs_only != 'true' &&
+            needs.paths-gate.outputs.no_node != 'true' &&
+            needs.sync-gate.outputs.is_master_sync != 'true'
+        strategy:
+            fail-fast: false
+            matrix:
+                # The fallback only keeps the expression valid when the input is
+                # empty; the job's `if:` skips it then.
+                os: ${{ fromJson(inputs.extra_test_os != '' && inputs.extra_test_os != '[]' && inputs.extra_test_os || '["ubuntu-latest"]') }}
+        runs-on: ${{ matrix.os }}
+        permissions:
+            contents: read
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - name: Checkout code
+              uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
+              with:
+                  persist-credentials: "false"
+
+            # run-tests hands the command to cmd.exe there, which stops at the
+            # first newline and reports success.
+            - name: Refuse a multi-line command on Windows
+              shell: bash
+              env:
+                  CMD: ${{ inputs.extra_test_command != '' && inputs.extra_test_command || inputs.test_command }}
+              run: |
+                  cmd="$CMD"
+                  while [[ "$cmd" == *[$'\r\n'] ]]; do cmd="${cmd%?}"; done
+                  if [ "$RUNNER_OS" = "Windows" ] && [[ "$cmd" == *$'\n'* ]]; then
+                    echo "::error title=Multi-line test command::cmd.exe on Windows would run only the first line. Join the lines with && or set extra_test_command." >&2
+                    exit 1
+                  fi
+
+            - name: Setup Node.js
+              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
+              with:
+                  node-version: "lts/*"
+
+            - name: Install dependencies
+              if: inputs.workspace_repo == ''
+              uses: CLDMV/.github/.github/actions/npm/steps/install-dependencies@v4
+              env:
+                  CLDMV_SKIP_FROZEN_LOCKFILE: ${{ vars.CLDMV_SKIP_FROZEN_LOCKFILE }}
+              with:
+                  package-manager: ${{ inputs.package_manager }}
+
+            - name: Install dependencies (umbrella workspace)
+              if: inputs.workspace_repo != ''
+              uses: CLDMV/.github/.github/actions/npm/steps/workspace-install@v4
+              with:
+                  workspace-repo: ${{ inputs.workspace_repo }}
+                  workspace-path: ${{ inputs.workspace_path }}
+                  workspace-members: ${{ inputs.workspace_members }}
+                  install-env: ${{ inputs.workspace_install_env }}
+                  app-client-id: ${{ secrets.BOT_APP_CLIENT_ID || secrets.BOT_APP_ID }}
+                  app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+            - name: Download the prebuilt files
+              if: inputs.prebuild_command != ''
+              uses: CLDMV/.github/.github/actions/common/steps/download-artifacts@v4
+              with:
+                  artifact-name: ${{ needs.prebuild.outputs.artifact }}
+                  path: .cldmv-prebuild
+
+            # Relative paths only: GNU tar reads `C:` as a host name.
+            - name: Unpack the prebuilt files
+              if: inputs.prebuild_command != ''
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  command -v tar
+                  tar --version | sed -n 1p
+                  tar -xf .cldmv-prebuild/prebuild.tar
+                  rm -rf .cldmv-prebuild
+
+            - name: Run tests
+              uses: CLDMV/.github/.github/actions/common/steps/run-tests@v4
+              with:
+                  test-command: ${{ inputs.extra_test_command != '' && inputs.extra_test_command || inputs.test_command }}
+                  package-manager: ${{ inputs.package_manager }}
+                  environment: ${{ inputs.test_environment }}
+
     # Lint + format autofix, POST-MERGE only. Runs on a push to next / hotfixes
     # (i.e. after a feature PR squash-merges in), applies safe fixes, and commits
     # them straight back onto that integration branch — NOT on feature PRs and
@@ -1890,7 +2140,7 @@ jobs:
 
     summary:
         name: "📊 CI Summary"
-        needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, browser-test-plan, browser-test-legs, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard, extra-os, lint-format, type-check, commit-subjects, python-test, coverage-badge, coverage-pr-comment ]
+        needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, browser-test-plan, browser-test-legs, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard, extra-os, prebuild, extra-test, lint-format, type-check, commit-subjects, python-test, coverage-badge, coverage-pr-comment ]
         # `always()` is already there so skipped gates don't suppress the
         # summary; the sync-gate / paths-gate / commit-gate output checks
         # then decide whether the summary is meaningful enough to produce.
@@ -1917,7 +2167,7 @@ jobs:
                   # legs, whose sections cover the detail lines but not the
                   # Overall Status line) here so the summary reports a failed
                   # run as failed, not as a designed skip (#723).
-                  run-failed: ${{ ((needs.paths-gate.result != 'success' && needs.paths-gate.result != 'skipped' || needs.sync-gate.result != 'success' && needs.sync-gate.result != 'skipped' || needs.commit-gate.result != 'success' && needs.commit-gate.result != 'skipped' || needs.ci.result != 'success' && needs.ci.result != 'skipped' || needs.type-check.result != 'success' && needs.type-check.result != 'skipped' || needs.lint-format.result != 'success' && needs.lint-format.result != 'skipped' || needs.commit-subjects.result != 'success' && needs.commit-subjects.result != 'skipped' || needs.python-test.result != 'success' && needs.python-test.result != 'skipped' || needs.extra-os.result != 'success' && needs.extra-os.result != 'skipped' || needs.browser-test-plan.result != 'success' && needs.browser-test-plan.result != 'skipped' || needs.browser-test.result != 'success' && needs.browser-test.result != 'skipped' || needs.browser-test-legs.result != 'success' && needs.browser-test-legs.result != 'skipped' || needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped' || needs.browser-coverage.result != 'success' && needs.browser-coverage.result != 'skipped' || needs.coverage-shards-plan.result != 'success' && needs.coverage-shards-plan.result != 'skipped' || needs.coverage-shard.result != 'success' && needs.coverage-shard.result != 'skipped' || needs.coverage-badge.result != 'success' && needs.coverage-badge.result != 'skipped' || needs.coverage-pr-comment.result != 'success' && needs.coverage-pr-comment.result != 'skipped') && 'true' || 'false') }}
+                  run-failed: ${{ ((needs.paths-gate.result != 'success' && needs.paths-gate.result != 'skipped' || needs.sync-gate.result != 'success' && needs.sync-gate.result != 'skipped' || needs.commit-gate.result != 'success' && needs.commit-gate.result != 'skipped' || needs.ci.result != 'success' && needs.ci.result != 'skipped' || needs.type-check.result != 'success' && needs.type-check.result != 'skipped' || needs.lint-format.result != 'success' && needs.lint-format.result != 'skipped' || needs.commit-subjects.result != 'success' && needs.commit-subjects.result != 'skipped' || needs.python-test.result != 'success' && needs.python-test.result != 'skipped' || needs.extra-os.result != 'success' && needs.extra-os.result != 'skipped' || needs.prebuild.result != 'success' && needs.prebuild.result != 'skipped' || needs.extra-test.result != 'success' && needs.extra-test.result != 'skipped' || needs.browser-test-plan.result != 'success' && needs.browser-test-plan.result != 'skipped' || needs.browser-test.result != 'success' && needs.browser-test.result != 'skipped' || needs.browser-test-legs.result != 'success' && needs.browser-test-legs.result != 'skipped' || needs.browser-coverage-plan.result != 'success' && needs.browser-coverage-plan.result != 'skipped' || needs.browser-coverage.result != 'success' && needs.browser-coverage.result != 'skipped' || needs.coverage-shards-plan.result != 'success' && needs.coverage-shards-plan.result != 'skipped' || needs.coverage-shard.result != 'success' && needs.coverage-shard.result != 'skipped' || needs.coverage-badge.result != 'success' && needs.coverage-badge.result != 'skipped' || needs.coverage-pr-comment.result != 'success' && needs.coverage-pr-comment.result != 'skipped') && 'true' || 'false') }}
                   browser-test-result: ${{ inputs.browser_test_command != '' && ((inputs.browser_test_browsers == '' || inputs.browser_test_browsers == '[]') && needs.browser-test.result || ((needs.browser-test-plan.result != 'success' && needs.browser-test-plan.result != 'skipped') && 'failure' || needs.browser-test-legs.result)) || '' }}
                   enable-coverage-badge: ${{ inputs.enable_coverage_badge }}
                   badges-branch: ${{ inputs.badges_branch }}

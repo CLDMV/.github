@@ -49,7 +49,7 @@ This is a deliberate escape hatch for the rare repository that genuinely cannot 
 
 Some repos can't be installed on their own. The CLDMV/electron apps (claude-launcher, jellytagger and the other members) have no lockfile of their own and depend on `workspace:*` packages (`@cldmv/rummage`, `@cldmv/rummage-ext-*`, their own `*-ext-*`) that only resolve inside the CLDMV/electron umbrella pnpm workspace. A frozen install of the repo alone can't work for them, and `CLDMV_SKIP_FROZEN_LOCKFILE` is not a fix: the install has to come from the umbrella's lockfile.
 
-Workspace mode does that. Set `workspace_repo` on the caller and every install in the run (the CI matrix, the extra-OS and browser jobs, type check, docs check, lint & format, both coverage jobs, and both bundle-size builds) switches from the normal install to this:
+Workspace mode does that. Set `workspace_repo` on the caller and every install in the run (the CI matrix, the extra-OS, prebuild, extra-OS test (`extra_test_os`, not on Windows) and browser jobs, type check, docs check, lint & format, both coverage jobs, and both bundle-size builds) switches from the normal install to this:
 
 1. A `contents: read` bot App token is minted (fine-grained, nothing else).
 2. The umbrella repo is fetched into `$RUNNER_TEMP/cldmv-workspace`, and each `workspace_members` repo into its folder inside it.
