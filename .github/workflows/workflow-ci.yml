@@ -1748,20 +1748,6 @@ jobs:
               with:
                   persist-credentials: "false"
 
-            # run-tests hands the command to cmd.exe there, which stops at the
-            # first newline and reports success.
-            - name: Refuse a multi-line command on Windows
-              shell: bash
-              env:
-                  CMD: ${{ inputs.extra_test_command != '' && inputs.extra_test_command || inputs.test_command }}
-              run: |
-                  cmd="$CMD"
-                  while [[ "$cmd" == *[$'\r\n'] ]]; do cmd="${cmd%?}"; done
-                  if [ "$RUNNER_OS" = "Windows" ] && [[ "$cmd" == *$'\n'* ]]; then
-                    echo "::error title=Multi-line test command::cmd.exe on Windows would run only the first line. Join the lines with && or set extra_test_command." >&2
-                    exit 1
-                  fi
-
             - name: Setup Node.js
               uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
               with:

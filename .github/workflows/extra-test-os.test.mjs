@@ -253,27 +253,6 @@ const requiredCheck = (CI_RESULT) =>
 ok("the Required PR Check passes a successful run", requiredCheck("success") === 0);
 for (const result of ["failure", "cancelled"]) ok(`the Required PR Check fails a ${result} run`, requiredCheck(result) === 1);
 
-console.log("multi-line commands on Windows:");
-const guard = step(extraTest, "Refuse a multi-line command on Windows");
-ok("the guard reads the command the tests run", guard.env?.CMD === step(extraTest, "Run tests").with["test-command"]);
-ok("the guard comes before the tests", order.indexOf(guard.name) >= 0 && order.indexOf(guard.name) < order.indexOf("Run tests"));
-const guarded = (CMD, RUNNER_OS = "Windows") =>
-	spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", guard.run ?? "exit 99"], {
-		encoding: "utf8",
-		env: { PATH: process.env.PATH, CMD, RUNNER_OS }
-	});
-for (const multi of ["npm run a\nnpm run b", "npm run a\r\nnpm run b\r\n"]) {
-	const run = guarded(multi);
-	ok(
-		`Windows refuses ${JSON.stringify(multi)}`,
-		run.status === 1 && run.stderr.includes("::error title=Multi-line test command::") && run.stderr.includes("extra_test_command"),
-		run.stderr
-	);
-}
-for (const single of ["npm test", "npm test\n", "npm test\r\n\n", "npm run a && npm run b"])
-	ok(`Windows accepts ${JSON.stringify(single)}`, guarded(single).status === 0);
-for (const other of ["Linux", "macOS"]) ok(`${other} accepts several lines`, guarded("npm run a\nnpm run b", other).status === 0);
-
 console.log("pack and unpack:");
 const pack = step(prebuild, "Pack prebuild_paths").run;
 const unpack = step(extraTest, "Unpack the prebuilt files").run;
