@@ -64,7 +64,7 @@ ok(
 	JSON.stringify(permissionsOf(sign)) === JSON.stringify({ "id-token": "write", attestations: "write" }),
 	JSON.stringify(permissionsOf(sign))
 );
-ok("workflow-level permissions are contents: read only", JSON.stringify(permissionsOf(root)) === JSON.stringify({ contents: "read" }));
+ok("the workflow level asks for no permission", /^permissions: \{\}$/m.test(code));
 ok("timeout is 10 minutes", scalar(entry(sign, "timeout-minutes")) === "10");
 ok(
 	"it runs only in public repos",
