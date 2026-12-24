@@ -1,0 +1,152 @@
+#
+# @Project: workflows
+# @Filename: /reusable-attest-image.yml
+# @Date: 2026-12-23 00:00:00 -08:00 (1798012800)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Reusable: sign build provenance for a Docker image the publish run pushed
+# (issue #788). Called by a second job in the caller's docker-publish.yml, in
+# the same run, after the publish job:
+#
+#     provenance:
+#         needs: docker-publish
+#         if: <public repo, and the publish job gave a digest>
+#         permissions:
+#             id-token: write # signing identity
+#             attestations: write # store the signed provenance on GitHub
+#         uses: CLDMV/.github/.github/workflows/reusable-attest-image.yml@v4
+#         with:
+#             image: ${{ needs.docker-publish.outputs.image }}
+#             digest: ${{ needs.docker-publish.outputs.digest }}
+#
+# The subject is the image name plus the digest the publish job reports for
+# what it pushed: with the scan on, the digest of the scanned layout, written
+# right after the push; with it off, the build step's digest. So the provenance
+# covers exactly what was pushed. Nothing is built, pulled or pushed here, and
+# the job has no checkout and no registry login.
+#
+# The signature is stored on GitHub, not in the registry (push-to-registry is
+# off): the image, its tags and the registry stay as they were, and the job
+# needs no packages: write. Check an image with gh attestation verify (the
+# job summary shows the exact command).
+#
+# Provenance is best effort: the image is already pushed, so a failing step
+# doesn't fail the run. It shows up as a ::warning:: and a job summary saying
+# the image is unsigned and why. (A job that calls a reusable workflow cannot
+# carry continue-on-error, so the steps inside do.) A lost runner or a job
+# timeout can still fail the run.
+#
+# Public repositories only: the signature lands in the public transparency
+# log. The job condition repeats the caller's guard.
+#
+# Prerequisite: this file has to exist at @v4 before a caller names it.
+name: 🔏 Image Provenance (v4 reusable)
+
+on:
+    workflow_call:
+        inputs:
+            image:
+                description: "Image name without a tag or digest, lowercase (for example ghcr.io/cldmv/example)."
+                required: true
+                type: string
+            digest:
+                description: "Digest of the pushed image or index (sha256:<64 hex digits>)."
+                required: true
+                type: string
+            runs_on:
+                description: "Runner label. Must be a Linux/GNU runner (the job assumes bash). Empty = auto: the caller's RUNS_ON_DEFAULT Actions variable, else cldmv-runners for private CLDMV repos, else ubuntu-latest."
+                required: false
+                type: string
+                default: ""
+
+permissions:
+    contents: read
+
+jobs:
+    sign:
+        name: "🔏 Sign the published image"
+        timeout-minutes: 10
+        if: ${{ github.event.repository.visibility == 'public' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            id-token: write # signing identity
+            attestations: write # store the signed provenance on GitHub
+        outputs:
+            signed: ${{ steps.report.outputs.signed }}
+        steps:
+            - name: Check the image name and digest
+              id: check
+              shell: bash
+              env:
+                  IMAGE: ${{ inputs.image }}
+                  DIGEST: ${{ inputs.digest }}
+              run: |
+                  set -uo pipefail
+                  # Docker's name rules, lowercase only: a component is letters
+                  # and digits joined by ".", "_", "__" or runs of "-". The first
+                  # component may carry a registry port. No tag, no digest.
+                  part='[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*'
+                  if [[ "$IMAGE" =~ ^${part}(:[0-9]+)?(/${part})+$ ]] && [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                    echo "ok=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "ok=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            # push-to-registry is false: the signature is stored on GitHub, so
+            # the image, its tags and the registry are not touched and no
+            # registry login or packages: write is needed. A storage record
+            # exists only for a registry push, so it is switched off too (it
+            # would need another permission).
+            - name: Sign the image
+              id: attest
+              if: steps.check.outputs.ok == 'true'
+              continue-on-error: true
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-name: ${{ inputs.image }}
+                  subject-digest: ${{ inputs.digest }}
+                  push-to-registry: false
+                  create-storage-record: false
+
+            - name: Report
+              id: report
+              if: always()
+              shell: bash
+              env:
+                  CHECK: ${{ steps.check.outputs.ok }}
+                  ATTEST: ${{ steps.attest.outcome }}
+                  IMAGE: ${{ inputs.image }}
+                  DIGEST: ${{ inputs.digest }}
+                  REPO: ${{ github.repository }}
+              run: |
+                  set -uo pipefail
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  unsigned() {
+                    echo "::warning::This image is unsigned: $1"
+                    {
+                      echo "### 🔏 Image provenance: this image is unsigned"
+                      echo
+                      echo "This image is unsigned: $1"
+                    } >> "$summary"
+                    echo "signed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  }
+                  if [ "$CHECK" != "true" ]; then unsigned "the image name or digest passed to the workflow is not valid."; fi
+                  if [ "$ATTEST" != "success" ]; then unsigned "signing failed."; fi
+                  {
+                    echo "### 🔏 Image provenance signed"
+                    echo
+                    echo "| Image | Digest |"
+                    echo "| --- | --- |"
+                    echo "| \`${IMAGE}\` | \`${DIGEST}\` |"
+                    echo
+                    echo "Check the image:"
+                    echo
+                    echo '```'
+                    echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${REPO} --signer-workflow CLDMV/.github/.github/workflows/reusable-attest-image.yml"
+                    echo '```'
+                  } >> "$summary"
+                  echo "signed=true" >> "$GITHUB_OUTPUT"

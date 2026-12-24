@@ -31,9 +31,10 @@ on:
                 required: false
                 default: "npm test"
 
-# Workflow-level: GHCR push needs `packages:write`. `contents:read` for
-# the build context checkout. `id-token:write` for cosign OIDC-attested
-# image provenance.
+# Workflow-level: `contents:read` for the build context checkout. The first job
+# pushes the image to GHCR (`packages:write`). The second job signs the
+# image's provenance (`id-token:write` and `attestations:write`) and runs
+# only in public repos. Private repos skip it.
 permissions:
     contents: read
 
@@ -42,7 +43,6 @@ jobs:
         permissions:
             contents: read
             packages: write
-            id-token: write
             security-events: write # the called job declares it; used by the container scan
         uses: CLDMV/.github/.github/workflows/workflow-docker-publish.yml@v4
         with:
@@ -66,3 +66,23 @@ jobs:
         secrets:
             BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
             BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
+
+    # Signs build provenance for the pushed image. The signature is stored on
+    # GitHub, so the image and the registry are not touched. Best effort: a
+    # failure is a warning and a job summary, not a failed run. Needs
+    # reusable-attest-image.yml to exist at @v4. See
+    # examples/guides/WORKFLOW-SETUP-GUIDE.md.
+    provenance:
+        needs: docker-publish
+        # The publish job gives a digest once the image is pushed: with the scan
+        # on, right after the push; with it off, when the build step succeeded.
+        # !cancelled() lets this job run after a later failure in the publish
+        # job, as long as a digest was given, so a pushed image still gets signed.
+        if: ${{ !cancelled() && github.event.repository.visibility == 'public' && needs.docker-publish.outputs.digest != '' }}
+        permissions:
+            id-token: write # signing identity
+            attestations: write # store the signed provenance on GitHub
+        uses: CLDMV/.github/.github/workflows/reusable-attest-image.yml@v4
+        with:
+            image: ${{ needs.docker-publish.outputs.image }}
+            digest: ${{ needs.docker-publish.outputs.digest }}
