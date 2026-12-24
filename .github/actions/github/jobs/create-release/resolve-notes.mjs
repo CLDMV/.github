@@ -15,12 +15,13 @@
  *   COMMIT_SHA       release commit
  *   TAG_NAME         release tag (used as the release name for subject stripping)
  *   GENERATED_BODY   commit-derived body from generate-comprehensive-changelog
+ *   GITHUB_TOKEN     optional; lets GitHub's Markdown API tell code from prose (without it a line-based scanner runs)
  * Output: `body` (multiline)
  */
 
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { buildReleaseBody, readChangelogAtRef } from "../../utilities/release-notes.mjs";
+import { buildReleaseBodyOutsideCode, readChangelogAtRef } from "../../utilities/release-notes.mjs";
 
 const version = process.env.VERSION || "";
 const commitSha = process.env.COMMIT_SHA || "HEAD";
@@ -36,15 +37,18 @@ if (file) {
 
 // Relative links in the file are pinned to the release tag: GitHub resolves a
 // release body against the repo root, not the changelog's folder.
-const body = buildReleaseBody({
-	changelog: file?.content || "",
-	baseBody: generated,
-	name: tagName,
-	version,
-	repo: process.env.GITHUB_REPOSITORY || "",
-	changelogPath: file?.path || "",
-	linkRef: tagName
-});
+const body = await buildReleaseBodyOutsideCode(
+	{
+		changelog: file?.content || "",
+		baseBody: generated,
+		name: tagName,
+		version,
+		repo: process.env.GITHUB_REPOSITORY || "",
+		changelogPath: file?.path || "",
+		linkRef: tagName
+	},
+	{ token: process.env.GITHUB_TOKEN || "" }
+);
 
 const out = process.env.GITHUB_OUTPUT;
 if (out) {

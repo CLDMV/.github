@@ -40,6 +40,9 @@ outputs:
   published:
     description: "Whether the package was successfully published"
     value: ${{ steps.publish-package.outputs.published }}
+  tarball:
+    description: "Absolute path of a tarball whose sha512 equals the registry's integrity for the published version; empty otherwise"
+    value: ${{ steps.publish-package.outputs.tarball }}
 
 runs:
   using: composite

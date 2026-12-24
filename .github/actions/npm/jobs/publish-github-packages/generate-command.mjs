@@ -22,7 +22,7 @@ if (customCommand) {
 	const problem = customPublishCommandProblem(customCommand);
 	if (problem) {
 		console.error(
-			`::error::The custom publish_command is not safe to run inside the token-holding job: ${problem}. Add --ignore-scripts yourself or pass an empty publish_command to use the generated command.`
+			`::error::The custom publish_command is not safe to run inside the token-holding job: ${problem}. Change the command (it needs --ignore-scripts as its own token and nothing a shell would interpret) or pass an empty publish_command to use the generated one.`
 		);
 		process.exit(1);
 	}

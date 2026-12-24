@@ -243,6 +243,9 @@ on:
             version:
                 description: "Detected or provided package version"
                 value: ${{ jobs.publish.outputs.version }}
+            npm-enabled:
+                description: "Whether this run was asked to publish to NPM (the publish_to_npm input). The provenance job passes it on so it knows whether a package missing on npm is expected."
+                value: ${{ inputs.publish_to_npm }}
             npm-published:
                 description: "Whether the package was published to NPM"
                 value: ${{ jobs.publish.outputs.npm-published }}

@@ -39,6 +39,15 @@ eq(
 	true,
 	"the OLD literal phrasing still matches (no regression) → true"
 );
+// GitHub Packages' real reply to npm 10, which leaves the check to the registry.
+eq(
+	isVersionAlreadyPublishedError(
+		"npm error code E409\n" + "npm error 409 Conflict - PUT https://npm.pkg.github.com/@cldmv%2fuuid - Cannot publish over existing version"
+	),
+	true,
+	"real GitHub Packages 409 'Cannot publish over existing version' → true"
+);
+eq(isVersionAlreadyPublishedError("npm error 409 Conflict - PUT https://npm.pkg.github.com/@x%2fy"), false, "any other 409 → false");
 // Real failures must NOT be misread as already-published no-ops.
 eq(
 	isVersionAlreadyPublishedError("npm error 403 Forbidden - you do not have permission to publish"),

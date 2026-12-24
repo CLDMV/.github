@@ -40,8 +40,6 @@ const settings = Object.fromEntries(
 );
 
 ok("the step was found", start > 0 && script.includes("npm pack"));
-ok("scripts are off for pnpm too", settings.pnpm_config_ignore_scripts === "true");
-ok("no YARN_ variable is set, which Yarn Berry would refuse", !Object.keys(settings).some((name) => /^yarn_/i.test(name)));
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "satellite-pack-"));
 try {
@@ -52,6 +50,7 @@ try {
 		JSON.stringify({
 			name: "satellite",
 			version: "1.2.3",
+			packageManager: "yarn@4.9.2",
 			scripts: { prepack: "node -e \"fs.writeFileSync('added-by-prepack.txt','x')\"" }
 		})
 	);
@@ -68,7 +67,6 @@ try {
 				RUNNER_TEMP: root,
 				GITHUB_OUTPUT: output,
 				SAT_DIR: "dist-packages/types",
-				PM: "npm",
 				...settings,
 				...env
 			}
@@ -79,28 +77,19 @@ try {
 	const files = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" }).stdout.trim().split("\n").sort();
 	ok("without running its prepack", files.join() === "package/index.js,package/package.json", files.join());
 
-	// Yarn, stubbed: it records how it was called and writes a tarball.
+	// Yarn or pnpm would make a different file than the one npm publishes.
 	const bin = path.join(root, "bin");
-	const calls = path.join(root, "calls");
 	fs.mkdirSync(bin);
-	fs.writeFileSync(path.join(bin, "corepack"), "#!/bin/bash\n", { mode: 0o755 });
-	fs.writeFileSync(
-		path.join(bin, "yarn"),
-		'#!/bin/bash\nif [ "$1" = --version ]; then [ -n "$YARN_IS" ] || exit 1; echo "$YARN_IS"; exit 0; fi\necho "$*" >> "$CALLS"\n[ "$FAIL" = 1 ] && exit 1\ntouch packed.tgz\n',
-		{ mode: 0o755 }
+	for (const manager of ["yarn", "pnpm", "corepack"]) {
+		fs.writeFileSync(path.join(bin, manager), `#!/bin/bash\ntouch "${root}/used-another-manager"\nexit 1\n`, { mode: 0o755 });
+	}
+	const again = pack({ PATH: `${bin}:${process.env.PATH}`, PM: "yarn" });
+	ok(
+		"a Yarn repo's satellite is packed with npm",
+		again.status === 0 && !fs.existsSync(path.join(root, "used-another-manager")),
+		again.stderr
 	);
-	const yarn = (version, fail = "") => {
-		fs.writeFileSync(calls, "");
-		const run = pack({ PM: "yarn", PATH: `${bin}:${process.env.PATH}`, YARN_IS: version, CALLS: calls, FAIL: fail });
-		return { status: run.status, call: fs.readFileSync(calls, "utf8").trim(), log: run.stdout + run.stderr };
-	};
-	const classic = yarn("1.22.22");
-	ok("Yarn classic packs without scripts", classic.status === 0 && classic.call === "pack --ignore-scripts", classic.call + classic.log);
-	const berry = yarn("4.9.2");
-	ok("Yarn Berry gets no flag, which it would refuse", berry.status === 0 && berry.call === "pack", berry.call + berry.log);
-	const unknown = yarn("");
-	ok("nothing is packed when the Yarn version can't be read", unknown.status !== 0 && unknown.call === "", unknown.call + unknown.log);
-	ok("a failed yarn pack fails the step", yarn("1.22.22", "1").status !== 0 && yarn("4.9.2", "1").status !== 0);
+	ok("a folder that isn't there fails the step", pack({ SAT_DIR: "dist-packages/none" }).status !== 0);
 } finally {
 	fs.rmSync(root, { recursive: true, force: true });
 }

@@ -68,17 +68,17 @@ on:
                 required: false
                 type: boolean
                 default: false
-                description: "When true, build the image to an OCI tarball, run Trivy against the tarball, and only push to the registry (via crane) if the scan passes. Pre-push gate. Multi-platform supported (the OCI tarball preserves the manifest list). Opt-in to preserve backward compatibility."
+                description: "When true, build the image to an OCI layout directory, run Trivy against it, and only push to the registry (via crane) if the scan passes. Pre-push gate. Multi-platform supported: every image in the index is scanned, each from its own one-entry view of the layout (up to 4; more, or an image that can't be scanned, fails the job before any push). Opt-in to preserve backward compatibility."
             scan_severity:
                 required: false
                 type: string
                 default: "CRITICAL,HIGH"
-                description: "Comma-sep Trivy severities to report (block when scan_fail_on_severity is true). Only used when enable_container_scan is true."
+                description: "Comma-sep Trivy severities to report, an exact list: HIGH alone leaves out CRITICAL (they block when scan_fail_on_severity is true). Only used when enable_container_scan is true."
             scan_fail_on_severity:
                 required: false
                 type: boolean
                 default: true
-                description: "Fail the job (and prevent the push) on any finding at scan_severity or above. Set false for report-only mode (still scans, still uploads SARIF, but push fires regardless)."
+                description: "Fail the job (and prevent the push) on any finding whose severity is listed in scan_severity. Set false for report-only mode (still scans, still uploads SARIF, but push fires regardless)."
             scan_ignore_unfixed:
                 required: false
                 type: boolean
@@ -110,12 +110,12 @@ on:
                 value: ${{ jobs.build-and-push.outputs.digest }}
 
 # Workflow-level: GHCR push needs `packages:write`. `contents:read` for
-# the build context checkout. `id-token:write` for OIDC-attested
-# provenance on the published image (cosign keyless).
+# the build context checkout. This workflow does not sign anything. The
+# caller's second job calls reusable-attest-image.yml with this workflow's
+# `image` and `digest` outputs to sign the image's provenance.
 permissions:
     contents: read
     packages: write
-    id-token: write
 
 jobs:
     build-and-push:
@@ -131,9 +131,9 @@ jobs:
             security-events: write
         outputs:
             image: ${{ steps.resolve-image.outputs.image }}
-            # Pick whichever build step actually ran. When scan is on we
-            # build twice (load locally, then push using cache); the push
-            # step's digest is the authoritative one for the published image.
+            # Pick whichever step pushed. With the scan on, that is the crane
+            # push (the digest of the scanned layout, written right after the push); with it off,
+            # the build step. Both are the digest of the pushed image or index.
             digest: ${{ steps.build.outputs.digest || steps.push-prescan.outputs.digest }}
         steps:
             - name: Checkout repository
@@ -203,25 +203,129 @@ jobs:
                       type=raw,value=latest,enable=${{ inputs.push_latest }}
                       type=sha
 
-            # ── Branch 1: scan enabled — build to OCI tarball, scan, push via crane ─
-            # The OCI tarball is the build artifact: produced once, consumed by
-            # both Trivy (--input mode) and crane (push from oci-archive).
-            # Multi-platform-safe because OCI archives support manifest lists
-            # natively, unlike the legacy docker tarball / local daemon.
-            - name: Build Docker image to OCI tarball
+            # ── Branch 1: scan enabled — build to an OCI layout, scan it, push it ──
+            # The build writes an OCI layout directory (not a tar file) because
+            # that is the one form Trivy and crane both read: Trivy takes an
+            # image file only as a docker archive, and crane reads only docker
+            # archives or layout directories. The layout is built once; every
+            # image in it is scanned through a one-entry view of it, and the
+            # layout itself is what crane pushes, so what is pushed is what
+            # was scanned.
+            # The build gets no tags: tags would add one index entry per tag,
+            # and crane push takes a layout with a single entry.
+            # The OCI exporter needs a buildx builder with the
+            # docker-container driver, which the runner's default one is not.
+            - name: Set up Docker Buildx
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true')
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+              with:
+                  driver: docker-container
+
+            - name: Build Docker image to an OCI layout directory
               if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true')
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
               with:
                   context: ${{ inputs.docker_context }}
                   file: ${{ inputs.dockerfile }}
                   push: false
-                  outputs: type=oci,dest=/tmp/image.tar
+                  outputs: type=oci,tar=false,dest=${{ runner.temp }}/image-oci
                   platforms: ${{ inputs.platforms }}
-                  tags: ${{ steps.meta.outputs.tags }}
                   labels: ${{ steps.meta.outputs.labels }}
 
-            - name: Trivy scan OCI tarball (pre-push gate)
+            # Trivy reads only the FIRST image of an OCI layout and ignores
+            # TRIVY_PLATFORM / --platform for one, so a multi-platform layout
+            # can't be scanned by pointing Trivy at it with a platform. Instead
+            # every image in the index gets its own one-entry layout (`blobs`
+            # linked to the real layout, an index.json naming that one image),
+            # and each of those is scanned. The images are found by digest, so
+            # every non-attestation entry is scanned or the job fails: an
+            # entry with no platform, an unknown media type, a repeated
+            # platform, or more images than there are scan steps stops the job
+            # before any scan or push.
+            - name: Prepare one layout per image to scan
+              id: platforms
               if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true')
+              shell: bash
+              env:
+                  OCI_DIR: ${{ runner.temp }}/image-oci
+                  SCAN_DIR: ${{ runner.temp }}/image-oci-scan
+                  SARIF_CATEGORY: ${{ inputs.scan_sarif_category }}
+              run: |
+                  set -euo pipefail
+                  max=4
+                  image_types='["application/vnd.oci.image.manifest.v1+json","application/vnd.docker.distribution.manifest.v2+json"]'
+                  index_types='["application/vnd.oci.image.index.v1+json","application/vnd.docker.distribution.manifest.list.v2+json"]'
+                  cd "$OCI_DIR"
+                  blob() { echo "blobs/${1/:/\/}"; }
+                  in_types() { jq -e --arg t "$1" --argjson types "$2" '$types | index($t)' <<< null > /dev/null; }
+                  if [ "$(jq '.manifests | length' index.json)" -ne 1 ]; then
+                      echo "::error::Expected one image or index in the OCI layout, found $(jq '.manifests | length' index.json)."
+                      exit 1
+                  fi
+                  top_digest="$(jq -r '.manifests[0].digest' index.json)"
+                  top_type="$(jq -r '.manifests[0].mediaType // ""' index.json)"
+                  if in_types "$top_type" "$index_types"; then
+                      # Attestation manifests (provenance, SBOM) are not images.
+                      entries="$(jq -c '.manifests[] | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")' "$(blob "$top_digest")")"
+                  elif in_types "$top_type" "$image_types"; then
+                      config="$(blob "$(jq -r '.config.digest' "$(blob "$top_digest")")")"
+                      entries="$(jq -c --slurpfile c "$config" '.manifests[0] + {platform: ($c[0] | {os, architecture, variant})}' index.json)"
+                  else
+                      echo "::error::Can't scan an OCI layout whose top entry has media type '${top_type}'."
+                      exit 1
+                  fi
+                  count=0
+                  seen=" "
+                  while IFS= read -r entry; do
+                      [ -z "$entry" ] && continue
+                      type="$(jq -r '.mediaType // ""' <<< "$entry")"
+                      digest="$(jq -r '.digest // ""' <<< "$entry")"
+                      platform="$(jq -r '.platform | [.os, .architecture, .variant] | map(select(. != null and . != "")) | join("/")' <<< "$entry")"
+                      if ! in_types "$type" "$image_types"; then
+                          echo "::error::${digest} has media type '${type}', which the scan can't read."
+                          exit 1
+                      fi
+                      if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || [ ! -f "$(blob "$digest")" ]; then
+                          echo "::error::'${digest}' is not an image in the layout."
+                          exit 1
+                      fi
+                      if ! [[ "$platform" =~ ^[a-z0-9]+/[a-z0-9]+(/[a-z0-9]+)?$ ]] || [[ "$platform" == *unknown* ]]; then
+                          echo "::error::${digest} has no usable platform ('${platform}'), so it can't be scanned as a platform of this image."
+                          exit 1
+                      fi
+                      if [[ "$seen" == *" ${platform} "* ]]; then
+                          echo "::error::The image has more than one entry for ${platform}."
+                          exit 1
+                      fi
+                      seen="${seen}${platform} "
+                      count=$((count + 1))
+                      if [ "$count" -gt "$max" ]; then
+                          echo "::error::The image has more than ${max} platforms; the container scan covers at most ${max}. Build fewer platforms or turn the scan off."
+                          exit 1
+                      fi
+                      dir="${SCAN_DIR}-${count}"
+                      rm -rf "$dir"
+                      mkdir -p "$dir"
+                      printf '{"imageLayoutVersion":"1.0.0"}\n' > "$dir/oci-layout"
+                      ln -s "$PWD/blobs" "$dir/blobs"
+                      jq -n --argjson e "$entry" '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: [$e]}' > "$dir/index.json"
+                      {
+                          echo "platform_${count}=${platform}"
+                          echo "digest_${count}=${digest}"
+                          echo "config_${count}=$(jq -r '.config.digest' "$(blob "$digest")")"
+                          echo "category_${count}=${SARIF_CATEGORY}-${platform//\//-}"
+                      } >> "$GITHUB_OUTPUT"
+                      echo "🔎 ${platform}: ${digest}"
+                  done <<< "$entries"
+                  if [ "$count" -eq 0 ]; then
+                      echo "::error::No image to scan in the OCI layout."
+                      exit 1
+                  fi
+                  echo "count=${count}" >> "$GITHUB_OUTPUT"
+
+            - name: Trivy scan OCI layout (pre-push gate, image 1)
+              id: scan-1
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.platforms.outputs.count >= 1
               # SHA-pinned to v0.36.0 (published 2026-04-22). Matches the
               # pin in reusable-container-scan.yml; keep them in lockstep
               # for security responses. Pre-advisory tags were vulnerable to
@@ -229,24 +333,202 @@ jobs:
               # GitHub's immutable-releases protection. Re-verify the SHA
               # against the upstream advisory before any future bump.
               # https://github.com/aquasecurity/trivy-action/security/advisories
+              # Steps 1-4 scan the images of the index one each (the layouts
+              # made above); the later ones run even when an earlier one
+              # failed, so every image is reported, and the push still waits
+              # for all of them.
               uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
               with:
-                  input: /tmp/image.tar
+                  input: ${{ runner.temp }}/image-oci-scan-1
                   format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
-                  output: ${{ inputs.scan_sarif_upload && 'trivy.sarif' || '' }}
+                  output: ${{ inputs.scan_sarif_upload && 'trivy-1.sarif' || '' }}
                   severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
                   ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
                   exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
 
-            - name: Upload Trivy SARIF
+            # Trivy's own result names the image it read (the SARIF run's
+            # imageID; with SARIF off, a metadata-only run on the same
+            # directory). It must be the config digest of the image this
+            # scan was meant for, or the scan proved nothing about it.
+            - name: Check scan 1 read the image it was meant to
+              id: verify-1
+              if: ${{ !cancelled() && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.scan-1.conclusion != 'skipped' }}
+              shell: bash
+              env:
+                  SCAN_DIR: ${{ runner.temp }}/image-oci-scan-1
+                  EXPECTED: ${{ steps.platforms.outputs.config_1 }}
+                  SARIF: ${{ inputs.scan_sarif_upload && 'trivy-1.sarif' || '' }}
+                  TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+              run: |
+                  set -euo pipefail
+                  if [ -n "$SARIF" ]; then
+                      got="$(jq -r '.runs[0].properties.imageID // empty' "$SARIF")"
+                  else
+                      got="$(trivy image --input "$SCAN_DIR" --quiet --format json --scanners "" --skip-db-update | jq -r '.Metadata.ImageID // empty')"
+                  fi
+                  if [ -z "$got" ] || [ "$got" != "$EXPECTED" ]; then
+                      echo "::error::Scan 1 read image '${got}', not the expected '${EXPECTED}'."
+                      exit 1
+                  fi
+                  echo "✅ Scan 1 read ${got}"
+
+            - name: Upload Trivy SARIF (image 1)
               # `always()` so SARIF lands in the Security tab even when the
               # scan step exited 1 from a finding above scan_severity —
               # otherwise the gate-failure case loses its evidence.
-              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always()
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-1.conclusion != 'skipped'
               uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
-                  sarif_file: trivy.sarif
-                  category: ${{ inputs.scan_sarif_category }}
+                  sarif_file: trivy-1.sarif
+                  category: ${{ steps.platforms.outputs.count == 1 && inputs.scan_sarif_category || steps.platforms.outputs.category_1 }}
+
+            - name: Trivy scan OCI layout (pre-push gate, image 2)
+              id: scan-2
+              if: ${{ !cancelled() && steps.platforms.outcome == 'success' && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.platforms.outputs.count >= 2 }}
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              with:
+                  input: ${{ runner.temp }}/image-oci-scan-2
+                  format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
+                  output: ${{ inputs.scan_sarif_upload && 'trivy-2.sarif' || '' }}
+                  severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
+                  ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
+                  exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
+
+            # Trivy's own result names the image it read (the SARIF run's
+            # imageID; with SARIF off, a metadata-only run on the same
+            # directory). It must be the config digest of the image this
+            # scan was meant for, or the scan proved nothing about it.
+            - name: Check scan 2 read the image it was meant to
+              id: verify-2
+              if: ${{ !cancelled() && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.scan-2.conclusion != 'skipped' }}
+              shell: bash
+              env:
+                  SCAN_DIR: ${{ runner.temp }}/image-oci-scan-2
+                  EXPECTED: ${{ steps.platforms.outputs.config_2 }}
+                  SARIF: ${{ inputs.scan_sarif_upload && 'trivy-2.sarif' || '' }}
+                  TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+              run: |
+                  set -euo pipefail
+                  if [ -n "$SARIF" ]; then
+                      got="$(jq -r '.runs[0].properties.imageID // empty' "$SARIF")"
+                  else
+                      got="$(trivy image --input "$SCAN_DIR" --quiet --format json --scanners "" --skip-db-update | jq -r '.Metadata.ImageID // empty')"
+                  fi
+                  if [ -z "$got" ] || [ "$got" != "$EXPECTED" ]; then
+                      echo "::error::Scan 2 read image '${got}', not the expected '${EXPECTED}'."
+                      exit 1
+                  fi
+                  echo "✅ Scan 2 read ${got}"
+
+            - name: Upload Trivy SARIF (image 2)
+              # `always()` so SARIF lands in the Security tab even when the
+              # scan step exited 1 from a finding above scan_severity —
+              # otherwise the gate-failure case loses its evidence.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-2.conclusion != 'skipped'
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+              with:
+                  sarif_file: trivy-2.sarif
+                  category: ${{ steps.platforms.outputs.count == 1 && inputs.scan_sarif_category || steps.platforms.outputs.category_2 }}
+
+            - name: Trivy scan OCI layout (pre-push gate, image 3)
+              id: scan-3
+              if: ${{ !cancelled() && steps.platforms.outcome == 'success' && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.platforms.outputs.count >= 3 }}
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              with:
+                  input: ${{ runner.temp }}/image-oci-scan-3
+                  format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
+                  output: ${{ inputs.scan_sarif_upload && 'trivy-3.sarif' || '' }}
+                  severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
+                  ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
+                  exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
+
+            # Trivy's own result names the image it read (the SARIF run's
+            # imageID; with SARIF off, a metadata-only run on the same
+            # directory). It must be the config digest of the image this
+            # scan was meant for, or the scan proved nothing about it.
+            - name: Check scan 3 read the image it was meant to
+              id: verify-3
+              if: ${{ !cancelled() && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.scan-3.conclusion != 'skipped' }}
+              shell: bash
+              env:
+                  SCAN_DIR: ${{ runner.temp }}/image-oci-scan-3
+                  EXPECTED: ${{ steps.platforms.outputs.config_3 }}
+                  SARIF: ${{ inputs.scan_sarif_upload && 'trivy-3.sarif' || '' }}
+                  TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+              run: |
+                  set -euo pipefail
+                  if [ -n "$SARIF" ]; then
+                      got="$(jq -r '.runs[0].properties.imageID // empty' "$SARIF")"
+                  else
+                      got="$(trivy image --input "$SCAN_DIR" --quiet --format json --scanners "" --skip-db-update | jq -r '.Metadata.ImageID // empty')"
+                  fi
+                  if [ -z "$got" ] || [ "$got" != "$EXPECTED" ]; then
+                      echo "::error::Scan 3 read image '${got}', not the expected '${EXPECTED}'."
+                      exit 1
+                  fi
+                  echo "✅ Scan 3 read ${got}"
+
+            - name: Upload Trivy SARIF (image 3)
+              # `always()` so SARIF lands in the Security tab even when the
+              # scan step exited 1 from a finding above scan_severity —
+              # otherwise the gate-failure case loses its evidence.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-3.conclusion != 'skipped'
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+              with:
+                  sarif_file: trivy-3.sarif
+                  category: ${{ steps.platforms.outputs.count == 1 && inputs.scan_sarif_category || steps.platforms.outputs.category_3 }}
+
+            - name: Trivy scan OCI layout (pre-push gate, image 4)
+              id: scan-4
+              if: ${{ !cancelled() && steps.platforms.outcome == 'success' && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.platforms.outputs.count >= 4 }}
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              with:
+                  input: ${{ runner.temp }}/image-oci-scan-4
+                  format: ${{ inputs.scan_sarif_upload && 'sarif' || 'table' }}
+                  output: ${{ inputs.scan_sarif_upload && 'trivy-4.sarif' || '' }}
+                  severity: ${{ inputs.scan_severity }}
+                  limit-severities-for-sarif: true
+                  ignore-unfixed: ${{ inputs.scan_ignore_unfixed }}
+                  exit-code: ${{ inputs.scan_fail_on_severity && '1' || '0' }}
+
+            # Trivy's own result names the image it read (the SARIF run's
+            # imageID; with SARIF off, a metadata-only run on the same
+            # directory). It must be the config digest of the image this
+            # scan was meant for, or the scan proved nothing about it.
+            - name: Check scan 4 read the image it was meant to
+              id: verify-4
+              if: ${{ !cancelled() && (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && steps.scan-4.conclusion != 'skipped' }}
+              shell: bash
+              env:
+                  SCAN_DIR: ${{ runner.temp }}/image-oci-scan-4
+                  EXPECTED: ${{ steps.platforms.outputs.config_4 }}
+                  SARIF: ${{ inputs.scan_sarif_upload && 'trivy-4.sarif' || '' }}
+                  TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+              run: |
+                  set -euo pipefail
+                  if [ -n "$SARIF" ]; then
+                      got="$(jq -r '.runs[0].properties.imageID // empty' "$SARIF")"
+                  else
+                      got="$(trivy image --input "$SCAN_DIR" --quiet --format json --scanners "" --skip-db-update | jq -r '.Metadata.ImageID // empty')"
+                  fi
+                  if [ -z "$got" ] || [ "$got" != "$EXPECTED" ]; then
+                      echo "::error::Scan 4 read image '${got}', not the expected '${EXPECTED}'."
+                      exit 1
+                  fi
+                  echo "✅ Scan 4 read ${got}"
+
+            - name: Upload Trivy SARIF (image 4)
+              # `always()` so SARIF lands in the Security tab even when the
+              # scan step exited 1 from a finding above scan_severity —
+              # otherwise the gate-failure case loses its evidence.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-4.conclusion != 'skipped'
+              uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+              with:
+                  sarif_file: trivy-4.sarif
+                  category: ${{ steps.platforms.outputs.count == 1 && inputs.scan_sarif_category || steps.platforms.outputs.category_4 }}
 
             # A fixed crane release, checked against the sha256 below before it
             # runs. To bump: change CRANE_VERSION and copy both sums from that
@@ -279,38 +561,77 @@ jobs:
                   "$dir/bin/crane" version
                   echo "$dir/bin" >> "$GITHUB_PATH"
 
-            # crane push reads the OCI archive directly and copies it to the
-            # registry. Multi-platform manifest lists are pushed intact — no
-            # docker daemon, no per-platform loop. Authenticated via the
-            # `Log in to container registry` step above (crane reads the
-            # same ~/.docker/config.json the docker login step wrote).
-            - name: Push OCI tarball to registry via crane
+            # crane push reads the layout directory the scan just read and
+            # copies it to the registry. A multi-platform index goes up whole,
+            # attestations included, so the digest is the one the build made.
+            # The digest is read from the layout before anything is pushed, and
+            # every later step names the image by it. The first tag is pushed;
+            # the others are added from `<image>@<digest>`, never from a tag,
+            # so a tag another run moved in the meantime can't change what
+            # this run publishes. `latest` is the one tag another run may
+            # legitimately move: if it differs afterwards that is a warning.
+            # Every other tag is this run's own and must match. A push and a
+            # manual run of the same commit share the sha tag, so if they
+            # overlap with different digests one of them fails, on purpose.
+            # Authenticated via the `Log in to container registry` step above
+            # (crane reads the ~/.docker/config.json docker login wrote).
+            - name: Push OCI layout to registry via crane
               id: push-prescan
               if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true')
               shell: bash
               env:
+                  OCI_DIR: ${{ runner.temp }}/image-oci
                   TAGS: ${{ steps.meta.outputs.tags }}
               run: |
                   set -euo pipefail
-                  pushed=0
-                  first_tag=""
+                  tags=()
                   while IFS= read -r tag; do
-                      [ -z "$tag" ] && continue
-                      echo "🚚 crane push /tmp/image.tar $tag"
-                      crane push /tmp/image.tar "$tag"
-                      pushed=$((pushed + 1))
-                      [ -z "$first_tag" ] && first_tag="$tag"
+                      [ -n "$tag" ] && tags+=("$tag")
                   done <<< "$TAGS"
-                  if [ "$pushed" -eq 0 ]; then
+                  if [ "${#tags[@]}" -eq 0 ]; then
                       echo "::error::metadata-action produced no tags; nothing to push."
                       exit 1
                   fi
-                  # Resolve the digest from the registry so the Summary step
-                  # surfaces the same value docker/build-push-action would
-                  # have written. `crane digest <ref>` queries the remote.
-                  digest=$(crane digest "$first_tag")
+                  first="${tags[0]}"
+                  image="${first%:*}"
+                  for tag in "${tags[@]}"; do
+                      if [ "${tag%:*}" != "$image" ]; then
+                          echo "::error::Tags name more than one image ($image and ${tag%:*})."
+                          exit 1
+                      fi
+                  done
+                  # The digest of what was scanned: the layout's one entry.
+                  count="$(jq '.manifests | length' "$OCI_DIR/index.json")"
+                  digest="$(jq -r '.manifests[0].digest // ""' "$OCI_DIR/index.json")"
+                  if [ "$count" != "1" ] || ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                      echo "::error::Expected one sha256 digest in the OCI layout's index.json, found ${count} entries and '${digest}'."
+                      exit 1
+                  fi
+                  echo "🚚 crane push $OCI_DIR $first"
+                  crane push "$OCI_DIR" "$first"
                   echo "digest=$digest" >> "$GITHUB_OUTPUT"
-                  echo "✅ Pushed $pushed tag(s). Digest: $digest"
+                  # Read the digest back without going through a tag.
+                  if [ "$(crane digest "${image}@${digest}")" != "$digest" ]; then
+                      echo "::error::${image}@${digest} is not in the registry after the push."
+                      exit 1
+                  fi
+                  for tag in "${tags[@]:1}"; do
+                      echo "🏷️ crane tag ${image}@${digest} ${tag##*:}"
+                      crane tag "${image}@${digest}" "${tag##*:}"
+                  done
+                  bad=0
+                  for tag in "${tags[@]}"; do
+                      got="$(crane digest "$tag")"
+                      if [ "$got" = "$digest" ]; then continue; fi
+                      if [ "${tag##*:}" = "latest" ]; then
+                          echo "::warning::${tag} now points at ${got}, not at ${digest}. Another run may have moved it since this push."
+                      else
+                          echo "::error::${tag} does not point at ${digest} (it points at ${got})."
+                          bad=1
+                      fi
+                  done
+                  if [ "$bad" != "0" ]; then exit 1; fi
+                  echo "✅ Pushed ${#tags[@]} tag(s). Digest: $digest"
 
             # ── Branch 2: scan disabled — single build+push (unchanged) ──
             - name: Build and push Docker image

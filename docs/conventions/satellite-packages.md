@@ -63,7 +63,7 @@ The publish jobs do not run against the repo checkout. `build-and-test` runs `np
 
 1. The carve runs during the build and populates `dist-packages/<name>/`, each a complete publishable package with the version stamped to core.
 2. `build-and-test` includes `dist-packages/` in the uploaded artifact (no-op when the directory is absent).
-3. The satellite jobs download the same artifact and publish each `dist-packages/<name>/` directory.
+3. The satellite jobs download the same artifact and publish each `dist-packages/<name>/` directory. The `.tgz` on a satellite's release page is packed from the same directory, also with npm.
 
 This guarantees satellites are slices of the **tested** build output at the same commit, never a separate rebuild.
 
@@ -83,6 +83,8 @@ Satellites reuse the core's auth and registry wiring verbatim:
 - **npm** — same `NPM_TOKEN` / OIDC trusted-publisher path as core. Token absent ⇒ OIDC ⇒ provenance, matching core automatically.
 - **GitHub Packages** — same `--access` (derived from repo visibility) and `GITHUB_TOKEN`.
 - **dist-tag / channel** — satellites inherit the core's dist-tag. There is no separate prerelease/beta channel for satellites.
+
+A package gets one provenance file on the release, never two. npm's own proof is used when npm has one: `security/provenance.yml` (`reusable-provenance.yml`) attaches it, and the `provenance` job of the publish template (`reusable-attest.yml`) leaves such a package alone and signs only the packages npm has no proof for. The attached files are npm's provenance for each package: the core release `vX.Y.Z` gets one file per package, and a satellite's own release (`@scope/name@X.Y.Z`) gets that satellite's file when `extra_packages` lists it as a JSON array of `{name, dir}` objects. Satellites given as globs get no file. A repo on npm needs `security/provenance.yml` to get npm's file on the release; without it the release has no file for a package npm signed. The release is the memory: a package that already has a file there (or is named in an existing `multiple.intoto.jsonl`) is not signed again, and a file that names it with another digest is left for a person to replace.
 
 For provenance to validate, each satellite `package.json` **must** set `repository` (with `repository.directory`) pointing at the core repo. This also links the GitHub Packages entry to the repo.
 

@@ -46,11 +46,14 @@ inputs:
     default: "package-contents"
 
 outputs:
+  tarball:
+    description: "Absolute path of a tarball packed from the package directory just before publishing, set by the match step only when the registry's dist.integrity for the published version equals that file's sha512 (empty for a dry run, a failed publish, a failed pack or lookup, or a registry copy that differs)"
+    value: ${{ steps.match.outputs.tarball }}
   published:
     description: "Whether the package was successfully published"
     value: ${{ steps.publish.outputs.published }}
   error-type:
-    description: "Type of error if publish failed (version-conflict, auth-error, network-error, unknown)"
+    description: "Type of error if publish failed (version-conflict, missing-tag, auth-error, network-error, unknown)"
     value: ${{ steps.publish.outputs.error-type }}
   error-message:
     description: "Detailed error message"
@@ -90,6 +93,19 @@ runs:
         # an unprivileged job could have written is restored here.
         package-manager-cache: "false"
 
+    # Packed before the publish, from the same folder, so nothing the publish
+    # does can change the file. A problem here warns and never fails the job.
+    - name: Pack ${{ inputs.package-name }} for signing
+      id: pack
+      if: ${{ inputs.dry-run != 'true' }}
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.package-dir }}
+      env:
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        PACKAGE_VERSION: ${{ inputs.version }}
+      run: node "${{ github.action_path }}/pack.mjs"
+
     - name: Publish to ${{ inputs.registry-name }}
       id: publish
       shell: bash
@@ -103,3 +119,21 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
         AUTH_TOKEN: ${{ inputs.auth-token }}
       run: node "${{ github.action_path }}/publish.mjs"
+
+    # After the publish has written its outputs: compare the packed file with
+    # the registry's digest and hand it on. It has its own time limit inside
+    # the script (composite steps take no timeout-minutes), and a problem here
+    # warns and never fails the job.
+    - name: Match the packed file with the registry's copy
+      id: match
+      if: ${{ steps.publish.outputs.published == 'true' && inputs.dry-run != 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        PACKED_FILE: ${{ steps.pack.outputs.file }}
+        PACK_OUTCOME: ${{ steps.pack.outcome }}
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        PACKAGE_VERSION: ${{ inputs.version }}
+        REGISTRY_URL: ${{ inputs.registry-url }}
+        AUTH_TOKEN: ${{ inputs.auth-token }}
+      run: node "${{ github.action_path }}/match.mjs"

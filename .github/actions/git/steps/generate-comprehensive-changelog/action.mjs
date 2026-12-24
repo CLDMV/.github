@@ -5,7 +5,7 @@ import { getHumanContributors, isBotAuthor } from "../../../common/utilities/bot
 import { categorizeCommits } from "../get-commit-range/action.mjs";
 import { filterBotCommits, isDependencyUpdate } from "../../../common/utilities/bot-detection.mjs";
 import { api } from "../../../github/api/_api/core.mjs";
-import { pinRelativeLinks } from "../../../github/utilities/release-notes.mjs";
+import { contributorHandles, neutralizeMentionsOutsideCode, pinRelativeLinks } from "../../../github/utilities/release-notes.mjs";
 
 // Get inputs from environment.
 // COMMITS_FILE is preferred over COMMITS_INPUT to avoid "Argument list too long" errors
@@ -208,93 +208,16 @@ function stripInternalContributorLines(content) {
 }
 
 /**
- * Neutralize JSDoc-style @tags so markdown doesn't treat them as GitHub mentions.
+ * Wrap stray `@name` mentions in a code span so GitHub doesn't ping accounts
+ * that only appear in the notes (JSDoc tags such as `@param`, package names).
+ * The Contributors block's handles stay live. GitHub's Markdown API says what is
+ * code; without it the line-based scanner runs.
  * @param {string} content - Markdown content.
- * @returns {string} Content with JSDoc tags escaped.
+ * @param {string} [token] - GitHub token for the Markdown API.
+ * @returns {Promise<string>} Content with prose mentions in code spans.
  */
-function neutralizeJsdocTagMentions(content) {
-	if (!content) {
-		return "";
-	}
-
-	const jsdocTags = [
-		"abstract",
-		"access",
-		"alias",
-		"async",
-		"augments",
-		"author",
-		"borrows",
-		"callback",
-		"class",
-		"classdesc",
-		"constant",
-		"constructs",
-		"default",
-		"deprecated",
-		"description",
-		"enum",
-		"event",
-		"example",
-		"exports",
-		"extends",
-		"external",
-		"file",
-		"fires",
-		"function",
-		"generator",
-		"global",
-		"hideconstructor",
-		"ignore",
-		"implements",
-		"inheritdoc",
-		"inner",
-		"instance",
-		"interface",
-		"kind",
-		"lends",
-		"license",
-		"listens",
-		"member",
-		"memberof",
-		"mixes",
-		"mixin",
-		"module",
-		"name",
-		"namespace",
-		"override",
-		"package",
-		"param",
-		"private",
-		"property",
-		"protected",
-		"public",
-		"readonly",
-		"returns",
-		"return",
-		"see",
-		"since",
-		"static",
-		"summary",
-		"template",
-		"this",
-		"throws",
-		"todo",
-		"tutorial",
-		"type",
-		"typedef",
-		"variation",
-		"version",
-		"yields",
-		"yield",
-		"internal"
-	];
-
-	// Only a tag that isn't escaped yet: one with no backslash before it, or an
-	// even number (those escape each other). A release PR body that was escaped
-	// once becomes the release commit's message and comes through here again.
-	const tagPattern = new RegExp(`(?<=(?<!\\\\)(?:\\\\\\\\)*)@(${jsdocTags.join("|")})(?=$|[\\s.,;:!?()[\\]{}])`, "gi");
-	return content.replace(tagPattern, "\\@$1");
+async function neutralizeNotes(content, token) {
+	return neutralizeMentionsOutsideCode(content, contributorHandles(content), { token });
 }
 
 /**
@@ -1181,7 +1104,7 @@ async function generateComprehensiveChangelog(
 				}
 
 				console.log(`📝 Using current commit message: ${subject}`);
-				return neutralizeJsdocTagMentions(stripInternalContributorLines(releaseNotes));
+				return await neutralizeNotes(stripInternalContributorLines(releaseNotes), token);
 			}
 		} catch (error) {
 			console.log(`⚠️ Failed to get current commit message: ${error.message}`);
@@ -1230,7 +1153,7 @@ async function generateComprehensiveChangelog(
 			const recoveredBody = await recoverReleaseNotesFromPullBody(commit.subject, token);
 			if (recoveredBody) {
 				coAuthorsBlock = buildCoAuthorTrailers(commits, KNOWN_BOT);
-				return neutralizeJsdocTagMentions(stripInternalContributorLines(`${commit.subject}\n\n${recoveredBody}`));
+				return await neutralizeNotes(stripInternalContributorLines(`${commit.subject}\n\n${recoveredBody}`), token);
 			}
 		}
 
@@ -1242,7 +1165,7 @@ async function generateComprehensiveChangelog(
 		}
 
 		singleCommitChangelog = stripInternalContributorLines(singleCommitChangelog);
-		singleCommitChangelog = neutralizeJsdocTagMentions(singleCommitChangelog);
+		singleCommitChangelog = await neutralizeNotes(singleCommitChangelog, token);
 		const contributorDetails = await buildContributorMentionsDetails(commits, token, true, KNOWN_BOT);
 		coAuthorsBlock = buildCoAuthorTrailers(commits, KNOWN_BOT);
 		if (contributorDetails) {
@@ -1416,7 +1339,7 @@ async function generateComprehensiveChangelog(
 		changelog += contributorDetails + "\n";
 	}
 
-	return neutralizeJsdocTagMentions(changelog);
+	return await neutralizeNotes(changelog, token);
 }
 
 // Main logic - only run if this script is executed directly
@@ -1472,5 +1395,5 @@ export {
 	findVersionChangelogFile,
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
-	neutralizeJsdocTagMentions
+	neutralizeNotes
 };

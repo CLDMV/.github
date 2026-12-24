@@ -1,5 +1,10 @@
 import { debugLog } from "../../../../common/common/core.mjs";
-import { stripReleaseSubject, stripCommitTrailers, neutralizeMentions, contributorHandles } from "../../../utilities/release-notes.mjs";
+import {
+	stripReleaseSubject,
+	stripCommitTrailers,
+	neutralizeMentionsOutsideCode,
+	contributorHandles
+} from "../../../utilities/release-notes.mjs";
 
 /**
  * Normalize arbitrary values to boolean.
@@ -43,15 +48,16 @@ function toBoolean(value, fallback = false) {
  * @param {string} body - Raw release body markdown.
  * @param {string} title - Release title/name.
  * @param {string} tagName - Release tag (used to derive the version).
- * @returns {string} Normalized release body.
+ * @param {string} [token] - GitHub token for the Markdown API.
+ * @returns {Promise<string>} Normalized release body.
  */
-function normalizeReleaseBody(body, title, tagName = "") {
+async function normalizeReleaseBody(body, title, tagName = "", token = "") {
 	if (!body) {
 		return "";
 	}
 	const version = String(tagName || title || "").replace(/^.*@(?=\d)/, "");
 	const cleaned = stripCommitTrailers(stripReleaseSubject(body, { name: title, version }));
-	return neutralizeMentions(cleaned, contributorHandles(cleaned));
+	return neutralizeMentionsOutsideCode(cleaned, contributorHandles(cleaned), { token });
 }
 
 /**
@@ -112,7 +118,7 @@ export async function run({ token, repo, tag_name, name, body, is_prerelease, is
 	)
 		? String(make_latest).trim().toLowerCase()
 		: undefined;
-	const finalBody = normalizeReleaseBody(body, name, tag_name);
+	const finalBody = await normalizeReleaseBody(body, name, tag_name, token);
 	// Satellite tags (@scope/name@version) contain "/" and "@"; encode the tag in
 	// URL path segments so the lookups below resolve. No-op for core v<version>.
 	const encTag = encodeURIComponent(tag_name);

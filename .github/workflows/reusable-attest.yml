@@ -1,0 +1,775 @@
+#
+# @Project: workflows
+# @Filename: /reusable-attest.yml
+# @Date: 2026-12-22 00:00:00 -08:00 (1797926400)
+# @Author: Nate Corcoran <CLDMV>
+# @Email: <Shinrai@users.noreply.github.com>
+# @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+#
+
+# Reusable: sign build provenance for the tarballs a publish run uploaded
+# (issue #750). Called by a second job in the caller's publish.yml, in the same
+# run, after the publish job:
+#
+#     provenance:
+#         needs: publish-package
+#         if: <public repo, real publish: not a dry run, not a prerelease>
+#         permissions:
+#             id-token: write # signing identity
+#             attestations: write # store the signed provenance on GitHub
+#             contents: write # attach it to the release
+#         uses: CLDMV/.github/.github/workflows/reusable-attest.yml@v4
+#         with:
+#             version: ${{ needs.publish-package.outputs.version }}
+#             publish_to_npm: ${{ needs.publish-package.outputs.npm-enabled }}
+#
+# The publish jobs keep a tarball as a run artifact only when its sha512 equals
+# the dist.integrity the registry reports for the published version. The core
+# package's artifacts are named published-npm / published-ghp and a satellite's
+# published-npm-<asset> / published-ghp-<asset> (reusable-publishing.yml). This
+# workflow signs those files, so the digest in the provenance is the digest of
+# what the registry serves. Nothing is packed again here.
+#
+# npm's own proof comes first. `npm publish --provenance` makes signed
+# provenance for the file npm serves, and reusable-provenance.yml attaches that
+# to the release. So this workflow signs only what npm has no proof for, and
+# never makes a second proof for a package. Before signing, each tarball is
+# looked up once per name@version on https://registry.npmjs.org/<name>/<version>
+# (name and version are read from the tarball's package.json):
+#   - listed with SLSA provenance: npm's proof is used, the tarball is left out.
+#     With npm publishing off for this run and other bytes on npm, the version
+#     document's repository decides: this repository (any spelling: git+, ssh,
+#     .git, case) means it is our own package, rebuilt, so npm's proof counts;
+#     another repository means a stranger's package and ours is signed; no
+#     repository field means nothing is signed and there is a warning.
+#   - listed without provenance: signed here.
+#   - not listed: signed here when npm publishing is off for this run; with it
+#     on (or unknown) the tarball is left out with a warning, since the publish
+#     to npm failed or is late and a re-run settles it.
+#   - anything else (5xx, timeout, unreadable) after a few short tries: left
+#     out with a warning. Never sign on doubt.
+# Then the release is asked, with plain requests to
+# https://github.com/<repo>/releases/download/v<version>/<file> (200 there, 404
+# not, anything else after a few tries is doubt: not signed):
+#   - `<tgz>.intoto.jsonl` already on it: the tarball is left out.
+#   - tarballs named in an existing multiple.intoto.jsonl: if at most one
+#     tarball is not covered by it, only that one is signed, into a file of its
+#     own; if two or more are not covered, those and every covered one are
+#     signed together, so the new multiple.intoto.jsonl that replaces the old
+#     one still names every package. If the old file names something this run
+#     can't sign again, none of them is signed and the warning names it.
+#   - A file counts as covering a package only when its subject's sha256 is
+#     the tarball's (sha512 for npm's file). One that names the package with
+#     another digest is wrong: nothing is signed for it and the warning says it
+#     has to be replaced by hand. One that can't be read is doubt.
+# A run that published no package gets a notice that says so, not a warning.
+# The tarballs are set aside first and put back only when cleared, and the
+# choice of tarballs and the signing run only when this step succeeded, so a
+# failed or killed step leaves nothing to sign. A private repo skips the job.
+# The job is part of the standard publish.yml template. In a repo on npm the
+# file for npm's packages comes from security/provenance.yml
+# (reusable-provenance.yml); without that caller the release gets no file for
+# them.
+#
+# Two jobs, and neither checks out or runs repo code:
+#   sign   - id-token + attestations only; downloads the tarballs, signs them
+#            with one attestation, hands the bundle on as an artifact.
+#   upload - contents: write only; attaches the bundle to release v<version>.
+#
+# Provenance is best effort: a failing step doesn't fail the run. It shows up
+# as a ::warning:: and a job summary saying what is missing and why. (A job
+# that calls a reusable workflow cannot carry continue-on-error, so the steps
+# inside do.) A lost runner or a job timeout can still fail the run.
+#
+# Public repositories only: the signature lands in the public transparency
+# log. The job conditions repeat the caller's guard.
+#
+# Prerequisite: this file has to exist at @v4 before a caller names it.
+name: 🔏 Provenance (v4 reusable)
+
+on:
+    workflow_call:
+        inputs:
+            version:
+                description: "Version that was published (for example 1.2.3, no leading v). The provenance is attached to the release v<version>."
+                required: true
+                type: string
+            dry_run:
+                description: "Dry run: nothing was published, so nothing is signed."
+                required: false
+                type: boolean
+                default: false
+            is_prerelease:
+                description: "Prerelease: not signed."
+                required: false
+                type: boolean
+                default: false
+            publish_to_npm:
+                description: "Whether this run was asked to publish to npm (pass the publish workflow's npm-enabled output). Empty = unknown, treated as true. Only matters when npm has no such version: with npm publishing off the package is signed here, otherwise it is left to npm."
+                required: false
+                type: string
+                default: ""
+            runs_on:
+                description: "Runner label. Must be a Linux/GNU runner (the jobs assume bash, curl, jq, tar and sha256sum). Empty = auto: the caller's RUNS_ON_DEFAULT Actions variable, else cldmv-runners for private CLDMV repos, else ubuntu-latest."
+                required: false
+                type: string
+                default: ""
+
+permissions:
+    contents: read
+
+jobs:
+    sign:
+        name: "🔏 Sign the published tarballs"
+        timeout-minutes: 10
+        if: ${{ inputs.dry_run != true && inputs.dry_run != 'true' && inputs.is_prerelease != true && inputs.is_prerelease != 'true' && github.event.repository.visibility == 'public' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            id-token: write # signing identity
+            attestations: write # store the signed provenance on GitHub
+        outputs:
+            signed: ${{ steps.report.outputs.signed }}
+        steps:
+            - name: Check the version
+              id: check
+              shell: bash
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+                    echo "ok=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "ok=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            # download-artifact reads this run's own artifacts with the run's
+            # artifact token, so no actions: read is needed. A pattern that
+            # matches nothing is not an error. One match lands flat in the
+            # path, several land in one folder each.
+            - name: Download the published tarballs
+              id: download
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  pattern: published-*
+                  path: ${{ runner.temp }}/published
+
+            # Packages npm has its own provenance for are not signed here: their
+            # tarballs are set aside, and only the ones this workflow is meant to
+            # sign are put back. Whatever goes wrong, nothing is put back, so
+            # nothing is signed on doubt. See the header for the rules.
+            - name: Leave out what npm has provenance for
+              id: npmcheck
+              if: steps.download.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 6
+              shell: bash
+              env:
+                  PUBLISH_TO_NPM: ${{ inputs.publish_to_npm }}
+                  VERSION: ${{ inputs.version }}
+                  REPO: ${{ github.repository }}
+              run: |
+                  set -uo pipefail
+                  shopt -s nullglob
+                  registry="https://registry.npmjs.org"
+                  github="https://github.com"
+                  tries=3
+                  pause=2
+                  limit=10
+                  total=150
+                  pub="${RUNNER_TEMP}/published"
+                  held="${RUNNER_TEMP}/published-held"
+                  work="${RUNNER_TEMP}/npm-check"
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  name_re='^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$'
+                  version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+                  npm_off=false
+                  if [ "${PUBLISH_TO_NPM:-}" = "false" ]; then npm_off=true; fi
+                  release_url="${github}/${REPO}/releases/download/v${VERSION//+/%2B}"
+                  rm -rf "$held" "$work"
+                  mkdir -p "$held" "$work" || exit 1
+                  # Everything is set aside first; only a tarball that is cleared is moved back.
+                  # A move that fails ends the step, which leaves it failed: nothing is signed.
+                  artifacts=("$pub"/*)
+                  rels=()
+                  for f in "$pub"/*.tgz "$pub"/*/*.tgz; do
+                    rel="${f#"$pub"/}"
+                    mkdir -p "$held/$(dirname "$rel")" || exit 1
+                    mv -- "$f" "$held/$rel" || exit 1
+                    rels+=("$rel")
+                  done
+                  used=()
+                  covered=()
+                  dropped=0
+                  kept=0
+                  end=$((SECONDS + total))
+                  warn() {
+                    echo "::warning::provenance: $1"
+                    { echo "### 🔏 Provenance: not signed here"; echo; echo "$1"; } >> "$summary"
+                  }
+                  drop() {
+                    warn "$1"
+                    dropped=$((dropped + 1))
+                  }
+                  keep() {
+                    mkdir -p "$pub/$(dirname "$1")" || exit 1
+                    mv -- "$held/$1" "$pub/$1" || exit 1
+                    kept=$((kept + 1))
+                  }
+
+                  # One lookup per name@version, whatever number of tarballs carry it (the npm
+                  # and the GitHub Packages tarball of a package share it). Sets code and doc.
+                  declare -A look_code=() look_doc=()
+                  looks=0
+                  lookup() {
+                    local key="$1@$2" enc="${1//\//%2f}" n=0
+                    if [ -n "${look_code[$key]+x}" ]; then
+                      code="${look_code[$key]}"
+                      doc="${look_doc[$key]}"
+                      return
+                    fi
+                    looks=$((looks + 1))
+                    doc="${work}/doc-${looks}.json"
+                    code=""
+                    while :; do
+                      n=$((n + 1))
+                      code="$(curl -sS --max-time "$limit" -o "$doc" -w '%{http_code}' "${registry}/${enc}/${2//+/%2B}" 2>/dev/null || true)"
+                      if [ "$code" = "404" ]; then break; fi
+                      if [ "$code" = "200" ] && jq -e --arg v "$2" '.version == $v' "$doc" >/dev/null 2>&1; then break; fi
+                      if [ "$n" -ge "$tries" ] || [ "$SECONDS" -ge "$end" ]; then break; fi
+                      sleep "$pause"
+                    done
+                    look_code[$key]="$code"
+                    look_doc[$key]="$doc"
+                  }
+
+                  # A repository field in the shapes npm accepts, reduced to host/owner/repo.
+                  repo_of() {
+                    local r
+                    r="$(jq -r '.repository | if type == "string" then . elif type == "object" then (.url // "") else "" end' "$1" 2>/dev/null || true)"
+                    r="${r,,}"
+                    r="${r#git+}"
+                    r="${r#github:}"
+                    r="${r#ssh://}"
+                    r="${r#git://}"
+                    r="${r#https://}"
+                    r="${r#http://}"
+                    r="${r#git@}"
+                    r="${r#www.}"
+                    case "$r" in
+                      *:*) if [[ "${r%%:*}" != */* ]]; then r="${r%%:*}/${r#*:}"; fi ;;
+                    esac
+                    r="${r%%#*}"
+                    r="${r%/}"
+                    r="${r%.git}"
+                    if [[ "$r" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]]; then r="github.com/${r}"; fi
+                    printf '%s' "$r"
+                  }
+
+                  cand=()
+                  cand_pkg=()
+                  cand_file=()
+                  cand_rel=()
+                  cand_name=()
+                  cand_version=()
+                  for rel in "${rels[@]+"${rels[@]}"}"; do
+                    f="$held/$rel"
+                    file="${rel##*/}"
+                    meta="$(tar -xzOf "$f" package/package.json 2>/dev/null || true)"
+                    name="$(printf '%s' "$meta" | jq -r '.name | strings' 2>/dev/null || true)"
+                    version="$(printf '%s' "$meta" | jq -r '.version | strings' 2>/dev/null || true)"
+                    if [[ ! "$name" =~ $name_re ]] || [[ ! "$version" =~ $version_re ]]; then
+                      drop "${file}: the package name or version could not be read from the tarball, so it is not signed."
+                      continue
+                    fi
+                    pkg="${name}@${version}"
+                    lookup "$name" "$version"
+                    state="doubt"
+                    if [ "$code" = "404" ]; then
+                      state="absent"
+                    elif [ "$code" = "200" ] && jq -e --arg v "$version" '.version == $v' "$doc" >/dev/null 2>&1; then
+                      if jq -e '.dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"' "$doc" >/dev/null 2>&1; then
+                        state="proof"
+                      else
+                        state="listed"
+                      fi
+                    fi
+                    take=false
+                    case "$state" in
+                      proof)
+                        take=false
+                        if [ "$npm_off" = "true" ]; then
+                          # With publishing to npm off, npm's file may still be this package,
+                          # rebuilt (a manual run after a publish elsewhere failed). It is ours
+                          # when its bytes are, or when the version names this repository.
+                          # Another repository: someone else's package, ours is signed. No
+                          # repository field: not known, nothing is signed.
+                          mine="$(jq -r '.dist.integrity // ""' "$doc")"
+                          want=""
+                          if [[ "$mine" =~ ^sha512-([A-Za-z0-9+/]+=*)$ ]]; then
+                            want="$(printf '%s' "${BASH_REMATCH[1]}" | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n')"
+                          fi
+                          got="$(sha512sum "$f" | cut -d' ' -f1)"
+                          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+                            repo="$(repo_of "$doc")"
+                            if [ -z "$repo" ]; then
+                              drop "${pkg}: npm has this version with provenance but other bytes, and its package.json names no repository, so it can't be told whether it is this repo's. Nothing is signed for it here."
+                              continue
+                            fi
+                            if [ "$repo" != "github.com/${REPO,,}" ]; then take=true; fi
+                          fi
+                        fi
+                        if [ "$take" != "true" ]; then used+=("$pkg"); fi
+                        ;;
+                      listed)
+                        take=true
+                        ;;
+                      absent)
+                        if [ "$npm_off" = "true" ]; then
+                          take=true
+                        else
+                          drop "${pkg}: npm doesn't list this version (the publish to npm failed or is late), so it is not signed here. Re-running the publish job settles it."
+                        fi
+                        ;;
+                      *)
+                        drop "${pkg}: npm could not be asked (HTTP ${code:-none}), so this package has no provenance file from this job."
+                        ;;
+                    esac
+                    if [ "$take" = "true" ]; then
+                      cand+=("${#cand_pkg[@]}")
+                      cand_pkg+=("$pkg")
+                      cand_rel+=("$rel")
+                      cand_file+=("$file")
+                      cand_name+=("$name")
+                      cand_version+=("$version")
+                    fi
+                  done
+
+                  # The release is the memory: a package that already has provenance on it is not
+                  # signed again. A file counts only when its subject's sha256 is this tarball's
+                  # (sha512 for npm's file). A file that names the package with another digest is
+                  # wrong and is left for a person to replace. Subject names of the old workflow's
+                  # files start with ./, which is ignored. Everything below counts packages: the
+                  # npm and the GitHub Packages tarball of one package are one package, and the
+                  # package is covered when any of its tarballs is.
+                  fetch() {
+                    local n=0
+                    fcode=""
+                    while :; do
+                      n=$((n + 1))
+                      fcode="$(curl -sSL --max-time "$limit" -o "$2" -w '%{http_code}' "${release_url}/$1" 2>/dev/null || true)"
+                      if [ "$fcode" = "200" ] || [ "$fcode" = "404" ]; then break; fi
+                      if [ "$n" -ge "$tries" ] || [ "$SECONDS" -ge "$end" ]; then break; fi
+                      sleep "$pause"
+                    done
+                  }
+                  # The subjects of a bundle, one per line: name (without a leading ./), sha256, sha512 ("-" when absent).
+                  subjects_of() {
+                    jq -r '(.dsseEnvelope.payload // empty) | @base64d | fromjson | .subject[]? | [(.name | ltrimstr("./")), (.digest.sha256 // "-"), (.digest.sha512 // "-")] | @tsv' "$1" 2>/dev/null
+                  }
+                  # judge <file> <tarball name> <package@version> <sha256> <sha512>: covered, wrong, none or unreadable.
+                  judge() {
+                    local out n a b named=false purl="${3/#@/%40}"
+                    out="$(subjects_of "$1")" || out=""
+                    if [ -z "$out" ]; then echo unreadable; return; fi
+                    while IFS=$'\t' read -r n a b; do
+                      if [ "$a" = "$4" ] || [ "$b" = "$5" ]; then echo covered; return; fi
+                      case "$n" in
+                        "$2" | "pkg:npm/${purl}" | "pkg:npm/${purl//+/%2B}") named=true ;;
+                      esac
+                    done <<< "$out"
+                    if [ "$named" = "true" ]; then echo wrong; else echo none; fi
+                  }
+                  pk_names=()
+                  declare -A pk_idx=()
+                  cand_s256=()
+                  cand_s512=()
+                  for i in "${cand[@]+"${cand[@]}"}"; do
+                    cand_s256[i]="$(sha256sum "$held/${cand_rel[$i]}" | cut -d' ' -f1)"
+                    cand_s512[i]="$(sha512sum "$held/${cand_rel[$i]}" | cut -d' ' -f1)"
+                    p="${cand_pkg[$i]}"
+                    if [ -z "${pk_idx[$p]+x}" ]; then
+                      pk_names+=("$p")
+                      pk_idx[$p]="$i"
+                    else
+                      pk_idx[$p]="${pk_idx[$p]} $i"
+                    fi
+                  done
+                  # judge_pkg <package@version> <file>: the best verdict over the package's tarballs.
+                  judge_pkg() {
+                    local i v best=none
+                    for i in ${pk_idx[$1]}; do
+                      v="$(judge "$2" "${cand_file[$i]}" "$1" "${cand_s256[$i]}" "${cand_s512[$i]}")"
+                      if [ "$v" = "covered" ]; then echo covered; return; fi
+                      if [ "$v" = "wrong" ]; then best=wrong; fi
+                      if [ "$v" = "unreadable" ] && [ "$best" = "none" ]; then best=unreadable; fi
+                    done
+                    echo "$best"
+                  }
+                  # The tarball select will sign for a package: the npm one, else the other.
+                  chosen_of() {
+                    local i
+                    for i in ${pk_idx[$1]}; do
+                      if [[ "${cand_rel[$i]}" != */* || "${cand_rel[$i]}" == published-npm* ]]; then echo "$i"; return; fi
+                    done
+                    echo "${pk_idx[$1]%% *}"
+                  }
+                  keep_pkg() {
+                    local i
+                    for i in ${pk_idx[$1]}; do keep "${cand_rel[$i]}"; done
+                  }
+                  left=()
+                  for p in "${pk_names[@]+"${pk_names[@]}"}"; do
+                    i0="${pk_idx[$p]%% *}"
+                    one="${cand_file[$i0]}.intoto.jsonl"
+                    fetch "$one" "${work}/one-${i0}.jsonl"
+                    case "$fcode" in
+                      404) left+=("$p") ;;
+                      200)
+                        verdict="$(judge_pkg "$p" "${work}/one-${i0}.jsonl")"
+                        case "$verdict" in
+                          covered)
+                            echo "::notice::provenance: ${p}: the release already has ${one}; not signed again."
+                            covered+=("$p")
+                            ;;
+                          unreadable) drop "${p}: ${one} is on the release but can't be read, so nothing is signed for it here." ;;
+                          *) drop "${p}: ${one} is on the release but doesn't match this tarball. It has to be replaced by hand; nothing is signed for it here." ;;
+                        esac
+                        ;;
+                      *) drop "${p}: the release could not be asked about ${one} (HTTP ${fcode:-none}), so nothing is signed for it here." ;;
+                    esac
+                  done
+                  # multiple.intoto.jsonl names several tarballs. A new one replaces it, so when two
+                  # or more packages are not covered by it, those and every covered one are signed
+                  # together and the new file still names them all. When at most one package is not
+                  # covered, only that one is signed, into a file of its own. A replacement may not
+                  # lose a subject: every subject of the old file (name and digest) has to be in
+                  # the new set, or nothing is signed and the warning names what would be lost.
+                  free=()
+                  covm=()
+                  multi=false
+                  if [ "${#left[@]}" -gt 0 ]; then
+                    fetch "multiple.intoto.jsonl" "${work}/multiple.jsonl"
+                    case "$fcode" in
+                      404) free=("${left[@]}") ;;
+                      200)
+                        multi=true
+                        for p in "${left[@]}"; do
+                          verdict="$(judge_pkg "$p" "${work}/multiple.jsonl")"
+                          case "$verdict" in
+                            covered) covm+=("$p") ;;
+                            none) free+=("$p") ;;
+                            unreadable) drop "${p}: multiple.intoto.jsonl is on the release but can't be read, so nothing is signed for it here." ;;
+                            *) drop "${p}: multiple.intoto.jsonl is on the release but doesn't match this tarball. It has to be replaced by hand; nothing is signed for it here." ;;
+                          esac
+                        done
+                        ;;
+                      *)
+                        for p in "${left[@]}"; do
+                          drop "${p}: the release could not be asked about multiple.intoto.jsonl (HTTP ${fcode:-none}), so nothing is signed for it here."
+                        done
+                        ;;
+                    esac
+                  fi
+                  if [ "${#free[@]}" -ge 2 ] && [ "$multi" = "true" ]; then
+                    lost=()
+                    while IFS=$'\t' read -r n a b; do
+                      [ -n "$n" ] || continue
+                      found=false
+                      for p in "${free[@]}" "${covm[@]+"${covm[@]}"}"; do
+                        c="$(chosen_of "$p")"
+                        if [ "$n" = "${cand_file[$c]}" ] && { [ "$a" = "${cand_s256[$c]}" ] || [ "$b" = "${cand_s512[$c]}" ]; }; then found=true; fi
+                      done
+                      if [ "$found" != "true" ]; then lost+=("$n"); fi
+                    done < <(subjects_of "${work}/multiple.jsonl")
+                    if [ "${#lost[@]}" -gt 0 ]; then
+                      names="$(printf '%s\n' "${lost[@]}" | sort -u | paste -sd' ' -)"
+                      warn "multiple.intoto.jsonl on the release names ${names}, which this run can't sign again. Replacing the file would lose that proof, so nothing is signed for $(printf '%s\n' "${free[@]}" | paste -sd' ' -)."
+                      dropped=$((dropped + ${#free[@]}))
+                      free=()
+                      covm=()
+                    fi
+                  fi
+                  if [ "${#free[@]}" -ge 2 ]; then
+                    for p in "${free[@]}" "${covm[@]+"${covm[@]}"}"; do keep_pkg "$p"; done
+                  else
+                    for p in "${free[@]+"${free[@]}"}"; do keep_pkg "$p"; done
+                    for p in "${covm[@]+"${covm[@]}"}"; do
+                      echo "::notice::provenance: ${p}: the release already has multiple.intoto.jsonl for it; not signed again."
+                      covered+=("$p")
+                    done
+                  fi
+
+                  used_text=""
+                  if [ "${#used[@]}" -gt 0 ]; then
+                    used_text="$(printf '%s\n' "${used[@]}" | sort -u | paste -sd' ' -)"
+                    echo "::notice::provenance: npm's own provenance is used for ${used_text}."
+                    { echo "### 🔏 Provenance: npm's own"; echo; echo "npm's own provenance is used for ${used_text}; nothing is signed here for it. The provenance workflow attaches it to the release."; } >> "$summary"
+                  fi
+                  covered_text=""
+                  if [ "${#covered[@]}" -gt 0 ]; then
+                    covered_text="$(printf '%s\n' "${covered[@]}" | sort -u | paste -sd' ' -)"
+                    { echo "### 🔏 Provenance: already on the release"; echo; echo "The release already has provenance for ${covered_text}; nothing is signed again for it."; } >> "$summary"
+                  fi
+                  if [ "${#artifacts[@]}" -eq 0 ]; then
+                    echo "::notice::provenance: this run published no package, so there is nothing to sign."
+                    { echo "### 🔏 Provenance: nothing to sign"; echo; echo "This run published no package."; } >> "$summary"
+                  fi
+                  {
+                    echo "used=${used_text}"
+                    echo "covered=${covered_text}"
+                    echo "dropped=${dropped}"
+                    echo "kept=${kept}"
+                    echo "artifacts=${#artifacts[@]}"
+                  } >> "$GITHUB_OUTPUT"
+
+            # npm's tarball is signed; the GitHub Packages one only when there is
+            # no npm one. Both were packed from the same folder, so when both
+            # exist and differ the summary says so.
+            - name: Choose the tarballs to sign
+              id: select
+              if: steps.download.outcome == 'success' && steps.npmcheck.outcome == 'success'
+              continue-on-error: true
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  shopt -s nullglob
+                  base="${RUNNER_TEMP}/published"
+                  subjects="${RUNNER_TEMP}/attest-subjects"
+                  notes="${RUNNER_TEMP}/attest-notes.txt"
+                  rm -rf "$subjects"
+                  mkdir -p "$subjects"
+                  : > "$notes"
+                  declare -A npm_files=() ghp_files=() flat_files=()
+                  # With several artifacts each lands in a folder named after it
+                  # (published-npm for core, published-npm-<asset> for a
+                  # satellite); a single artifact lands flat in the path.
+                  for f in "$base"/published-npm/*.tgz "$base"/published-npm-*/*.tgz; do npm_files["${f##*/}"]="$f"; done
+                  for f in "$base"/published-ghp/*.tgz "$base"/published-ghp-*/*.tgz; do ghp_files["${f##*/}"]="$f"; done
+                  for f in "$base"/*.tgz; do flat_files["${f##*/}"]="$f"; done
+                  chosen=()
+                  choose() {
+                    cp -- "$2" "$subjects/$1"
+                    chosen+=("$1")
+                  }
+                  for name in "${!npm_files[@]}"; do
+                    choose "$name" "${npm_files[$name]}"
+                    if [ -n "${ghp_files[$name]:-}" ]; then
+                      a=$(sha256sum "${npm_files[$name]}" | cut -d' ' -f1)
+                      b=$(sha256sum "${ghp_files[$name]}" | cut -d' ' -f1)
+                      if [ "$a" != "$b" ]; then
+                        echo "The npm and GitHub Packages tarballs for $name differ (npm $a, GitHub Packages $b). The npm one is signed." >> "$notes"
+                      fi
+                    fi
+                  done
+                  for name in "${!ghp_files[@]}"; do
+                    if [ -z "${npm_files[$name]:-}" ]; then choose "$name" "${ghp_files[$name]}"; fi
+                  done
+                  for name in "${!flat_files[@]}"; do
+                    if [ -z "${npm_files[$name]:-}" ] && [ -z "${ghp_files[$name]:-}" ]; then choose "$name" "${flat_files[$name]}"; fi
+                  done
+                  count=${#chosen[@]}
+                  names=""
+                  if [ "$count" -gt 0 ]; then names=$(printf '%s\n' "${chosen[@]}" | sort | paste -sd' ' -); fi
+                  echo "count=$count" >> "$GITHUB_OUTPUT"
+                  echo "names=$names" >> "$GITHUB_OUTPUT"
+                  echo "Tarballs to sign: ${names:-none}"
+
+            # One attestation covers every tarball. The public signing service
+            # is chosen from github.event.repository.visibility.
+            - name: Sign the tarballs
+              id: attest
+              if: steps.check.outputs.ok == 'true' && steps.select.outputs.count != '' && steps.select.outputs.count != '0'
+              continue-on-error: true
+              uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+              with:
+                  subject-path: ${{ runner.temp }}/attest-subjects/*.tgz
+
+            - name: Name the provenance file
+              id: bundle
+              if: steps.attest.outcome == 'success'
+              continue-on-error: true
+              shell: bash
+              env:
+                  BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+                  NAMES: ${{ steps.select.outputs.names }}
+                  COUNT: ${{ steps.select.outputs.count }}
+              run: |
+                  set -euo pipefail
+                  out="${RUNNER_TEMP}/attest-out"
+                  rm -rf "$out"
+                  mkdir -p "$out"
+                  if [ "$COUNT" = "1" ]; then
+                    file="${NAMES}.intoto.jsonl"
+                  else
+                    file="multiple.intoto.jsonl"
+                  fi
+                  [ -s "$BUNDLE_PATH" ]
+                  cp -- "$BUNDLE_PATH" "$out/$file"
+                  echo "file=$out/$file" >> "$GITHUB_OUTPUT"
+
+            - name: Hand the provenance file to the upload job
+              id: handoff
+              if: steps.bundle.outcome == 'success'
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: attest-bundle
+                  path: ${{ steps.bundle.outputs.file }}
+                  retention-days: 1
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Report
+              id: report
+              if: always()
+              shell: bash
+              env:
+                  VERSION_OK: ${{ steps.check.outputs.ok }}
+                  DOWNLOAD: ${{ steps.download.outcome }}
+                  SELECT: ${{ steps.select.outcome }}
+                  COUNT: ${{ steps.select.outputs.count }}
+                  ATTEST: ${{ steps.attest.outcome }}
+                  BUNDLE: ${{ steps.bundle.outcome }}
+                  HANDOFF: ${{ steps.handoff.outcome }}
+                  FILE: ${{ steps.bundle.outputs.file }}
+                  REPO: ${{ github.repository }}
+                  NPMCHECK: ${{ steps.npmcheck.outcome }}
+                  NPM_USED: ${{ steps.npmcheck.outputs.used }}
+                  NPM_DROPPED: ${{ steps.npmcheck.outputs.dropped }}
+                  NPM_COVERED: ${{ steps.npmcheck.outputs.covered }}
+                  NPM_ARTIFACTS: ${{ steps.npmcheck.outputs.artifacts }}
+              run: |
+                  set -uo pipefail
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  notes="${RUNNER_TEMP}/attest-notes.txt"
+                  subjects="${RUNNER_TEMP}/attest-subjects"
+                  say() {
+                    echo "::warning::$2"
+                    {
+                      echo "### 🔏 Provenance: $1"
+                      echo
+                      echo "$2"
+                    } >> "$summary"
+                    echo "signed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  }
+                  unsigned() { say "this release is unsigned" "This release is unsigned: $1"; }
+                  if [ "$DOWNLOAD" != "success" ]; then unsigned "the published tarballs could not be downloaded."; fi
+                  if [ "${NPMCHECK:-success}" != "success" ] && [ "${NPMCHECK:-success}" != "skipped" ]; then
+                    unsigned "the packages could not be checked against npm and the release, so nothing is signed."
+                  fi
+                  if [ "$SELECT" != "success" ]; then unsigned "the tarballs could not be listed."; fi
+                  if [ "${COUNT:-0}" = "0" ] && [ "${NPM_ARTIFACTS:-}" = "0" ]; then
+                    # The run published no package. The step before said so.
+                    echo "signed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  if [ "${COUNT:-0}" = "0" ] && { [ -n "${NPM_USED:-}" ] || [ -n "${NPM_COVERED:-}" ] || [ "${NPM_DROPPED:-0}" != "0" ]; }; then
+                    # Nothing is left to sign because npm or the release already has the
+                    # provenance (or could not be asked). The step before has said which.
+                    echo "signed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  if [ "${COUNT:-0}" = "0" ]; then
+                    say "no tarball" "No tarball was handed over for signing. If this run published a package, it is unsigned; the publish job's log says why."
+                  fi
+                  if [ "$VERSION_OK" != "true" ]; then unsigned "the version passed to the workflow is not a plain version number."; fi
+                  if [ "$ATTEST" != "success" ]; then unsigned "signing failed."; fi
+                  if [ "$BUNDLE" != "success" ]; then
+                    say "signed, file not on the release" "The provenance is signed and stored on GitHub, but its file could not be written, so it is not on the release."
+                  fi
+                  if [ "$HANDOFF" != "success" ]; then
+                    say "signed, file not on the release" "The provenance is signed and stored on GitHub, but its file could not be handed to the upload job, so it is not on the release."
+                  fi
+                  {
+                    echo "### 🔏 Provenance signed"
+                    echo
+                    echo "File: \`${FILE##*/}\`"
+                    echo
+                    echo "| Tarball | sha256 |"
+                    echo "| --- | --- |"
+                    for f in "$subjects"/*.tgz; do
+                      echo "| \`${f##*/}\` | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"
+                    done
+                    echo
+                    if [ -s "$notes" ]; then
+                      cat "$notes"
+                      echo
+                    fi
+                    echo "Verify a downloaded tarball:"
+                    echo
+                    echo '```'
+                    echo "gh attestation verify <tgz> --repo $REPO --signer-workflow CLDMV/.github/.github/workflows/reusable-attest.yml"
+                    echo '```'
+                  } >> "$summary"
+                  echo "signed=true" >> "$GITHUB_OUTPUT"
+
+    upload:
+        name: "🔏 Attach the provenance to the release"
+        timeout-minutes: 5
+        needs: sign
+        if: ${{ needs.sign.outputs.signed == 'true' }}
+        runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        permissions:
+            contents: write # attach the file to the release
+        steps:
+            - name: Check the version
+              id: check
+              shell: bash
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+                    echo "ok=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "ok=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - name: Download the provenance file
+              id: download
+              if: steps.check.outputs.ok == 'true'
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  name: attest-bundle
+                  path: ${{ runner.temp }}/attest-bundle
+
+            - name: Attach the provenance to the release
+              id: attach
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REPO: ${{ github.repository }}
+                  VERSION: ${{ inputs.version }}
+                  VERSION_OK: ${{ steps.check.outputs.ok }}
+                  DOWNLOAD: ${{ steps.download.outcome }}
+              run: |
+                  set -uo pipefail
+                  shopt -s nullglob
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  # Signing already worked in the sign job: the provenance is
+                  # stored on GitHub whatever happens to the release file.
+                  not_attached() {
+                    echo "::warning::The provenance is signed and stored on GitHub, but its file is not on the release: $1"
+                    {
+                      echo "### 🔏 Provenance: signed, file not on the release"
+                      echo
+                      echo "The provenance is signed and stored on GitHub, but its file is not on the release: $1"
+                    } >> "$summary"
+                    exit 0
+                  }
+                  if [ "$VERSION_OK" != "true" ]; then not_attached "the version passed to the workflow is not a plain version number."; fi
+                  if [ "$DOWNLOAD" != "success" ]; then not_attached "the provenance file could not be downloaded."; fi
+                  files=("${RUNNER_TEMP}"/attest-bundle/*.intoto.jsonl)
+                  if [ "${#files[@]}" -eq 0 ]; then not_attached "no provenance file was found to attach."; fi
+                  if ! gh release upload "v${VERSION}" "${files[@]}" --clobber --repo "$REPO"; then
+                    not_attached "it could not be attached to release v${VERSION}."
+                  fi
+                  {
+                    echo "### 🔏 Provenance attached"
+                    echo
+                    echo "Attached to release v${VERSION}: \`${files[0]##*/}\`"
+                  } >> "$summary"
