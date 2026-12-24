@@ -167,6 +167,27 @@ export function sourcePRTexts({ body, comments, commits } = {}) {
 }
 
 /**
+ * The issues one source PR (or one commit, as `{ commits: [c] }`) resolves:
+ * closing keywords and `gh-broker:resolves:` markers over {@link sourcePRTexts}.
+ * The title is not read.
+ * @public
+ */
+export function extractResolvedIssues(source, { owner, repo } = {}) {
+	const found = new Set();
+	for (const text of sourcePRTexts(source)) {
+		for (const n of extractResolvesMarkers(text)) found.add(n);
+		for (const n of extractCloseKeywords(text, { owner, repo })) found.add(n);
+	}
+	return found;
+}
+
+/** The comment a release leaves on an issue just before closing it. @public */
+export const releaseCloseComment = (version, sourcePR) => `Closed in ${version} — resolved by #${sourcePR}.`;
+
+/** Whether `body` is such a comment. @public */
+export const isReleaseCloseComment = (body) => /^Closed in \S+ — resolved by #\d+\.$/.test(String(body || "").trim());
+
+/**
  * List every commit in `base...head` via the compare REST endpoint, paging
  * until the reported total is reached (20-page safety cap).
  * @public
@@ -323,10 +344,9 @@ async function main() {
 				paginate(`/issues/${sourcePR}/comments`, { token, owner, repo }),
 				paginate(`/pulls/${sourcePR}/commits`, { token, owner, repo })
 			]);
-			const texts = sourcePRTexts({ body: sourcePRData?.body, comments: comments.items, commits: prCommits.items });
-			for (const text of texts) {
-				collectInto(issueSources, extractResolvesMarkers, text, sourcePR);
-				collectInto(issueSources, closeKeywords, text, sourcePR);
+			const source = { body: sourcePRData?.body, comments: comments.items, commits: prCommits.items };
+			for (const n of extractResolvedIssues(source, { owner, repo })) {
+				if (!issueSources.has(n)) issueSources.set(n, sourcePR);
 			}
 		} catch (err) {
 			console.log(`⚠️ Could not read PR #${sourcePR} (description/comments/commits): ${err.message}`);
@@ -346,12 +366,7 @@ async function main() {
 				console.log(`⏭️ #${issueNumber} already ${issue?.state || "missing"} — skipping.`);
 				continue;
 			}
-			await api(
-				"POST",
-				`/issues/${issueNumber}/comments`,
-				{ body: `Closed in ${releaseVersion} — resolved by #${sourcePR}.` },
-				{ token, owner, repo }
-			);
+			await api("POST", `/issues/${issueNumber}/comments`, { body: releaseCloseComment(releaseVersion, sourcePR) }, { token, owner, repo });
 			await api("PATCH", `/issues/${issueNumber}`, { state: "closed", state_reason: "completed" }, { token, owner, repo });
 			closed.push(issueNumber);
 			console.log(`✅ Closed #${issueNumber} (resolved by #${sourcePR}).`);

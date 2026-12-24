@@ -8,7 +8,7 @@
 
 // @fileoverview Tests for the `Refs` keyword parser. Run: `node refs.test.mjs`.
 
-import { extractCloseKeywords, extractRefsKeywords } from "./action.mjs";
+import { extractCloseKeywords, extractRefsKeywords, extractResolvedIssues, releaseCloseComment, isReleaseCloseComment } from "./action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -41,6 +41,21 @@ eq(refs("Resolves #12"), [], "closing keywords are not Refs");
 eq(extractCloseKeywords("Refs #12", self), [], "Refs never closes");
 eq(refs(""), [], "empty string");
 eq(refs(null), [], "null input");
+
+console.log("\nextractResolvedIssues:");
+const pr = {
+	body: "Resolves #1",
+	comments: [{ body: "<!-- gh-broker:resolves:2 -->" }],
+	commits: [{ commit: { message: "fix: x (#9)\n\nFixes #3\nRefs #4" } }]
+};
+eq(extractResolvedIssues(pr, self), [1, 2, 3], "keywords and markers from body, comments and commits, not Refs");
+eq(extractResolvedIssues({ commits: [{ commit: { message: "Closes other/repo#5" } }] }, self), [], "another repo");
+eq(extractResolvedIssues({ title: "Resolves #6" }, self), [], "titles are not read");
+eq(extractResolvedIssues(undefined, self), [], "nothing");
+
+console.log("\nrelease close comment:");
+eq([isReleaseCloseComment(releaseCloseComment("v4.16.0", 12)) ? 1 : 0], [1], "what a release posts is recognised");
+eq([isReleaseCloseComment("Closed in v1.2.3, I think") ? 1 : 0], [0], "other text is not");
 
 if (failures) {
 	console.error(`\n${failures} failure(s)`);
