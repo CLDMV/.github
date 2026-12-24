@@ -28,12 +28,16 @@ import { publishCommandShellProblem } from "../../utilities/publish-command/buil
  * the publish and must skip cleanly when the version already exists). Match the
  * stable core phrase case-insensitively instead of a brittle exact substring.
  *
+ * npm 10 doesn't check for the version itself, so the registry's reply decides.
+ * GitHub Packages answers:
+ *   "npm error 409 Conflict - PUT https://npm.pkg.github.com/@cldmv%2fuuid - Cannot publish over existing version"
+ *
  * @public
  * @param {string} output - Combined stdout/stderr from the publish command.
  * @returns {boolean}
  */
 export function isVersionAlreadyPublishedError(output) {
-	return /cannot publish over.*previously published version/i.test(String(output ?? ""));
+	return /cannot publish over (?:.*previously published|existing) version/i.test(String(output ?? ""));
 }
 
 /**
