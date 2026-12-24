@@ -39,7 +39,7 @@ try {
 		[
 			"#!/bin/bash",
 			'if [ "$1" = publish ]; then echo "npm error 403 You cannot publish over the previously published versions: 1.2.3."; exit 1; fi',
-			'if [ "$1" = view ]; then printf "%b" "$VIEW_ERROR" >&2; exit 1; fi',
+			'if [ "$1" = view ]; then [ "$KILLED" ] && kill -KILL $$; printf "%b" "$VIEW_ERROR" >&2; exit 1; fi',
 			"exit 9",
 			""
 		].join("\n"),
@@ -69,7 +69,7 @@ try {
 	const LOG = "npm error A complete log of this run can be found in: /x/_logs/2026-12-24T04_04_04_404Z-debug-0.log\\n";
 	for (const [name, error] of [
 		["a network failure", "npm warn Unknown env config\\nnpm error code ENOTFOUND\\nnpm error network request failed\\n"],
-		["a refused token", "npm error code E401\\nnpm error 401 Unauthorized\\n"],
+		["a refused token", "npm verbose cli /usr/bin/node /usr/bin/npm\\nnpm error code E401\\nnpm error 401 Unauthorized\\n"],
 		["a server error", "npm error code E503\\nnpm error 503 Service Unavailable\\n"]
 	]) {
 		const r = run({ VIEW_ERROR: error + LOG });
@@ -83,6 +83,12 @@ try {
 			r.output + r.log
 		);
 	}
+	const killed = run({ KILLED: "1" });
+	ok(
+		"so is an npm that was killed before it answered",
+		killed.status === 1 && killed.output.includes("could not be read to confirm it: npm view was stopped by SIGKILL"),
+		killed.output + killed.log
+	);
 	const gone = run({ VIEW_ERROR: "npm error code E404\\nnpm error 404 No match found for version 1.2.3\\n" + LOG });
 	ok(
 		"a version that isn't there is reported as unpublished, with the registry's own name",
