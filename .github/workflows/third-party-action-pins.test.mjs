@@ -10,8 +10,7 @@
 // commit SHA. Rolling tags resolve to whatever the tag points at when the
 // workflow runs; a pin makes the executed code immutable and lets the
 // dependabot github-actions ecosystem move the pin deliberately. Our own
-// `CLDMV/.github/...@v4` refs stay on the rolling major tag, and the SLSA
-// generator stays on its tag (it verifies its own ref).
+// `CLDMV/.github/...@v4` refs stay on the rolling major tag.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -74,11 +73,6 @@ function* yamls(dir) {
 }
 
 const OWN = "CLDMV/.github";
-const ALLOWED_TAGS = new Set([
-	// The SLSA generator verifies its own ref — a SHA pin would change what it
-	// verifies. See the comment on the uses line in reusable-provenance.yml.
-	"slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml"
-]);
 
 const roots = [
 	path.join(repoRoot, ".github", "workflows"),
@@ -98,7 +92,6 @@ for (const root of roots) {
 				checked++;
 				const [ref, version] = refParts(m[1]);
 				if (ref.startsWith(OWN) || ref.startsWith("./")) return;
-				if (ALLOWED_TAGS.has(ref)) return;
 				if (!/^[0-9a-f]{40}$/.test(version)) {
 					violations.push(`${rel}:${i + 1}: ${line.trim()}`);
 				}
@@ -108,13 +101,6 @@ for (const root of roots) {
 
 console.log(`\nreal tree (${checked} uses: lines scanned):`);
 ok("every third-party uses: is pinned to a 40-character SHA", violations.length === 0, violations.join("\n     "));
-ok(
-	"the SLSA generator keeps its tag with the deliberate-ref comment",
-	(() => {
-		const t = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "reusable-provenance.yml"), "utf8");
-		return t.includes("generator_generic_slsa3.yml@v2.1.0") && /verifies its own ref/.test(t);
-	})()
-);
 ok(
 	"the dependabot github-actions ecosystem is configured",
 	(() => {

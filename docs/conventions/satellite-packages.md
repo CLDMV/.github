@@ -84,6 +84,8 @@ Satellites reuse the core's auth and registry wiring verbatim:
 - **GitHub Packages** — same `--access` (derived from repo visibility) and `GITHUB_TOKEN`.
 - **dist-tag / channel** — satellites inherit the core's dist-tag. There is no separate prerelease/beta channel for satellites.
 
+A package gets one provenance file on the release, never two. npm's own proof is used when npm has one: `security/provenance.yml` (`reusable-provenance.yml`) attaches it, and the `provenance` job of the publish template (`reusable-attest.yml`) leaves such a package alone and signs only the packages npm has no proof for. The attached files are npm's provenance for each package: the core release `vX.Y.Z` gets one file per package, and a satellite's own release (`@scope/name@X.Y.Z`) gets that satellite's file when `extra_packages` lists it as a JSON array of `{name, dir}` objects. Satellites given as globs get no file. A repo on npm needs `security/provenance.yml` to get npm's file on the release; without it the release has no file for a package npm signed. The release is the memory: a package that already has a file there (or is named in an existing `multiple.intoto.jsonl`) is not signed again, and a file that names it with another digest is left for a person to replace.
+
 For provenance to validate, each satellite `package.json` **must** set `repository` (with `repository.directory`) pointing at the core repo. This also links the GitHub Packages entry to the repo.
 
 Idempotency is inherited from the publish step: a re-run of a version already on the registry is a pseudo-success (skip), so re-running a release after fixing one satellite safely republishes only what is missing.

@@ -7,200 +7,632 @@
 # @Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
 
-# Reusable: SLSA build provenance (.intoto.jsonl) for a published release
-# (issue #243). DECOUPLED from the publish pipeline on purpose (issue #268): the
-# SLSA generator is itself a reusable-workflow call, and a reusable-workflow-call
-# job cannot carry `continue-on-error` (it isn't a supported keyword there). So
-# if this lived inside reusable-publishing.yml, a provenance hiccup would turn an
-# otherwise-successful release run red with no way to make it non-blocking.
-# Running it in its own workflow, triggered by `release: published`, keeps its
-# outcome entirely independent of the release run's conclusion.
+# Reusable: attach npm's own build provenance to a GitHub release (issues
+# #243, #268, #765). Called from a workflow that runs on `release: published`
+# (see examples/individual-repo-workflows/security/provenance.yml).
 #
-# Flow: re-pack the SAME build artifact the publish run uploaded — looked up by
-# name via the Actions API (the publish run is a different workflow run, so
-# actions/download-artifact, which only sees the current run, can't reach it) —
-# so the subjects are byte-identical to what was published; emit the base64
-# sha256 subjects; then call the SLSA generator to sign them into a genuine
-# .intoto.jsonl and attach it to the release tag.
+# The publish step runs `npm publish --provenance`, so npm signs a SLSA
+# provenance statement for exactly the file it serves. This workflow takes that
+# statement from the registry and puts it on the release as
+# `<tarball>.intoto.jsonl`. It packs nothing, signs nothing and builds nothing:
+# the file on the release is the one npm made for the tarball users download.
 #
-# Real, PUBLIC package releases only: SLSA provenance records the repo + tag in
-# the public Rekor transparency log, so the caller gates to public,
-# non-draft/non-prerelease releases (see the example caller). A release with no
-# build artifact (source-only, or the artifact expired) is skipped cleanly.
+# For each package (the core package plus the satellites named in
+# extra_packages):
+#   1. wait until the registry lists the version. The release event fires while
+#      the publish is still running, and satellites publish after the core.
+#   2. if the version lists no SLSA provenance, npm has none: say so with a
+#      notice. Nothing is attached; if this repo's publish run signs the package
+#      (reusable-attest.yml), that file is the one.
+#   3. download the tarball and check its sha512 against dist.integrity.
+#   4. read the SLSA provenance (predicateType https://slsa.dev/provenance/v1)
+#      from https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>.
+#   5. check it with `gh attestation verify` against the tarball, this
+#      repository, the publish workflow that signed it and the commit the tag
+#      points at. gh needs the Sigstore trust root over the network, so this
+#      and the upload are tried up to 4 times.
+#   6. upload it with `gh release upload`, without --clobber.
+# Before 4 the release is asked what it already carries (the files are listed,
+# and the file of that name and multiple.intoto.jsonl are downloaded and read):
+# when a subject's digest is the tarball's (sha256 for a file this repo signed,
+# sha512 for npm's) the package already has its proof and is left alone with a
+# notice. A file that names the package with another digest is wrong: nothing
+# is attached over it and the warning says it has to be replaced by hand. A file
+# that can't be read, or a release that can't be listed, attaches nothing for
+# now, with a warning.
 #
-# STATUS: v4. Prereq: the org's allowed actions/reusable-workflows policy must
-# permit slsa-framework/*.
-name: 🔏 SLSA Provenance (v4 reusable)
+# Any request can fail once, and the registry can list a version before the
+# tarball or the provenance can be fetched. So each request (the version, the
+# tarball, the provenance and the tag's commit) is tried at least 4 times, 15
+# seconds apart, and then keeps being tried until the shared wait of 20 minutes
+# is over. After 22 minutes nothing is retried and every request is capped by
+# the time left. Each gh call is limited to 60 seconds. The step has its own
+# 27 minute limit (continue-on-error covers it), inside the job's 30.
+#
+# Nothing unverified is attached. This workflow never replaces or removes a
+# file that is on the release: it uploads without --clobber and leaves an
+# existing file alone. reusable-attest.yml uploads with --clobber, but it only
+# signs packages npm has no proof for and none that the release already covers,
+# so it never writes over npm's file for a package.
+#
+# Together with reusable-attest.yml: npm's proof is used when npm has one, and
+# reusable-attest.yml (the `provenance` job of the publish.yml template) signs
+# only the packages npm has none for. The two use the same rule, so a package
+# never gets two files, whichever runs first, and both can be in one repo.
+# When npm doesn't know the package at all (404 for the package, not only the
+# version) the wait ends after the minimum tries instead of 20 minutes: npm's
+# trusted publishing needs an existing package, so a first version doesn't get
+# provenance there. If the package was created with a token just now, re-running
+# the job helps. A registry that can't be reached is not "unknown": that keeps
+# waiting and ends as a warning.
+#
+# Use it only in a repo that publishes to npm. The job waits up to 20 minutes
+# for the registry to list the version before it gives up.
+#
+# Tags: `v1.2.3` is a core release: the core package and every satellite named
+# in extra_packages get one file each. A satellite's own release
+# (`@scope/name@1.2.3`) fires the same event: the tag is split at its last `@`,
+# and when the name is one of the satellites in extra_packages, only that
+# satellite is handled, at that version, attached to that tag and checked
+# against that tag's commit. If the name isn't listed (or extra_packages is a
+# glob list or empty) the run skips with a notice. Any other tag is skipped.
+#
+# extra_packages is either a JSON array of {name, dir} objects (or one such
+# object) or a list of globs. Names are taken from the JSON form; an entry
+# without a name gets a warning and no file. Globs can't be resolved without the
+# build, so satellites given as globs get no file on a core release, and their
+# own releases are skipped. The run says so.
+#
+# Best effort: no failing step fails the run. Each missing file is one
+# ::warning:: and a line in the job summary naming the package and the reason.
+# A lost runner can still fail the run.
+#
+# Callers grant `contents: write` (and may keep granting `actions: read` and
+# `id-token: write`; they are not used). Public repositories only: the caller
+# gates to public, non-draft, non-prerelease releases.
+name: 🔏 Provenance from npm (v4 reusable)
 
 on:
     workflow_call:
         inputs:
             tag:
-                description: "Release tag to attach the provenance to (e.g. v1.2.3). The version is derived by stripping a leading 'v'."
+                description: "Release tag to attach the provenance to: v1.2.3 for the core release, or @scope/name@1.2.3 for the own release of a satellite listed in extra_packages."
                 required: true
                 type: string
             package_name:
-                description: "NPM package name (e.g. @cldmv/slothlet) — used to resolve the build artifact name."
+                description: "NPM package name of the core package (e.g. @cldmv/slothlet)."
                 required: true
                 type: string
             node_version:
-                description: "Node.js version to pin for a deterministic re-pack. Must match the publish run's node_version so the re-packed tarballs are byte-identical."
+                description: "Unused. Kept so existing callers keep working; nothing is packed or built any more."
                 required: false
                 type: string
                 default: "lts/*"
             extra_packages:
-                description: "Satellite packages that ride the build artifact (the same value passed to reusable-publishing.yml). Empty (default) disables satellite subjects."
+                description: "Satellite packages published with the core (the value passed to reusable-publishing.yml). A JSON array of {name, dir} objects, or globs (globs get no file). Empty (default) means no satellites."
                 required: false
                 type: string
                 default: ""
             runs_on:
-                description: "Runner label for the subjects job. Must be a Linux/GNU runner — the job assumes bash, gh, jq, unzip, and sha256sum. Empty = auto: the caller's RUNS_ON_DEFAULT Actions variable, else cldmv-runners for private CLDMV repos, else ubuntu-latest."
+                description: "Runner label. Must be a Linux/GNU runner (the job assumes bash, gh, jq, curl and sha512sum). Empty = auto: the caller's RUNS_ON_DEFAULT Actions variable, else cldmv-runners for private CLDMV repos, else ubuntu-latest."
                 required: false
                 type: string
                 default: ""
 
+permissions:
+    contents: read
+
 jobs:
-    subjects:
-        name: "🔏 Compute SLSA provenance subjects"
+    attach:
+        name: "🔏 Attach npm's provenance to the release"
+        timeout-minutes: 30
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         permissions:
-            contents: read # checkout the released tag
-            actions: read # look up + download the publish run's build artifact
-        outputs:
-            hashes: ${{ steps.hash.outputs.hashes }}
-            found: ${{ steps.artifact.outputs.found }}
+            contents: write # upload the .intoto.jsonl release assets
         steps:
-            - name: Checkout released tag
-              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-              with:
-                  ref: ${{ inputs.tag }}
-
-            - name: Resolve version
-              id: ver
-              shell: bash
-              env:
-                  TAG: ${{ inputs.tag }}
-              run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-
-            - name: Calculate artifact names
-              id: names
-              uses: CLDMV/.github/.github/actions/common/steps/calculate-names@v4
-              with:
-                  node-version: ${{ inputs.node_version }}
-                  package-name: ${{ inputs.package_name }}
-                  version: ${{ steps.ver.outputs.version }}
-
-            # Overlay the SAME build artifact the publish run uploaded (dist +
-            # staged dist-packages/) onto the checkout, so the re-pack is
-            # byte-identical to what was published. The publish run is a
-            # different workflow run, so it's fetched via the Actions API rather
-            # than actions/download-artifact (which only sees the current run).
-            #
-            # The artifact NAME (e.g. build-artifacts-lts) is stable across
-            # releases, so a bare name+per_page=1 lookup could grab a NEWER
-            # release's artifact — match it to the run that built THIS tag's
-            # commit (workflow_run.head_sha == the checked-out tag commit) and
-            # require it un-expired. Everything here is fail-OPEN: any gh/
-            # download/unzip error, or no matching artifact (source-only release,
-            # expired, or no matching run), skips provenance cleanly (found=false)
-            # rather than failing the run — provenance is best-effort by design.
-            - name: Download the publish run's build artifact
-              id: artifact
+            - name: Fetch, verify and attach npm's provenance
+              id: attach
+              continue-on-error: true
+              timeout-minutes: 27
               shell: bash
               env:
                   GH_TOKEN: ${{ github.token }}
                   REPO: ${{ github.repository }}
-                  ART_NAME: ${{ steps.names.outputs.artifact-name }}
+                  TAG: ${{ inputs.tag }}
+                  PACKAGE_NAME: ${{ inputs.package_name }}
+                  EXTRA_PACKAGES: ${{ inputs.extra_packages }}
               run: |
                   set -uo pipefail
-                  sha="$(git rev-parse HEAD)"
-                  json="$(gh api "/repos/${REPO}/actions/artifacts?name=${ART_NAME}&per_page=100" 2>/dev/null)" || {
-                    echo "::warning::provenance: artifact lookup failed for '${ART_NAME}'; skipping."
-                    echo "found=false" >> "$GITHUB_OUTPUT"; exit 0
+                  registry="https://registry.npmjs.org"
+                  poll_interval=15
+                  poll_total=1200
+                  hard_total=1320
+                  final_grace=60
+                  gh_limit=60
+                  min_tries=4
+                  signer="CLDMV/.github/.github/workflows/reusable-publishing.yml"
+                  summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  work="${RUNNER_TEMP:-/tmp}/npm-provenance"
+                  mkdir -p "$work"
+
+                  skip() {
+                    echo "::notice::provenance: $1"
+                    { echo "### 🔏 Provenance: nothing to do"; echo; echo "$1"; } >> "$summary"
+                    exit 0
                   }
-                  id="$(printf '%s' "$json" | jq -r --arg sha "$sha" \
-                    '[.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha)] | sort_by(.created_at) | last | .id // empty')"
-                  if [ -z "${id:-}" ]; then
-                    echo "::warning::provenance: no un-expired build artifact '${ART_NAME}' for commit ${sha} — skipping (source-only release, expired artifact, or no matching run)."
-                    echo "found=false" >> "$GITHUB_OUTPUT"; exit 0
-                  fi
-                  if ! gh api "/repos/${REPO}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/build-artifact.zip" 2>/dev/null; then
-                    echo "::warning::provenance: artifact download failed; skipping."
-                    echo "found=false" >> "$GITHUB_OUTPUT"; exit 0
-                  fi
-                  if ! unzip -q -o "${RUNNER_TEMP}/build-artifact.zip" -d .; then
-                    echo "::warning::provenance: artifact unzip failed; skipping."
-                    echo "found=false" >> "$GITHUB_OUTPUT"; exit 0
-                  fi
-                  echo "found=true" >> "$GITHUB_OUTPUT"
 
-            # Pin Node so the re-packed tarballs are byte-identical to what the
-            # publish jobs packed (same npm version → same sha256 subjects).
-            - name: Setup Node.js (deterministic pack)
-              if: steps.artifact.outputs.found == 'true'
-              uses: CLDMV/.github/.github/actions/common/steps/setup-node@v4
-              with:
-                  node-version: ${{ inputs.node_version }}
-
-            - name: Discover satellite packages
-              id: discover
-              if: steps.artifact.outputs.found == 'true' && inputs.extra_packages != ''
-              uses: CLDMV/.github/.github/actions/npm/steps/discover-subpackages@v4
-              with:
-                  extra-packages: ${{ inputs.extra_packages }}
-
-            - name: Pack tarballs and compute subjects
-              id: hash
-              if: steps.artifact.outputs.found == 'true'
-              shell: bash
-              env:
-                  MATRIX: ${{ steps.discover.outputs.matrix }}
-              run: |
-                  set -euo pipefail
-                  dest="${RUNNER_TEMP}/provenance"
-                  mkdir -p "$dest"
-                  # --ignore-scripts: the artifact is already built, and this job never
-                  # installs dependencies, so a `prepack` build (e.g. tsup) would die
-                  # with "not found". The publish side packs with --ignore-scripts too
-                  # (npm/utilities/publish-command/build.mjs), so skipping lifecycle
-                  # scripts here keeps the sha256 subjects matching what npm received.
-                  # Core package (the artifact root is the built core package).
-                  npm pack . --pack-destination "$dest" --silent --ignore-scripts
-                  # Satellites ride the same build artifact under their staged dirs.
-                  if [ -n "${MATRIX:-}" ] && [ "$MATRIX" != "[]" ]; then
-                      while IFS= read -r dir; do
-                          [ -n "$dir" ] || continue
-                          npm pack "./${dir}" --pack-destination "$dest" --silent --ignore-scripts
-                      done < <(printf '%s' "$MATRIX" | jq -r '.[].dir')
+                  version_re='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'
+                  core_re="^v(${version_re})\$"
+                  satellite_re="^(.+)@(${version_re})\$"
+                  name_re='^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$'
+                  kind=""
+                  if [[ "$TAG" =~ $core_re ]]; then
+                    kind="core"
+                    version="${BASH_REMATCH[1]}"
+                  elif [[ "$TAG" =~ $satellite_re ]]; then
+                    kind="satellite"
+                    tag_name="${BASH_REMATCH[1]}"
+                    version="${BASH_REMATCH[2]}"
+                  else
+                    skip "The tag \`${TAG}\` is not a release tag like v1.2.3 or @scope/name@1.2.3."
                   fi
-                  cd "$dest"
-                  echo "🔏 Provenance subjects:"
-                  sha256sum ./*.tgz
-                  # `base64 | tr -d '\n'` (not GNU-only `base64 -w0`) so the
-                  # single-line encoding doesn't depend on a GNU userland.
-                  hashes=$(sha256sum ./*.tgz | base64 | tr -d '\n')
-                  echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+                  url_version="${version//+/%2B}"
 
-    # Genuine SLSA build-provenance .intoto.jsonl (the ONLY suffix OpenSSF
-    # Scorecard credits at the provenance tier — a .sigstore.json bundle is not)
-    # covering every packed tarball, attached to the release tag. The generator
-    # MUST be referenced by a full @vX.Y.Z tag — a shorter tag or a commit SHA
-    # fails by its own hardening design.
-    provenance:
-        name: "🔏 SLSA provenance (.intoto.jsonl)"
-        needs: [subjects]
-        if: needs.subjects.outputs.found == 'true' && needs.subjects.outputs.hashes != ''
-        permissions:
-            actions: read # detect the GitHub Actions environment
-            id-token: write # provenance signing (OIDC)
-            contents: write # upload the .intoto.jsonl release asset
-        # Kept on its tag deliberately: this generator verifies its own ref
-        # (the reusable workflow checks its tag against its release), so a
-        # SHA pin would change what it verifies. See docs/conventions.
-        uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
-        with:
-            base64-subjects: ${{ needs.subjects.outputs.hashes }}
-            upload-assets: true
-            # The release already exists (this fires on release:published), so
-            # target it explicitly by its tag.
-            upload-tag-name: ${{ inputs.tag }}
+                  attached=()
+                  left_alone=()
+                  missing=()
+                  verify_lines=()
+                  missing_one() {
+                    echo "::warning::provenance: $1: $2"
+                    missing+=("$1: $2")
+                  }
+                  # npm has no provenance for it. That is no failure: if this repo's
+                  # publish run signs the package, that file is the one.
+                  none=()
+                  strangers=()
+                  none_one() {
+                    echo "::notice::provenance: $1: $2"
+                    none+=("$1: $2")
+                  }
+
+                  # The satellites named in extra_packages (JSON form only: an array of
+                  # objects, or one object, as discover-subpackages accepts). An entry
+                  # with no name can't be looked up on npm, so it is noted.
+                  extra_names=()
+                  extra_notes=()
+                  extra_problem=""
+                  extra="${EXTRA_PACKAGES#"${EXTRA_PACKAGES%%[![:space:]]*}"}"
+                  if [ -n "$extra" ]; then
+                    if [[ "$extra" == \[* || "$extra" == \{* ]]; then
+                      if entries="$(printf '%s' "$extra" | jq -c 'if type == "array" then .[] else . end' 2>/dev/null)"; then
+                        while IFS= read -r entry; do
+                          [ -n "$entry" ] || continue
+                          n="$(printf '%s' "$entry" | jq -r 'if type == "object" and (.name | type) == "string" then .name else empty end' 2>/dev/null)"
+                          if [ -n "$n" ]; then
+                            extra_names+=("$n")
+                          else
+                            extra_notes+=("an entry has no name ($(printf '%s' "$entry" | cut -c1-80)), so it has no provenance file")
+                          fi
+                        done <<< "$entries"
+                      else
+                        extra_problem="the value is not valid JSON, so the satellites have no provenance file"
+                      fi
+                    else
+                      extra_problem="the satellites are given as globs, which can't be resolved without the build, so they have no provenance file"
+                    fi
+                  fi
+
+                  if [ "$kind" = "core" ]; then
+                    packages=("$PACKAGE_NAME")
+                    if [ "${#extra_names[@]}" -gt 0 ]; then packages+=("${extra_names[@]}"); fi
+                    if [ -n "$extra_problem" ]; then missing_one "extra_packages" "$extra_problem"; fi
+                    for note in "${extra_notes[@]+"${extra_notes[@]}"}"; do missing_one "extra_packages" "$note"; done
+                  else
+                    packages=()
+                    for n in "${extra_names[@]+"${extra_names[@]}"}"; do
+                      if [ "$n" = "$tag_name" ]; then packages=("$n"); fi
+                    done
+                    if [ "${#packages[@]}" -eq 0 ]; then
+                      skip "The tag \`${TAG}\` is the own release of \`${tag_name}\`, which is not one of the satellites in extra_packages."
+                    fi
+                  fi
+
+                  # The commit the tag points at. The tag holds `@` and maybe `/`:
+                  # it is percent-encoded for the path, with `/` kept as the
+                  # separator git/ref/{ref} takes. An annotated tag is
+                  # dereferenced through git/tags/{sha}.
+                  # Time. Every request below is tried at least min_tries times,
+                  # poll_interval apart, because any one of them can fail once. After
+                  # that it is tried until `end`, the shared wait of 20 minutes.
+                  # hard_end (22 minutes) stops all retries, and each curl is capped
+                  # by the time left to it. Verifying and uploading may still start
+                  # until final_end (23 minutes); each gh call is limited to
+                  # gh_limit seconds and an upload attempt makes up to 3 of them, so
+                  # the last gh call ends by 26 minutes. That is inside the step's 27
+                  # minute limit (a step killed by its limit writes no summary) and
+                  # the job's 30.
+                  end=$((SECONDS + poll_total))
+                  hard_end=$((SECONDS + hard_total))
+                  final_end=$((hard_end + final_grace))
+                  more() {
+                    [ "$SECONDS" -lt "$hard_end" ] && { [ "$1" -lt "$min_tries" ] || [ "$SECONDS" -lt "$end" ]; }
+                  }
+                  more_few() {
+                    [ "$1" -lt "$min_tries" ] && [ "$SECONDS" -lt "$final_end" ]
+                  }
+                  cap() {
+                    local left=$((hard_end - SECONDS))
+                    [ "$left" -lt 1 ] && left=1
+                    if [ "$1" -lt "$left" ]; then echo "$1"; else echo "$left"; fi
+                  }
+                  ref_commit() {
+                    local obj otype osha _
+                    [ "$SECONDS" -lt "$hard_end" ] || return 1
+                    obj="$(timeout "$gh_limit" gh api "repos/${REPO}/git/ref/tags/${enc_tag}" --jq '.object.type + " " + .object.sha' 2>/dev/null || true)"
+                    for _ in 1 2 3; do
+                      otype="${obj%% *}"
+                      osha="${obj#* }"
+                      if [ "$otype" = "commit" ] && [[ "$osha" =~ ^[0-9a-f]{40}$ ]]; then
+                        source_digest="$osha"
+                        return 0
+                      fi
+                      if [ "$otype" != "tag" ] || [[ ! "$osha" =~ ^[0-9a-f]{40}$ ]]; then return 1; fi
+                      [ "$SECONDS" -lt "$hard_end" ] || return 1
+                      obj="$(timeout "$gh_limit" gh api "repos/${REPO}/git/tags/${osha}" --jq '.object.type + " " + .object.sha' 2>/dev/null || true)"
+                    done
+                    return 1
+                  }
+                  source_digest=""
+                  enc_tag="$(jq -rn --arg t "$TAG" '$t | @uri' | sed 's|%2F|/|g')"
+                  tries=0
+                  while :; do
+                    tries=$((tries + 1))
+                    if ref_commit; then break; fi
+                    more "$tries" || break
+                    sleep "$poll_interval"
+                  done
+
+                  seen=" "
+                  for pkg in "${packages[@]}"; do
+                    if [[ "$seen" == *" ${pkg} "* ]]; then continue; fi
+                    seen="${seen}${pkg} "
+                    if [[ ! "$pkg" =~ $name_re ]]; then
+                      missing_one "a package" "its name is not a valid npm package name"
+                      continue
+                    fi
+                    enc="${pkg//\//%2f}"
+                    base="${pkg#@}"
+                    tgz_name="${base//\//-}-${version}.tgz"
+                    file_name="${tgz_name}.intoto.jsonl"
+                    pdir="${work}/${tgz_name%.tgz}"
+                    rm -rf "$pdir"
+                    mkdir -p "$pdir"
+                    doc="${pdir}/version.json"
+
+                    # 1. Wait for the version to be listed.
+                    listed=false
+                    unknown=false
+                    tries=0
+                    while :; do
+                      code="$(curl -sS --max-time "$(cap 20)" -o "$doc" -w '%{http_code}' "${registry}/${enc}/${url_version}" 2>/dev/null || true)"
+                      if [ "$code" = "200" ] && jq -e --arg v "$version" '.version == $v and (.dist.tarball | type == "string") and (.dist.integrity | type == "string")' "$doc" >/dev/null 2>&1; then
+                        listed=true
+                        break
+                      fi
+                      tries=$((tries + 1))
+                      # A package npm doesn't know at all (404 for the package, not just
+                      # the version) won't get a first version with provenance: npm's
+                      # trusted publishing needs an existing package. Stop after the
+                      # minimum tries. A request that couldn't be answered is not a 404.
+                      if [ "$code" = "404" ] && [ "$tries" -ge "$min_tries" ]; then
+                        pcode="$(curl -sS --max-time "$(cap 20)" -H 'Accept: application/vnd.npm.install-v1+json' -o /dev/null -w '%{http_code}' "${registry}/${enc}" 2>/dev/null || true)"
+                        if [ "$pcode" = "404" ]; then unknown=true; break; fi
+                      fi
+                      more "$tries" || break
+                      sleep "$poll_interval"
+                    done
+                    if [ "$unknown" = "true" ]; then
+                      none_one "${pkg}@${version}" "npm has no package ${pkg}, so it has no provenance; if this repo's publish run signs it, that file is the one. If the package was created with a token just now, re-running this job helps."
+                      continue
+                    fi
+                    if [ "$listed" != "true" ]; then
+                      missing_one "${pkg}@${version}" "not on npm in time (the registry did not list the version before the wait ended)"
+                      continue
+                    fi
+
+                    # 2. npm made provenance only if the version lists SLSA provenance.
+                    if ! jq -e '.dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"' "$doc" >/dev/null 2>&1; then
+                      none_one "${pkg}@${version}" "npm has none (the version was published without provenance); if this repo's publish run signs it, that file is the one"
+                      continue
+                    fi
+
+                    # 2b. A package of the same name that belongs to another repository
+                    # is not ours: its proof says nothing about this repo. A version
+                    # document with no repository field carries on to the verification.
+                    repo_url="$(jq -r '.repository | if type == "string" then . elif type == "object" then (.url // "") else "" end' "$doc" 2>/dev/null || true)"
+                    repo_url="${repo_url,,}"
+                    repo_url="${repo_url#git+}"
+                    repo_url="${repo_url#github:}"
+                    repo_url="${repo_url#ssh://}"
+                    repo_url="${repo_url#git://}"
+                    repo_url="${repo_url#https://}"
+                    repo_url="${repo_url#http://}"
+                    repo_url="${repo_url#git@}"
+                    repo_url="${repo_url#www.}"
+                    case "$repo_url" in
+                      *:*) if [[ "${repo_url%%:*}" != */* ]]; then repo_url="${repo_url%%:*}/${repo_url#*:}"; fi ;;
+                    esac
+                    repo_url="${repo_url%%#*}"
+                    repo_url="${repo_url%/}"
+                    repo_url="${repo_url%.git}"
+                    if [[ "$repo_url" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]]; then repo_url="github.com/${repo_url}"; fi
+                    if [ -n "$repo_url" ] && [ "$repo_url" != "github.com/${REPO,,}" ]; then
+                      echo "::notice::provenance: ${pkg}@${version}: the package on npm belongs to another repository (${repo_url}), so its provenance is not attached here."
+                      strangers+=("${pkg}@${version}: ${repo_url}")
+                      continue
+                    fi
+
+                    # 3. The tarball, checked against the registry's own digest. A
+                    # failed or cut-off download is tried again; a complete file
+                    # with another checksum stays "checksum differs".
+                    tarball_url="$(jq -r '.dist.tarball' "$doc")"
+                    integrity="$(jq -r '.dist.integrity' "$doc")"
+                    case "$tarball_url" in
+                      "${registry}/"*) ;;
+                      *) missing_one "${pkg}@${version}" "the tarball URL is not on ${registry}"; continue ;;
+                    esac
+                    if [[ ! "$integrity" =~ ^sha512-([A-Za-z0-9+/]+=*)$ ]]; then
+                      missing_one "${pkg}@${version}" "the registry lists no sha512 integrity for the tarball"
+                      continue
+                    fi
+                    want="$(printf '%s' "${BASH_REMATCH[1]}" | base64 -d 2>/dev/null | od -An -v -tx1 | tr -d ' \n')"
+                    tgz="${pdir}/${tgz_name}"
+                    reason=""
+                    tries=0
+                    while :; do
+                      tries=$((tries + 1))
+                      rm -f "$tgz"
+                      if ! curl -sSf --max-time "$(cap 120)" -o "$tgz" "$tarball_url" 2>/dev/null; then
+                        reason="the tarball could not be downloaded from npm"
+                      else
+                        got="$(sha512sum "$tgz" | cut -d' ' -f1)"
+                        if [ -n "$want" ] && [ "$got" = "$want" ]; then reason=""; break; fi
+                        reason="checksum differs (the downloaded tarball does not match dist.integrity)"
+                      fi
+                      more "$tries" || break
+                      sleep "$poll_interval"
+                    done
+                    if [ -n "$reason" ]; then
+                      missing_one "${pkg}@${version}" "$reason"
+                      continue
+                    fi
+
+                    # 3b. The release is the memory. A package that already has provenance
+                    # on it is not given a second one. A file counts only when a subject's
+                    # digest is this tarball's (sha256 for a file this repo signed, sha512
+                    # for npm's). One that names the package with another digest is wrong:
+                    # nothing is attached over it, it has to be replaced by hand. A file
+                    # that can't be read, or a release that can't be listed, attaches
+                    # nothing for now.
+                    s256="$(sha256sum "$tgz" | cut -d' ' -f1)"
+                    purl="${pkg/#@/%40}@${version}"
+                    ex_covered=""
+                    ex_wrong=""
+                    ex_unreadable=""
+                    ex_listing=""
+                    assets=""
+                    listed_assets=false
+                    tries=0
+                    while :; do
+                      tries=$((tries + 1))
+                      if [ "$SECONDS" -ge "$final_end" ]; then break; fi
+                      if assets="$(timeout "$gh_limit" gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+                        listed_assets=true
+                        break
+                      fi
+                      more_few "$tries" || break
+                      sleep "$poll_interval"
+                    done
+                    if [ "$listed_assets" != "true" ]; then
+                      ex_listing="the files on the release could not be listed"
+                    else
+                      for existing in "$file_name" "multiple.intoto.jsonl"; do
+                        if ! grep -qxF "$existing" <<< "$assets"; then continue; fi
+                        edir="${pdir}/existing"
+                        rm -rf "$edir"
+                        mkdir -p "$edir"
+                        got_file=false
+                        tries=0
+                        while :; do
+                          tries=$((tries + 1))
+                          if [ "$SECONDS" -ge "$final_end" ]; then break; fi
+                          if timeout "$gh_limit" gh release download "$TAG" --repo "$REPO" --pattern "$existing" --dir "$edir" >/dev/null 2>&1 && [ -s "${edir}/${existing}" ]; then
+                            got_file=true
+                            break
+                          fi
+                          more_few "$tries" || break
+                          sleep "$poll_interval"
+                        done
+                        if [ "$got_file" != "true" ]; then
+                          ex_unreadable="${ex_unreadable:+${ex_unreadable}, }${existing}"
+                          continue
+                        fi
+                        subjects="$(jq -r '(.dsseEnvelope.payload // empty) | @base64d | fromjson | .subject[]? | [(.name | ltrimstr("./")), (.digest.sha256 // "-"), (.digest.sha512 // "-")] | @tsv' "${edir}/${existing}" 2>/dev/null)" || subjects=""
+                        if [ -z "$subjects" ]; then
+                          ex_unreadable="${ex_unreadable:+${ex_unreadable}, }${existing}"
+                          continue
+                        fi
+                        is_covered=false
+                        is_named=false
+                        while IFS=$'\t' read -r sname sa sb; do
+                          if { [ -n "$sa" ] && [ "$sa" = "$s256" ]; } || { [ -n "$sb" ] && [ "$sb" = "$want" ]; }; then is_covered=true; fi
+                          case "$sname" in
+                            "$tgz_name" | "pkg:npm/${purl}" | "pkg:npm/${purl//+/%2B}") is_named=true ;;
+                          esac
+                        done <<< "$subjects"
+                        if [ "$is_covered" = "true" ]; then
+                          ex_covered="${ex_covered:-$existing}"
+                        elif [ "$is_named" = "true" ] || [ "$existing" = "$file_name" ]; then
+                          ex_wrong="${ex_wrong:+${ex_wrong}, }${existing}"
+                        fi
+                      done
+                    fi
+                    if [ -n "$ex_covered" ]; then
+                      echo "::notice::provenance: ${pkg}@${version}: the release already has provenance for it (${ex_covered}); left alone."
+                      left_alone+=("${pkg}@${version}: \`${ex_covered}\`")
+                      continue
+                    fi
+                    if [ -n "$ex_wrong" ]; then
+                      missing_one "${pkg}@${version}" "${ex_wrong} on the release doesn't match npm's tarball, so nothing is attached over it. It has to be replaced by hand"
+                      continue
+                    fi
+                    if [ -n "$ex_unreadable" ]; then
+                      missing_one "${pkg}@${version}" "${ex_unreadable} is on the release but could not be read, so nothing is attached for now"
+                      continue
+                    fi
+                    if [ -n "$ex_listing" ]; then
+                      missing_one "${pkg}@${version}" "${ex_listing}, so nothing is attached for now"
+                      continue
+                    fi
+
+                    # 4. npm's provenance for it. The version document can list it
+                    # before the endpoint serves it, so keep asking.
+                    att="${pdir}/attestations.json"
+                    bundle=""
+                    reason=""
+                    tries=0
+                    while :; do
+                      tries=$((tries + 1))
+                      code="$(curl -sS --max-time "$(cap 30)" -o "$att" -w '%{http_code}' "${registry}/-/npm/v1/attestations/${enc}@${url_version}" 2>/dev/null || true)"
+                      if [ "$code" = "200" ]; then
+                        bundle="$(jq -c '[.attestations[]? | select(.predicateType == "https://slsa.dev/provenance/v1")][0].bundle // empty' "$att" 2>/dev/null || true)"
+                        if [ -n "$bundle" ]; then break; fi
+                        reason="npm's provenance could not be read (the attestations hold no SLSA provenance entry, though the version lists it)"
+                      else
+                        reason="npm's provenance could not be read (HTTP ${code:-none})"
+                      fi
+                      more "$tries" || break
+                      sleep "$poll_interval"
+                    done
+                    if [ -z "$bundle" ]; then
+                      missing_one "${pkg}@${version}" "$reason"
+                      continue
+                    fi
+                    out="${pdir}/${file_name}"
+                    printf '%s\n' "$bundle" > "$out"
+
+                    # 5. Verify before anything is attached. gh needs the Sigstore
+                    # trust root over the network, so a failure is tried again.
+                    if [ -z "$source_digest" ]; then
+                      missing_one "${pkg}@${version}" "verification refused (the commit the tag points at could not be read)"
+                      continue
+                    fi
+                    verified=false
+                    reason=""
+                    tries=0
+                    while :; do
+                      tries=$((tries + 1))
+                      if [ "$SECONDS" -ge "$final_end" ]; then
+                        reason="${reason:-verification did not run (out of time)}"
+                        break
+                      fi
+                      timeout "$gh_limit" gh attestation verify "$tgz" --bundle "$out" --digest-alg sha512 --repo "$REPO" --signer-workflow "$signer" --source-digest "$source_digest" > "${pdir}/verify.log" 2>&1
+                      rc=$?
+                      if [ "$rc" -eq 0 ]; then verified=true; break; fi
+                      sed 's/^/    /' "${pdir}/verify.log" | head -20
+                      if [ "$rc" -eq 124 ]; then
+                        reason="verification timed out (gh did not finish within ${gh_limit} seconds)"
+                      elif grep -qiE 'sigstore verifiers could be initialized|trusted root|TUF|dial tcp|no such host|i/o timeout|connection refused' "${pdir}/verify.log"; then
+                        reason="verification could not run (the Sigstore trust root could not be reached)"
+                      else
+                        reason="verification refused (gh attestation verify did not accept the provenance)"
+                      fi
+                      more_few "$tries" || break
+                      sleep "$poll_interval"
+                    done
+                    if [ "$verified" != "true" ]; then
+                      missing_one "${pkg}@${version}" "$reason"
+                      continue
+                    fi
+
+                    # 6. Attach it. A file already on the release is left alone, also
+                    # when it shows up while an upload is failing.
+                    asset_there() {
+                      timeout "$gh_limit" gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$file_name"
+                    }
+                    result=""
+                    reason="upload failed (the file could not be attached to release ${TAG})"
+                    tries=0
+                    while :; do
+                      tries=$((tries + 1))
+                      if [ "$SECONDS" -ge "$final_end" ]; then
+                        reason="upload did not run (out of time)"
+                        break
+                      fi
+                      if asset_there; then result="there"; break; fi
+                      if timeout "$gh_limit" gh release upload "$TAG" "$out" --repo "$REPO"; then result="attached"; break; fi
+                      if asset_there; then result="raced"; break; fi
+                      more_few "$tries" || break
+                      sleep "$poll_interval"
+                    done
+                    case "$result" in
+                      attached)
+                        attached+=("${pkg}@${version}: \`${file_name}\`")
+                        verify_lines+=("npm pack ${pkg}@${version}")
+                        verify_lines+=("gh attestation verify ${tgz_name} --bundle ${file_name} --digest-alg sha512 --repo ${REPO} --signer-workflow ${signer} --source-digest ${source_digest}")
+                        ;;
+                      there)
+                        echo "::notice::provenance: ${pkg}@${version}: the release already has ${file_name}; left alone."
+                        left_alone+=("${pkg}@${version}: \`${file_name}\`")
+                        ;;
+                      raced)
+                        echo "::notice::provenance: ${pkg}@${version}: the release got ${file_name} while this ran; left alone."
+                        left_alone+=("${pkg}@${version}: \`${file_name}\`")
+                        ;;
+                      *)
+                        missing_one "${pkg}@${version}" "$reason"
+                        ;;
+                    esac
+                  done
+
+                  {
+                    echo "### 🔏 Provenance for ${TAG}"
+                    echo
+                    if [ "${#attached[@]}" -gt 0 ]; then
+                      echo "Attached to the release (npm's own provenance, checked before it was attached):"
+                      echo
+                      for line in "${attached[@]}"; do echo "- ${line}"; done
+                      echo
+                      echo "To check a download, fetch the tarball with \`npm pack\`, download the \`.intoto.jsonl\` file from the release into the same folder, and run:"
+                      echo
+                      echo '```sh'
+                      for line in "${verify_lines[@]}"; do echo "$line"; done
+                      echo '```'
+                      echo
+                    fi
+                    if [ "${#left_alone[@]}" -gt 0 ]; then
+                      echo "Already on the release, left alone:"
+                      echo
+                      for line in "${left_alone[@]}"; do echo "- ${line}"; done
+                      echo
+                    fi
+                    if [ "${#none[@]}" -gt 0 ]; then
+                      echo "npm has no provenance for these (nothing to attach):"
+                      echo
+                      for line in "${none[@]}"; do echo "- ${line}"; done
+                      echo
+                    fi
+                    if [ "${#strangers[@]}" -gt 0 ]; then
+                      echo "Packages on npm that belong to another repository (nothing to attach):"
+                      echo
+                      for line in "${strangers[@]}"; do echo "- ${line}"; done
+                      echo
+                    fi
+                    if [ "${#missing[@]}" -gt 0 ]; then
+                      echo "No file attached:"
+                      echo
+                      for line in "${missing[@]}"; do echo "- ${line}"; done
+                      echo
+                    fi
+                  } >> "$summary"
+                  exit 0

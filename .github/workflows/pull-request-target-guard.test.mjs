@@ -68,10 +68,6 @@ const CHECKOUT_ALLOWLIST = [
 			"github.sha is the commit of the push to next or hotfixes that this job runs for; the workflow is not reachable from a pull request event"
 	},
 	{
-		match: ".github/workflows/reusable-provenance.yml:subjects",
-		reason: "inputs.tag is the release tag the caller publishes provenance for (a release: published event); a pull request can't set it"
-	},
-	{
 		match: /^\.github\/workflows\/reusable-tag-health\.yml:/,
 		reason: "github.sha is the default branch commit of a scheduled or manual run; tag-health is not reachable from a pull request event"
 	},
