@@ -143,7 +143,7 @@ on:
                 required: false
                 type: string
                 default: "[]"
-                description: "JSON list of extra runner labels to build and test on, e.g. '[\"macos-latest\", \"macos-15-intel\"]'. Each gets one 🍎 Build & Test (<os>) job on the latest LTS Node: install, `build_command`, `test_command`. No coverage, lint or Node matrix. Skipped on docs-only changes; a failure fails the run (and the Required PR Check) like a failed matrix leg. Default `[]` (off). macOS runners are scarce, so list only the OSes the build depends on."
+                description: "JSON list of extra runner labels to build and test on, e.g. '[\"macos-latest\", \"macos-15-intel\"]'. Each gets one 🍎 Build & Test (<os>) job on the latest LTS Node: install, `build_command`, `test_command`. On a Windows runner a command that runs must be a single line (join with `&&`). No coverage, lint or Node matrix. Skipped on docs-only changes; a failure fails the run (and the Required PR Check) like a failed matrix leg. Default `[]` (off). macOS runners are scarce, so list only the OSes the build depends on."
             # ── Test on another OS with files built on Linux (#798) ──────────
             # Opt-in, for a package whose build only runs on Linux or macOS but
             # whose result has to work elsewhere too. When the build itself has
