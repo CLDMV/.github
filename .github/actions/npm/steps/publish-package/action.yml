@@ -53,7 +53,7 @@ outputs:
     description: "Whether the package was successfully published"
     value: ${{ steps.publish.outputs.published }}
   error-type:
-    description: "Type of error if publish failed (version-conflict, auth-error, network-error, unknown)"
+    description: "Type of error if publish failed (version-conflict, missing-tag, auth-error, network-error, unknown)"
     value: ${{ steps.publish.outputs.error-type }}
   error-message:
     description: "Detailed error message"

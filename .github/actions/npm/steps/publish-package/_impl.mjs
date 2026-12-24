@@ -57,6 +57,19 @@ export function errorLines(output) {
 }
 
 /**
+ * Whether npm refused to move `latest` to this version by itself: it's a
+ * prerelease, or lower than a published version. Both messages contain
+ * "You must specify a tag using --tag".
+ *
+ * @public
+ * @param {string} output - Combined stdout/stderr from the publish command.
+ * @returns {boolean}
+ */
+export function isMissingTagError(output) {
+	return /You must specify a tag using --tag/.test(errorLines(output));
+}
+
+/**
  * Whether a failed publish was refused for lack of a login or permission.
  *
  * @public

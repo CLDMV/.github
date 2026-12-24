@@ -9,7 +9,15 @@
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { setOutputs } from "../../../common/common/core.mjs";
-import { errorLines, isAuthError, isNetworkError, isVersionAlreadyPublishedError, npmErrorLine, splitPublishCommand } from "./_impl.mjs";
+import {
+	errorLines,
+	isAuthError,
+	isMissingTagError,
+	isNetworkError,
+	isVersionAlreadyPublishedError,
+	npmErrorLine,
+	splitPublishCommand
+} from "./_impl.mjs";
 
 const packageName = process.env.PACKAGE_NAME || "";
 const packageVersion = process.env.PACKAGE_VERSION || "";
@@ -163,6 +171,16 @@ if (isVersionAlreadyPublishedError(output)) {
 		"error-message": `Version ${packageVersion} is reserved by ${registryName} (previously published then unpublished)`,
 		"suggested-fix": "Update package.json version, git tags, and GitHub releases to a new version number",
 		"is-registry-available": "false"
+	});
+	process.exit(1);
+} else if (isMissingTagError(output)) {
+	console.log("❌ npm needs a dist-tag for this version");
+	setOutputs({
+		published: "false",
+		"error-type": "missing-tag",
+		"error-message": `npm won't publish ${packageVersion} as "latest" on its own: it's a prerelease, or lower than a version that is already published`,
+		"suggested-fix": 'Set publishConfig.tag in package.json (for example "next"), or add --tag to a custom publish command',
+		"is-registry-available": "unknown"
 	});
 	process.exit(1);
 } else if (isAuthError(output)) {
