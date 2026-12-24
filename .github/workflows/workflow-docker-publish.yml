@@ -132,7 +132,7 @@ jobs:
         outputs:
             image: ${{ steps.resolve-image.outputs.image }}
             # Pick whichever step pushed. With the scan on, that is the crane
-            # push (the digest it reads back from the registry); with it off,
+            # push (the digest of the scanned layout, written right after the push); with it off,
             # the build step. Both are the digest of the pushed image or index.
             digest: ${{ steps.build.outputs.digest || steps.push-prescan.outputs.digest }}
         steps:
@@ -564,8 +564,15 @@ jobs:
             # crane push reads the layout directory the scan just read and
             # copies it to the registry. A multi-platform index goes up whole,
             # attestations included, so the digest is the one the build made.
-            # The first tag is pushed; the others are added to that digest
-            # with `crane tag`, so every tag points at the one scanned image.
+            # The digest is read from the layout before anything is pushed, and
+            # every later step names the image by it. The first tag is pushed;
+            # the others are added from `<image>@<digest>`, never from a tag,
+            # so a tag another run moved in the meantime can't change what
+            # this run publishes. `latest` is the one tag another run may
+            # legitimately move: if it differs afterwards that is a warning.
+            # Every other tag is this run's own and must match. A push and a
+            # manual run of the same commit share the sha tag, so if they
+            # overlap with different digests one of them fails, on purpose.
             # Authenticated via the `Log in to container registry` step above
             # (crane reads the ~/.docker/config.json docker login wrote).
             - name: Push OCI layout to registry via crane
@@ -586,28 +593,44 @@ jobs:
                       exit 1
                   fi
                   first="${tags[0]}"
+                  image="${first%:*}"
                   for tag in "${tags[@]}"; do
-                      if [ "${tag%:*}" != "${first%:*}" ]; then
-                          echo "::error::Tags name more than one image (${first%:*} and ${tag%:*})."
+                      if [ "${tag%:*}" != "$image" ]; then
+                          echo "::error::Tags name more than one image ($image and ${tag%:*})."
                           exit 1
                       fi
                   done
+                  # The digest of what was scanned: the layout's one entry.
+                  count="$(jq '.manifests | length' "$OCI_DIR/index.json")"
+                  digest="$(jq -r '.manifests[0].digest // ""' "$OCI_DIR/index.json")"
+                  if [ "$count" != "1" ] || ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                      echo "::error::Expected one sha256 digest in the OCI layout's index.json, found ${count} entries and '${digest}'."
+                      exit 1
+                  fi
                   echo "🚚 crane push $OCI_DIR $first"
                   crane push "$OCI_DIR" "$first"
+                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  # Read the digest back without going through a tag.
+                  if [ "$(crane digest "${image}@${digest}")" != "$digest" ]; then
+                      echo "::error::${image}@${digest} is not in the registry after the push."
+                      exit 1
+                  fi
                   for tag in "${tags[@]:1}"; do
-                      echo "🏷️ crane tag $first ${tag##*:}"
-                      crane tag "$first" "${tag##*:}"
+                      echo "🏷️ crane tag ${image}@${digest} ${tag##*:}"
+                      crane tag "${image}@${digest}" "${tag##*:}"
                   done
-                  # Read the digest back from the registry, as the scan-off
-                  # path's build step reports it, and check every tag has it.
-                  digest="$(crane digest "$first")"
+                  bad=0
                   for tag in "${tags[@]}"; do
-                      if [ "$(crane digest "$tag")" != "$digest" ]; then
-                          echo "::error::${tag} does not point at ${digest}."
-                          exit 1
+                      got="$(crane digest "$tag")"
+                      if [ "$got" = "$digest" ]; then continue; fi
+                      if [ "${tag##*:}" = "latest" ]; then
+                          echo "::warning::${tag} now points at ${got}, not at ${digest}. Another run may have moved it since this push."
+                      else
+                          echo "::error::${tag} does not point at ${digest} (it points at ${got})."
+                          bad=1
                       fi
                   done
-                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  if [ "$bad" != "0" ]; then exit 1; fi
                   echo "✅ Pushed ${#tags[@]} tag(s). Digest: $digest"
 
             # ── Branch 2: scan disabled — single build+push (unchanged) ──

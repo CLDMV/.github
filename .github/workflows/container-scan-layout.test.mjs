@@ -537,13 +537,17 @@ exit 0
 `,
 		{ mode: 0o755 }
 	);
+	// The push script reads the digest from the layout's index.json before it pushes.
+	const layoutDir = path.join(root, "layout");
+	fs.mkdirSync(layoutDir);
+	fs.writeFileSync(path.join(layoutDir, "index.json"), JSON.stringify({ manifests: [{ digest: `sha256:${"a".repeat(64)}` }] }));
 	const runPush = (tags, env = {}) => {
 		fs.rmSync(log, { force: true });
 		const out = path.join(root, "push-output");
 		fs.writeFileSync(out, "");
 		const result = spawnSync("bash", ["-c", push.run], {
 			encoding: "utf8",
-			env: { PATH: `${bin}:${process.env.PATH}`, OCI_DIR: "/layout", TAGS: tags, GITHUB_OUTPUT: out, ...env }
+			env: { PATH: `${bin}:${process.env.PATH}`, OCI_DIR: layoutDir, TAGS: tags, GITHUB_OUTPUT: out, ...env }
 		});
 		return {
 			status: result.status,
@@ -556,14 +560,15 @@ exit 0
 	console.log("\npushing:");
 	const tags = "ghcr.io/o/app:latest\nghcr.io/o/app:sha-abc1234\nghcr.io/o/app:1.2.3\n";
 	const all = runPush(tags);
-	ok("the first tag is pushed from the layout", all.status === 0 && all.calls[0] === "push /layout ghcr.io/o/app:latest", all.output);
+	ok("the first tag is pushed from the layout", all.status === 0 && all.calls[0] === `push ${layoutDir} ghcr.io/o/app:latest`, all.output);
 	ok(
-		"each other tag is added to that image",
-		all.calls.includes("tag ghcr.io/o/app:latest sha-abc1234") && all.calls.includes("tag ghcr.io/o/app:latest 1.2.3"),
+		"each other tag is added from the image@digest",
+		all.calls.includes(`tag ghcr.io/o/app@sha256:${"a".repeat(64)} sha-abc1234`) &&
+			all.calls.includes(`tag ghcr.io/o/app@sha256:${"a".repeat(64)} 1.2.3`),
 		all.calls.join(" | ")
 	);
 	ok("only one push", all.calls.filter((c) => c.startsWith("push ")).length === 1);
-	ok("the digest comes from the registry and is written as the output", all.written === `digest=sha256:${"a".repeat(64)}\n`, all.written);
+	ok("the digest comes from the layout and is written as the output", all.written === `digest=sha256:${"a".repeat(64)}\n`, all.written);
 	ok(
 		"every tag's digest is read back",
 		["latest", "sha-abc1234", "1.2.3"].every((t) => all.calls.includes(`digest ghcr.io/o/app:${t}`)),
@@ -587,11 +592,14 @@ exit 0
 		failed.status !== 0 && failed.written === "" && !failed.calls.some((c) => c.startsWith("tag "))
 	);
 	const failedTag = runPush(tags, { CRANE_FAIL: "tag" });
-	ok("a failed tag stops the job and writes no digest", failedTag.status !== 0 && failedTag.written === "");
+	ok(
+		"a failed tag stops the job, after the pushed digest was written",
+		failedTag.status !== 0 && failedTag.written === `digest=sha256:${"a".repeat(64)}\n`
+	);
 	const drift = runPush(tags, { DIGEST_FOR: "ghcr.io/o/app:1.2.3" });
 	ok(
 		"a tag that doesn't point at the pushed digest fails the job",
-		drift.status !== 0 && drift.written === "" && drift.output.includes("does not point at"),
+		drift.status !== 0 && drift.written === `digest=sha256:${"a".repeat(64)}\n` && drift.output.includes("does not point at"),
 		drift.output
 	);
 } finally {
