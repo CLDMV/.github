@@ -168,6 +168,11 @@ on:
                 type: string
                 default: ""
                 description: "Command the `extra_test_os` jobs run; empty (default) = `test_command`. It runs the way `test_command` does: a leading `npm` / `npx` follows the package manager, NODE_ENV and --conditions come from `test_environment` (`test_target: dist` doesn't apply, since nothing is built). On Windows it runs in cmd.exe: a command with more than one line fails the job (join with `&&`), `VAR=1 cmd` doesn't work, and single quotes aren't quotes. An npm script is the safe way."
+            extra_test_timeout_minutes:
+                required: false
+                type: number
+                default: 60
+                description: "Timeout in minutes for each 🧱 Prebuild and 🧪 Test (<os>) job: it covers both, and applies per job, so a hung process doesn't hold a runner until GitHub's six-hour limit. A job that times out fails the run (and the Required PR Check). Default 60, also used when the value is empty or 0."
             browser_install_command:
                 required: false
                 type: string
@@ -1594,6 +1599,7 @@ jobs:
             needs.paths-gate.outputs.no_node != 'true' &&
             needs.sync-gate.outputs.is_master_sync != 'true'
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
+        timeout-minutes: ${{ fromJSON(inputs.extra_test_timeout_minutes > 0 && inputs.extra_test_timeout_minutes || 60) }}
         permissions:
             contents: read
         outputs:
@@ -1730,6 +1736,7 @@ jobs:
                 # empty; the job's `if:` skips it then.
                 os: ${{ fromJson(inputs.extra_test_os != '' && inputs.extra_test_os != '[]' && inputs.extra_test_os || '["ubuntu-latest"]') }}
         runs-on: ${{ matrix.os }}
+        timeout-minutes: ${{ fromJSON(inputs.extra_test_timeout_minutes > 0 && inputs.extra_test_timeout_minutes || 60) }}
         permissions:
             contents: read
         defaults:

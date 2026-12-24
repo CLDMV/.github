@@ -47,7 +47,14 @@ function evaluate(expression, context) {
 		.replace(/'[^']*'|\b(?:inputs|needs)(?:\.[\w-]+)+/g, (token) =>
 			token.startsWith("'") ? token : JSON.stringify(token.split(".").reduce((value, key) => value?.[key], context) ?? "")
 		);
-	return Function("cancelled", `return (${js});`)(() => context.cancelled === true);
+	return Function(
+		"cancelled",
+		"fromJSON",
+		`return (${js});`
+	)(
+		() => context.cancelled === true,
+		(value) => JSON.parse(String(value))
+	);
 }
 
 console.log("defaults are off:");
@@ -209,6 +216,42 @@ ok("both skipped (defaults) doesn't fail the run", failed({}) === "false");
 ok("both passing doesn't fail the run", failed({ prebuild: { result: "success" }, "extra-test": { result: "success" } }) === "false");
 for (const job of ["prebuild", "extra-test"])
 	for (const result of ["failure", "cancelled"]) ok(`${job} ${result} fails the run`, failed({ [job]: { result } }) === "true");
+
+console.log("time limits:");
+const limit = inputs.extra_test_timeout_minutes;
+ok(
+	"extra_test_timeout_minutes is an optional number, default 60",
+	String(limit?.required) === "false" && limit.type === "number" && String(limit.default) === "60"
+);
+for (const [name, job] of [
+	["prebuild", prebuild],
+	["extra-test", extraTest]
+]) {
+	const minutes = (value) => job["timeout-minutes"] && evaluate(job["timeout-minutes"], { inputs: { extra_test_timeout_minutes: value } });
+	for (const [value, expected] of [
+		[60, 60],
+		[15, 15],
+		["30", 30],
+		["", 60],
+		[undefined, 60],
+		[0, 60]
+	])
+		ok(`${name}: ${JSON.stringify(value)} gives ${expected} minutes`, minutes(value) === expected, String(minutes(value)));
+}
+
+// A timed-out job ends as cancelled or failure while the run goes on. The
+// summary's run-failed is covered above; this is the caller's Required PR Check.
+const template = fs.readFileSync(path.join(here, "..", "..", "examples", "individual-repo-workflows", "core-cicd", "ci.yml"), "utf8");
+const mirror = template
+	.slice(template.indexOf("- name: Mirror reusable result"))
+	.match(/run: \|\n((?: {16}.*\n?|\n)+)/)?.[1]
+	.replace(/^ {16}/gm, "");
+const requiredCheck = (CI_RESULT) =>
+	spawnSync("bash", ["-e", "-c", mirror ?? "exit 99"], {
+		env: { PATH: process.env.PATH, OWNS_STATUS: "true", OWNER_RESULT: "success", CI_RESULT }
+	}).status;
+ok("the Required PR Check passes a successful run", requiredCheck("success") === 0);
+for (const result of ["failure", "cancelled"]) ok(`the Required PR Check fails a ${result} run`, requiredCheck(result) === 1);
 
 console.log("multi-line commands on Windows:");
 const guard = step(extraTest, "Refuse a multi-line command on Windows");
