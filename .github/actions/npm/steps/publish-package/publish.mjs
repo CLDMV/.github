@@ -7,9 +7,9 @@
  */
 
 import fs from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { setOutputs } from "../../../common/common/core.mjs";
-import { isAuthError, isNetworkError, isVersionAlreadyPublishedError, splitPublishCommand } from "./_impl.mjs";
+import { errorLines, isAuthError, isNetworkError, isVersionAlreadyPublishedError, npmErrorLine, splitPublishCommand } from "./_impl.mjs";
 
 const packageName = process.env.PACKAGE_NAME || "";
 const packageVersion = process.env.PACKAGE_VERSION || "";
@@ -117,14 +117,13 @@ if (isVersionAlreadyPublishedError(output)) {
 	console.log(`📊 Version conflict detected: ${packageVersion} was previously published`);
 
 	// The version may have been published then unpublished — check availability.
-	let registryAvailable;
-	try {
-		// With the publish's own token: GitHub Packages refuses reads without one.
-		execFileSync("npm", ["view", `${packageName}@${packageVersion}`, "version"], { stdio: ["ignore", "pipe", "ignore"], env });
-		registryAvailable = true;
-	} catch {
-		registryAvailable = false;
-	}
+	// With the publish's own token: GitHub Packages refuses reads without one.
+	const view = spawnSync("npm", ["view", `${packageName}@${packageVersion}`, "version"], {
+		encoding: "utf8",
+		env,
+		maxBuffer: 64 * 1024 * 1024
+	});
+	const registryAvailable = view.status === 0 && !view.error;
 
 	if (registryAvailable) {
 		console.log(`✅ Version ${packageVersion} is available in registry`);
@@ -139,12 +138,29 @@ if (isVersionAlreadyPublishedError(output)) {
 		process.exit(0);
 	}
 
+	// Any reason npm gives other than "not found" means the read itself failed.
+	let viewError = errorLines(view.stderr).trim();
+	if (view.signal) viewError = `npm view was stopped by ${view.signal}`;
+	if (view.error) viewError = view.error.message;
+	if (viewError && !/\bE404\b/.test(viewError)) {
+		console.log(`❌ Could not read ${registryName} to confirm version ${packageVersion}`);
+		console.log(viewError);
+		setOutputs({
+			published: "false",
+			"error-type": "unknown",
+			"error-message": `Version ${packageVersion} already exists, but ${registryName} could not be read to confirm it: ${npmErrorLine(viewError)}`,
+			"suggested-fix": "Re-run the job. If it fails again, check the connection to the registry and the token's read permission",
+			"is-registry-available": "unknown"
+		});
+		process.exit(1);
+	}
+
 	console.log(`❌ Version ${packageVersion} is NOT available in registry`);
 	console.log("⚠️ This version was previously published but is now reserved/hidden");
 	setOutputs({
 		published: "false",
 		"error-type": "version-conflict",
-		"error-message": `Version ${packageVersion} is reserved by NPM (previously published then unpublished)`,
+		"error-message": `Version ${packageVersion} is reserved by ${registryName} (previously published then unpublished)`,
 		"suggested-fix": "Update package.json version, git tags, and GitHub releases to a new version number",
 		"is-registry-available": "false"
 	});
