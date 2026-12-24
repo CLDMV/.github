@@ -62,8 +62,9 @@ on:
                 type: string
                 default: ""
 
-permissions:
-    contents: read
+# Nothing at the top: GitHub refuses the run when a called workflow asks for a
+# permission its caller doesn't grant, and the caller grants only the job's two.
+permissions: {}
 
 jobs:
     sign:
