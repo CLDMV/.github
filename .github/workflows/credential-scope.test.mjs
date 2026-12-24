@@ -609,10 +609,6 @@ const PERSISTED_CREDENTIALS_ALLOWLIST = [
 			"checks out with a persisted credential and runs a dependency-review script; the review posts through the API with its own App token"
 	},
 	{
-		match: /^reusable-provenance\.yml:subjects$/,
-		reason: "reads build artifacts from a persisted checkout to compute the provenance subjects; the job pushes nothing"
-	},
-	{
 		match: /^workflow-feature-pr\.yml:open-pr$/,
 		reason: "checks out with a persisted credential to prepare the PR; the PR opens through the API with its own App token"
 	},
