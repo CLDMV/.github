@@ -20,11 +20,27 @@ export function parseLabelList(raw) {
 		.filter(Boolean);
 }
 
-/** Get the latest comment timestamp for an item (or its updated_at as fallback). */
-export function effectiveLastActivity(item, latestCommentAt) {
-	const updated = item.updated_at ? Date.parse(item.updated_at) : 0;
-	const commented = latestCommentAt ? Date.parse(latestCommentAt) : 0;
-	return Math.max(updated, commented);
+/** `updated_at` this soon after the label event is taken as the label's own. */
+const LABEL_UPDATE_MS = 5 * 1000;
+
+/**
+ * When an item was last active: its `updated_at`, or others' comments and events
+ * since the stale warning. Applying the label also moves `updated_at`, so changes
+ * that show only there (a body edit, a push, a review, an edited older comment)
+ * go unnoticed within five seconds of it.
+ *
+ * @param {object} item - GitHub issue/PR object.
+ * @param {string[]} [activityAt] - ISO times of others' comments and events since the warning.
+ * @param {number|null} [staleAddedAtMs] - when the stale label was added.
+ * @returns {number} ms since epoch; later than `staleAddedAtMs` when there is any activity.
+ */
+export function effectiveLastActivity(item, activityAt = [], staleAddedAtMs = null) {
+	let updated = item.updated_at ? Date.parse(item.updated_at) : 0;
+	if (staleAddedAtMs != null && updated > staleAddedAtMs && updated - staleAddedAtMs <= LABEL_UPDATE_MS) updated = staleAddedAtMs;
+	// Anything passed in counts as after the warning, even if it is stamped in
+	// the same second as the label or shortly before it.
+	const others = activityAt.map((time) => Math.max(Date.parse(time), staleAddedAtMs == null ? 0 : staleAddedAtMs + 1));
+	return Math.max(updated, ...others);
 }
 
 /** ms since epoch → days from now (positive when past). */
@@ -33,17 +49,22 @@ export function daysSince(msSinceEpoch, nowMs) {
 	return diffMs / (1000 * 60 * 60 * 24);
 }
 
+/** An item's label names, lowercased. */
+function labelNames(item) {
+	return (item.labels || []).map((l) => (typeof l === "string" ? l : l.name).toLowerCase());
+}
+
 /**
  * The one place that decides whether an issue or PR may be swept at all.
  *
  * @param {object} args
  * @param {object} args.item - GitHub issue/PR object.
- * @param {string[]} args.labels - the item's label names, lowercased.
  * @param {boolean} args.isPR - true for PRs, false for issues.
  * @param {object} args.config - parsed config from inputs.
  * @returns {string|null} why it may not be swept, or null when it may.
  */
-function sweepBlocker({ item, labels, isPR, config }) {
+export function sweepBlocker({ item, isPR, config }) {
+	const labels = labelNames(item);
 	// Exemptions come first, so they win over `only_issue_labels`.
 	const exemptLabel = (isPR ? config.exemptPrLabels : config.exemptIssueLabels).find((name) => labels.includes(name));
 	if (exemptLabel) return `exempt label: ${exemptLabel}`;
@@ -66,12 +87,14 @@ function sweepBlocker({ item, labels, isPR, config }) {
  * @param {boolean} args.isPR - true for PRs, false for issues.
  * @param {object} args.config - parsed config from inputs.
  * @param {number} args.staleAddedAtMs - timestamp of when stale label was added; null if not stale yet.
- * @param {number} args.lastActivityMs - timestamp of last real activity (max(updated_at, last comment)).
+ * @param {boolean} [args.staleByBot] - whether a bot added the stale label.
+ * @param {boolean} [args.hasNotice] - whether the labeller's notice sits with that label.
+ * @param {number} args.lastActivityMs - last real activity, from effectiveLastActivity().
  * @param {number} args.nowMs - current time.
  * @returns {{ action: string, reason: string }}
  */
-export function classify({ item, isPR, config, staleAddedAtMs, lastActivityMs, nowMs }) {
-	const labels = (item.labels || []).map((l) => (typeof l === "string" ? l : l.name).toLowerCase());
+export function classify({ item, isPR, config, staleAddedAtMs, staleByBot = false, hasNotice = false, lastActivityMs, nowMs }) {
+	const labels = labelNames(item);
 	const staleLabel = (isPR ? config.stalePrLabel : config.staleIssueLabel).toLowerCase();
 	const daysBeforeStale = isPR ? config.daysBeforePrStale : config.daysBeforeIssueStale;
 	const daysBeforeClose = isPR ? config.daysBeforePrClose : config.daysBeforeIssueClose;
@@ -82,7 +105,7 @@ export function classify({ item, isPR, config, staleAddedAtMs, lastActivityMs, n
 	// marked stale earlier (e.g. someone added `pinned` during the grace period, or
 	// the label it was waiting under was removed) gets the stale label removed, so
 	// it doesn't sit labeled stale forever.
-	const blocked = sweepBlocker({ item, labels, isPR, config });
+	const blocked = sweepBlocker({ item, isPR, config });
 	if (blocked) {
 		return isStale ? { action: Action.UNSTALE, reason: `${blocked}; removing stale label` } : { action: Action.SKIP, reason: blocked };
 	}
@@ -100,6 +123,12 @@ export function classify({ item, isPR, config, staleAddedAtMs, lastActivityMs, n
 		// Otherwise check grace period.
 		const daysSinceStale = daysSince(staleAddedAtMs, nowMs);
 		if (daysSinceStale >= daysBeforeClose) {
+			// A bot's label on an issue may have come without a new notice. It comes
+			// off instead, and the next marking posts one. With no notice configured
+			// there is none to wait for, and a label set by hand never had one.
+			if (!isPR && staleByBot && config.staleIssueMessage && !hasNotice) {
+				return { action: Action.UNSTALE, reason: "no notice with the stale label" };
+			}
 			return { action: Action.CLOSE, reason: `${daysSinceStale.toFixed(1)} days since stale-label applied (threshold ${daysBeforeClose})` };
 		}
 		return { action: Action.SKIP, reason: `in grace period (${daysSinceStale.toFixed(1)}/${daysBeforeClose} days)` };
