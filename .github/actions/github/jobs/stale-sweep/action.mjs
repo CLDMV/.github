@@ -20,8 +20,9 @@ const MENTION_EVENTS = new Set(["mentioned", "subscribed"]);
 /** Find the event that last added a label to an issue, along with all its events. */
 async function findLabelAdded(owner, repo, token, issueNumber, labelName) {
 	try {
-		const events = await api("GET", `/issues/${issueNumber}/events?per_page=100`, null, { token, owner, repo });
-		if (!Array.isArray(events)) return null;
+		// Events come oldest first, so all pages are needed to find the newest label.
+		const { items: events, rateLimitedOut } = await paginate(`/issues/${issueNumber}/events`, { token, owner, repo });
+		if (rateLimitedOut) return null;
 		// Walk events in reverse-chronological order; first matching `labeled` event wins.
 		for (let i = events.length - 1; i >= 0; i--) {
 			const e = events[i];

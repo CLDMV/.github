@@ -55,7 +55,13 @@ const STUB = `
 			if (p === "/issues") return json(200, state.item.state === "open" && searchParams.get("page") === "1" ? [state.item] : []);
 			if ([].concat(state.failing).includes(method + " " + p)) return json(500, { message: "Server Error" });
 			if (p === "/issues/1") return json(200, { ...state.item, ...state.meanwhile });
-			if (p === "/issues/1/events") return json(200, state.events);
+			if (p === "/issues/1/events") {
+				const size = Number(searchParams.get("per_page"));
+				const start = (Number(searchParams.get("page") || 1) - 1) * size;
+				const page = json(200, state.events.slice(start, start + size));
+				page.headers.set("x-ratelimit-remaining", state.remaining);
+				return page;
+			}
 			if (p === "/issues/1/comments") {
 				const since = Date.parse(searchParams.get("since") || 0);
 				return json(200, state.comments.filter((c) => Date.parse(c.updated_at || c.created_at) >= since));
@@ -118,10 +124,11 @@ function simulate({ isPR = false, labels = ["status: needs information"] } = {})
 	return {
 		/**
 		 * Run the sweep on a day; returns the writes it made. `failing` is a request
-		 * that fails (or a list of them), `meanwhile` what changed on the item after it was listed.
+		 * that fails (or a list of them), `meanwhile` what changed on the item after it was listed,
+		 * `remaining` what is left of the request allowance.
 		 */
-		async sweep(day, { failing = "", meanwhile = {}, dryRun = false, message } = {}) {
-			Object.assign(state, { calls: [], failing, meanwhile });
+		async sweep(day, { failing = "", meanwhile = {}, dryRun = false, remaining = 5000, message } = {}) {
+			Object.assign(state, { calls: [], failing, meanwhile, remaining });
 			save();
 			const env = {
 				...process.env,
@@ -256,6 +263,18 @@ for (const [what, change] of [
 	eq(await sim.sweep(60, { dryRun: true }), [], "a dry run writes nothing");
 	await sim.sweep(60);
 	eq(await sim.sweep(75, { dryRun: true }), [], "nor when it would close");
+	sim.end();
+}
+
+{
+	const sim = simulate();
+	sim.act(0, (state, at) => {
+		state.events.push({ event: "labeled", label: { name: "stale" }, created_at: at });
+		for (let i = 0; i < 250; i++) state.events.push({ event: "mentioned", created_at: at });
+	});
+	eq(await sim.sweep(60), MARK, "an item with 250 events, one of them an earlier stale label, is marked");
+	eq(await sim.sweep(75, { remaining: 100 }), [], "it waits when there aren't enough requests left to read them all");
+	eq(await sim.sweep(75), CLOSE, "and closed: the label is found on the last page");
 	sim.end();
 }
 
