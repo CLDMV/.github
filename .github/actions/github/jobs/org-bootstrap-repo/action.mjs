@@ -57,7 +57,7 @@ import {
 	branchModelPatchBody
 } from "./branch-model.mjs";
 import { parseRefuseForks, forkGuard } from "./fork-guard.mjs";
-import { evaluatePolicies } from "./prt-policy.mjs";
+import { evaluatePolicies, readPolicies } from "./prt-policy.mjs";
 import { buildAll, DEFAULT_OPTS } from "../../../../../docs/tools/ruleset-generator/builders.mjs";
 
 const warnings = [];
@@ -228,23 +228,24 @@ async function main() {
 	if (repoInfo.private === false) {
 		const dataPath = new URL("../../../../../data/pull-request-target-workflows.json", import.meta.url);
 		const { workflow_patterns: workflowPatterns, allowed_events: allowedEvents } = JSON.parse(readFileSync(dataPath, "utf8"));
-		let policies = null;
+		let verdict = null;
 		try {
-			policies = await api("GET", "/actions/policies?per_page=100", null, ctx);
-		} catch (err) {
-			// The read needs the App's Administration permission; a 403/404 is
-			// a warning, never a bootstrap failure.
-			warn(
-				`could not read the Actions event policies for \`${owner}/${repo}\` (${err.message.split("\n")[0]}) — the pull_request_target policy check was skipped; make sure the bot App can read repository Actions policies`
-			);
-		}
-		if (policies) {
-			const verdict = evaluatePolicies(policies, {
+			const policies = await readPolicies((path) => api("GET", path, null, ctx));
+			verdict = evaluatePolicies(policies, {
 				repoName: repo,
 				repoId: repoInfo.id,
 				patterns: workflowPatterns,
 				events: allowedEvents
 			});
+		} catch (err) {
+			// The read needs the App's Administration permission; a 403/404 or
+			// an answer of an unknown shape is a warning, never a bootstrap
+			// failure.
+			warn(
+				`could not read the Actions event policies for \`${owner}/${repo}\` (${err.message.split("\n")[0]}) — the pull_request_target policy check was skipped; make sure the bot App can read repository Actions policies`
+			);
+		}
+		if (verdict) {
 			if (verdict.covered) {
 				ok("an Actions event policy allows pull_request_target for the shared caller workflows", "actions-event-policy.covered");
 			} else if (verdict.wouldCover?.length) {
