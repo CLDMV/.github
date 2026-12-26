@@ -150,10 +150,10 @@ try {
 	const lines = [
 		`## 🍂 Stale Sweep Summary`,
 		``,
-		`- ⏭️ Skipped (active or exempt): **${stats.skip}**`,
+		`- ⏭️ Skipped (active, exempt or not waiting): **${stats.skip}**`,
 		`- 🏷️ Marked stale: **${stats.mark}**`,
 		`- 🔒 Closed: **${stats.close}**`,
-		`- 🔄 Un-staled (activity resumed): **${stats.unstale}**`,
+		`- 🔄 Un-staled (activity resumed or no longer eligible): **${stats.unstale}**`,
 		`- Operations cap: ${operationsUsed}/${config.operationsPerRun}`,
 		config.dryRun ? `- 🧪 DRY RUN — no changes were made` : ``
 	].filter(Boolean);

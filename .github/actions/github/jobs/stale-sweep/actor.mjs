@@ -37,7 +37,7 @@ export async function closeItem({ owner, repo, token, item, message, dryRun }) {
 	await api("PATCH", `/issues/${number}`, { state: "closed", state_reason: "not_planned" }, { token, owner, repo });
 }
 
-/** Remove the stale label because activity resumed. */
+/** Remove the stale label: activity resumed, or the item may no longer be swept. */
 export async function unstale({ owner, repo, token, item, label, dryRun }) {
 	const number = item.number;
 	console.log(`  → ${dryRun ? "[dry-run] " : ""}UN-STALE: #${number} "${item.title}"`);

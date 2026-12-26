@@ -6,7 +6,7 @@
 
 /** Decision values emitted by classify(). */
 export const Action = Object.freeze({
-	SKIP: "skip", // exempt or already in a stable state
+	SKIP: "skip", // exempt, not waiting, or already in a stable state
 	MARK_STALE: "mark-stale", // not yet stale, but inactive long enough
 	CLOSE: "close", // already labeled stale, grace period elapsed
 	UNSTALE: "unstale" // already labeled stale, but new activity arrived
@@ -34,6 +34,31 @@ export function daysSince(msSinceEpoch, nowMs) {
 }
 
 /**
+ * The one place that decides whether an issue or PR may be swept at all.
+ *
+ * @param {object} args
+ * @param {object} args.item - GitHub issue/PR object.
+ * @param {string[]} args.labels - the item's label names, lowercased.
+ * @param {boolean} args.isPR - true for PRs, false for issues.
+ * @param {object} args.config - parsed config from inputs.
+ * @returns {string|null} why it may not be swept, or null when it may.
+ */
+function sweepBlocker({ item, labels, isPR, config }) {
+	// Exemptions come first, so they win over `only_issue_labels`.
+	const exemptLabel = (isPR ? config.exemptPrLabels : config.exemptIssueLabels).find((name) => labels.includes(name));
+	if (exemptLabel) return `exempt label: ${exemptLabel}`;
+	if (config.exemptAllAssignees && Array.isArray(item.assignees) && item.assignees.length > 0) {
+		return `has assignee: ${item.assignees.map((a) => a.login).join(",")}`;
+	}
+	if (config.exemptAllMilestones && item.milestone) return `has milestone: ${item.milestone.title}`;
+	// Issues only: an empty list sweeps every issue.
+	if (!isPR && config.onlyIssueLabels.length > 0 && !config.onlyIssueLabels.some((name) => labels.includes(name))) {
+		return `not waiting on anyone (no label of: ${config.onlyIssueLabels.join(", ")})`;
+	}
+	return null;
+}
+
+/**
  * Decide what to do with one issue or PR.
  *
  * @param {object} args
@@ -47,32 +72,19 @@ export function daysSince(msSinceEpoch, nowMs) {
  */
 export function classify({ item, isPR, config, staleAddedAtMs, lastActivityMs, nowMs }) {
 	const labels = (item.labels || []).map((l) => (typeof l === "string" ? l : l.name).toLowerCase());
-	const exemptLabels = isPR ? config.exemptPrLabels : config.exemptIssueLabels;
 	const staleLabel = (isPR ? config.stalePrLabel : config.staleIssueLabel).toLowerCase();
 	const daysBeforeStale = isPR ? config.daysBeforePrStale : config.daysBeforeIssueStale;
 	const daysBeforeClose = isPR ? config.daysBeforePrClose : config.daysBeforeIssueClose;
 
 	const isStale = labels.includes(staleLabel);
 
-	// Exempt items are never marked or closed. One that was marked stale before it
-	// became exempt (e.g. someone added `pinned` during the grace period) gets the
-	// stale label removed, so it doesn't sit labeled stale forever.
-	const exempt = (reason) =>
-		isStale ? { action: Action.UNSTALE, reason: `${reason}; removing stale label` } : { action: Action.SKIP, reason };
-
-	// Exempt by label
-	for (const exemptLabel of exemptLabels) {
-		if (labels.includes(exemptLabel)) {
-			return exempt(`exempt label: ${exemptLabel}`);
-		}
-	}
-	// Exempt by assignee
-	if (config.exemptAllAssignees && Array.isArray(item.assignees) && item.assignees.length > 0) {
-		return exempt(`has assignee: ${item.assignees.map((a) => a.login).join(",")}`);
-	}
-	// Exempt by milestone
-	if (config.exemptAllMilestones && item.milestone) {
-		return exempt(`has milestone: ${item.milestone.title}`);
+	// An issue or PR that may not be swept is never marked or closed. One that was
+	// marked stale earlier (e.g. someone added `pinned` during the grace period, or
+	// the label it was waiting under was removed) gets the stale label removed, so
+	// it doesn't sit labeled stale forever.
+	const blocked = sweepBlocker({ item, labels, isPR, config });
+	if (blocked) {
+		return isStale ? { action: Action.UNSTALE, reason: `${blocked}; removing stale label` } : { action: Action.SKIP, reason: blocked };
 	}
 
 	if (isStale) {
@@ -114,6 +126,7 @@ export function buildConfig(getInput) {
 		stalePrLabel: getInput("stale_pr_label") || "stale",
 		stalePrMessage: getInput("stale_pr_message") || "",
 		closePrMessage: getInput("close_pr_message") || "",
+		onlyIssueLabels: parseLabelList(getInput("only_issue_labels")),
 		exemptIssueLabels: parseLabelList(getInput("exempt_issue_labels")),
 		exemptPrLabels: parseLabelList(getInput("exempt_pr_labels")),
 		exemptAllMilestones: (getInput("exempt_all_milestones") || "true").toLowerCase() === "true",
