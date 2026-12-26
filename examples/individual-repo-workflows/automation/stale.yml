@@ -14,6 +14,13 @@
 # Recommended: enable with `dry_run: true` first, dispatch manually to
 # preview, then flip to live. The dispatch input below makes this easy.
 #
+# Pull requests get two marks: `stale` after 30 quiet days, `stale: closing` as
+# well 30 days later, and they are closed once that has been on for 7 days. One
+# already quiet for 60 days gets both at once, and a `stale` set by hand gets the
+# closing mark 60 days later. A push, a comment or a review takes the marks off
+# and starts the count again. Issues have the one mark, `stale`; set by hand, it
+# closes the issue 14 days later, without a notice.
+#
 # Which issues are swept: only those waiting for somebody else, i.e. labelled
 # `status: needs information` or `status: can't reproduce`. Every other issue
 # stays open however old it gets. Change the list with `only_issue_labels`; set
@@ -27,7 +34,7 @@
 #
 # To keep one open indefinitely, add `pinned` (part of the org label set). An
 # issue or PR already marked stale that may no longer be swept (exempted, or the
-# waiting label removed) loses the stale label on the next run.
+# waiting label removed) loses its marks on the next run.
 #
 # Batch 2.3 from tmp/plan-future-workflows.md.
 name: 🍂 Stale Issues & PRs
@@ -55,7 +62,8 @@ jobs:
             # days_before_issue_stale: 60
             # days_before_issue_close: 14
             # days_before_pr_stale: 30
-            # days_before_pr_close: 7
+            # days_before_pr_closing: 60
+            # days_before_pr_close: 7 # counted from the closing mark
             # Override which issues are swept ("" = every issue):
             # only_issue_labels: "status: needs information,status: can't reproduce"
             # Override exemptions (replaces the default list — keep `pinned`):

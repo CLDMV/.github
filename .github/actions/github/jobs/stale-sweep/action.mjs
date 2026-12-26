@@ -8,7 +8,16 @@
 
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api, paginate } from "../../api/_api/core.mjs";
-import { buildConfig, classify, effectiveLastActivity, sweepBlocker, Action } from "./classifier.mjs";
+import {
+	buildConfig,
+	classify,
+	effectiveLastActivity,
+	itemMarks,
+	sameLabel,
+	sweepBlocker,
+	LABEL_UPDATE_MS,
+	Action
+} from "./classifier.mjs";
 import { markStale, closeItem, unstale } from "./actor.mjs";
 
 /** How long before the label the notice, and activity the sweep missed, can be. */
@@ -17,20 +26,20 @@ const LOOKBACK_MS = 60 * 1000;
 /** Events that a mention in the notice causes; their actor is the person mentioned. */
 const MENTION_EVENTS = new Set(["mentioned", "subscribed"]);
 
-/** Find the event that last added a label to an issue, along with all its events. */
-async function findLabelAdded(owner, repo, token, issueNumber, labelName) {
+/** Find the events that last added each of these labels to an issue. Also returns all its events. */
+async function findLabelsAdded(owner, repo, token, issueNumber, names) {
 	try {
 		// Events come oldest first, so all pages are needed to find the newest label.
 		const { items: events, rateLimitedOut } = await paginate(`/issues/${issueNumber}/events`, { token, owner, repo });
 		if (rateLimitedOut) return null;
+		const added = new Map();
 		// Walk events in reverse-chronological order; first matching `labeled` event wins.
 		for (let i = events.length - 1; i >= 0; i--) {
 			const e = events[i];
-			if (e.event === "labeled" && e.label?.name?.toLowerCase() === labelName.toLowerCase()) {
-				return { labelEvent: e, events };
-			}
+			const name = names.find((wanted) => sameLabel(wanted, e.label?.name));
+			if (e.event === "labeled" && name && !added.has(name)) added.set(name, e);
 		}
-		return null;
+		return { events, added };
 	} catch (err) {
 		console.log(`::warning::Could not fetch events for #${issueNumber}: ${err.message}`);
 		return null;
@@ -47,20 +56,27 @@ async function findComments(owner, repo, token, issueNumber, labelEvent) {
  * Times of what counts as activity since the warning: comments and events from
  * shortly before the label on. Not counted: the label event itself, mention
  * events, and what the labeler did up to the label: their other events, and
- * their last comment (the notice).
+ * their last comment (the notice). Nor the labeler's other mark from the same
+ * request, which can be recorded just after.
  *
  * @returns {{ activityAt: string[], hasNotice: boolean }}
  */
-function activityTimes({ labelEvent, events }, comments) {
+function activityTimes({ labelEvent, events }, comments, marks) {
 	const labelMs = Date.parse(labelEvent.created_at);
 	// `since` goes by the last edit, so older comments can be among them.
 	const recent = (entry) => Date.parse(entry.created_at) >= labelMs - LOOKBACK_MS;
 	const labeler = labelEvent.actor?.login;
 	const byLabeler = (who, entry) => Boolean(labeler) && who?.login === labeler && Date.parse(entry.created_at) <= labelMs;
+	const samePair = (e) =>
+		Boolean(labeler) &&
+		e.actor?.login === labeler &&
+		e.event === "labeled" &&
+		marks.some((mark) => sameLabel(mark, e.label?.name)) &&
+		Date.parse(e.created_at) - labelMs <= LABEL_UPDATE_MS;
 	const notice = comments.findLast((c) => recent(c) && byLabeler(c.user, c));
 	const activityAt = [
 		...comments.filter((c) => c !== notice),
-		...events.filter((e) => e !== labelEvent && !MENTION_EVENTS.has(e.event) && !byLabeler(e.actor, e))
+		...events.filter((e) => e !== labelEvent && !MENTION_EVENTS.has(e.event) && !byLabeler(e.actor, e) && !samePair(e))
 	]
 		.filter(recent)
 		.map((entry) => entry.created_at);
@@ -83,7 +99,7 @@ try {
 	const nowMs = Date.now();
 	console.log(`🍂 Stale-sweep starting on ${owner}/${repo} (dry_run=${config.dryRun})`);
 	console.log(
-		`📋 Config: issues ${config.daysBeforeIssueStale}d+${config.daysBeforeIssueClose}d; PRs ${config.daysBeforePrStale}d+${config.daysBeforePrClose}d; ops cap ${config.operationsPerRun}`
+		`📋 Config: issues ${config.daysBeforeIssueStale}d+${config.daysBeforeIssueClose}d; PRs ${config.daysBeforePrStale}d/${config.daysBeforePrClosing}d+${config.daysBeforePrClose}d; ops cap ${config.operationsPerRun}`
 	);
 
 	// Enumerate open issues AND PRs (REST returns PRs as issues with pull_request key).
@@ -98,7 +114,7 @@ try {
 	}
 
 	let operationsUsed = 0;
-	const stats = { skip: 0, mark: 0, close: 0, unstale: 0, failed: 0 };
+	const stats = { skip: 0, mark: 0, closing: 0, close: 0, unstale: 0, failed: 0 };
 
 	for (const item of openIssues) {
 		if (operationsUsed >= config.operationsPerRun) {
@@ -107,15 +123,15 @@ try {
 		}
 
 		const isPR = !!item.pull_request;
-		const labelName = isPR ? config.stalePrLabel : config.staleIssueLabel;
-		const labelNames = (item.labels || []).map((l) => (typeof l === "string" ? l : l.name));
-		const isCurrentlyStale = labelNames.some((n) => n.toLowerCase() === labelName.toLowerCase());
+		const { staleName: labelName, stale, on: marks, counting } = itemMarks({ item, isPR, config });
 
-		// Find when the stale label was applied (if stale). An item that may not be
-		// swept just loses the label, whatever happened on it, so nothing is read.
-		const readActivity = isCurrentlyStale && !sweepBlocker({ item, isPR, config });
-		const labelAdded = readActivity ? await findLabelAdded(owner, repo, token, item.number, labelName) : null;
-		const staleAddedAtMs = labelAdded ? Date.parse(labelAdded.labelEvent.created_at) : null;
+		// Find when the marks were applied. An item that may not be swept, or has
+		// lost the stale label, just loses its marks, so nothing is read.
+		const readActivity = stale && !sweepBlocker({ item, isPR, config });
+		const found = readActivity ? await findLabelsAdded(owner, repo, token, item.number, marks) : null;
+		const staleByBot = found?.added.get(labelName)?.actor?.type === "Bot";
+		const labelEvent = found?.added.get(counting);
+		const markedAtMs = labelEvent ? Date.parse(labelEvent.created_at) : null;
 
 		// Last activity = the later of updated_at (without what the stale label
 		// itself did to it) and what others did since the warning. Comments and
@@ -123,12 +139,11 @@ try {
 		// the item for the next run: marking or closing needs to be sure that nobody was active.
 		let decision;
 		try {
-			const { activityAt, hasNotice } = labelAdded
-				? activityTimes(labelAdded, await findComments(owner, repo, token, item.number, labelAdded.labelEvent))
+			const { activityAt, hasNotice } = labelEvent
+				? activityTimes({ labelEvent, events: found.events }, await findComments(owner, repo, token, item.number, labelEvent), marks)
 				: { activityAt: [], hasNotice: false };
-			const staleByBot = labelAdded?.labelEvent.actor?.type === "Bot";
-			const lastActivityMs = effectiveLastActivity(item, activityAt, staleAddedAtMs);
-			decision = classify({ item, isPR, config, staleAddedAtMs, staleByBot, hasNotice, lastActivityMs, nowMs });
+			const lastActivityMs = effectiveLastActivity(item, activityAt, markedAtMs);
+			decision = classify({ item, isPR, config, markedAtMs, staleByBot, hasNotice, lastActivityMs, nowMs });
 			const needsCheck = decision.action === Action.MARK_STALE || decision.action === Action.CLOSE;
 			if (needsCheck && !(await isUnchanged(owner, repo, token, item))) {
 				decision = { action: Action.SKIP, reason: "changed since it was listed" };
@@ -148,19 +163,15 @@ try {
 				case Action.SKIP:
 					stats.skip++;
 					break;
-				case Action.MARK_STALE:
-					await markStale({
-						owner,
-						repo,
-						token,
-						item,
-						label: labelName,
-						message: isPR ? config.stalePrMessage : config.staleIssueMessage,
-						dryRun: config.dryRun
-					});
-					stats.mark++;
+				case Action.MARK_STALE: {
+					const message = decision.closing ? config.closingPrMessage : isPR ? config.stalePrMessage : config.staleIssueMessage;
+					// A closing mark brings the stale label with it if that isn't on yet.
+					const add = decision.closing ? [labelName, config.closingPrLabel].filter((name) => !marks.includes(name)) : [labelName];
+					await markStale({ owner, repo, token, item, labels: add, message, dryRun: config.dryRun });
+					stats[decision.closing ? "closing" : "mark"]++;
 					operationsUsed++;
 					break;
+				}
 				case Action.CLOSE:
 					await closeItem({
 						owner,
@@ -179,7 +190,7 @@ try {
 						repo,
 						token,
 						item,
-						label: labelName,
+						labels: marks,
 						dryRun: config.dryRun
 					});
 					stats.unstale++;
@@ -198,6 +209,7 @@ try {
 		``,
 		`- ⏭️ Skipped (active, exempt or not waiting): **${stats.skip}**`,
 		`- 🏷️ Marked stale: **${stats.mark}**`,
+		`- ⏳ Given the closing mark: **${stats.closing}**`,
 		`- 🔒 Closed: **${stats.close}**`,
 		`- 🔄 Un-staled (activity resumed or no longer eligible): **${stats.unstale}**`,
 		`- ❌ Failed: **${stats.failed}**`,
@@ -208,7 +220,7 @@ try {
 
 	console.log("");
 	console.log(
-		`✅ Done. ${stats.mark} marked, ${stats.close} closed, ${stats.unstale} un-staled, ${stats.skip} skipped, ${stats.failed} failed.`
+		`✅ Done. ${stats.mark} marked, ${stats.closing} given the closing mark, ${stats.close} closed, ${stats.unstale} un-staled, ${stats.skip} skipped, ${stats.failed} failed.`
 	);
 	if (stats.failed > 0) process.exitCode = 1;
 } catch (error) {

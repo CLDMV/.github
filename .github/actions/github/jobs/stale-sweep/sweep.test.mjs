@@ -17,7 +17,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { unstale } from "./actor.mjs";
-import { effectiveLastActivity } from "./classifier.mjs";
+import { buildConfig, effectiveLastActivity, itemMarks } from "./classifier.mjs";
 
 const execFileP = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -71,13 +71,16 @@ const STUB = `
 		now += 1000;
 		const input = body ? JSON.parse(body) : {};
 		state.calls.push(method + " " + p);
-		if ([].concat(state.failing).includes(method + " " + p)) {
+		if ([].concat(state.failing).includes(method + " " + p) || state.once === method + " " + p) {
+			state.once = "";
 			fs.writeFileSync(file, JSON.stringify(state));
 			return json(500, { message: "Server Error" });
 		}
 		state.item.updated_at = iso();
 		if (p === "/issues/1/labels") {
-			for (const name of input.labels) {
+			const names = state.order.reversed ? [...input.labels].reverse() : input.labels;
+			for (const [index, name] of names.entries()) {
+				if (index > 0) now += state.order.gap || 0;
 				state.item.labels.push({ name });
 				state.events.push({ event: "labeled", label: { name }, actor: sweeper, created_at: iso() });
 			}
@@ -90,7 +93,9 @@ const STUB = `
 			// updated_at can be a moment later than the event.
 			state.item.updated_at = new Date(now + 2000).toISOString();
 		} else if (method === "DELETE") {
-			state.item.labels = state.item.labels.filter((l) => l.name !== "stale");
+			const name = decodeURIComponent(p.split("/").at(-1));
+			state.item.labels = state.item.labels.filter((l) => l.name !== name);
+			state.events.push({ event: "unlabeled", label: { name }, actor: sweeper, created_at: iso() });
 		} else if (p === "/issues/1/comments") {
 			state.comments.push({ body: input.body, user: sweeper, created_at: iso() });
 		} else if (method === "PATCH") {
@@ -127,8 +132,8 @@ function simulate({ isPR = false, labels = ["status: needs information"] } = {})
 		 * that fails (or a list of them), `meanwhile` what changed on the item after it was listed,
 		 * `remaining` what is left of the request allowance.
 		 */
-		async sweep(day, { failing = "", meanwhile = {}, dryRun = false, remaining = 5000, message } = {}) {
-			Object.assign(state, { calls: [], failing, meanwhile, remaining });
+		async sweep(day, { failing = "", once = "", order = {}, meanwhile = {}, dryRun = false, remaining = 5000, message } = {}) {
+			Object.assign(state, { calls: [], failing, once, order, meanwhile, remaining });
 			save();
 			const env = {
 				...process.env,
@@ -147,6 +152,9 @@ function simulate({ isPR = false, labels = ["status: needs information"] } = {})
 				INPUT_STALE_PR_LABEL: "stale",
 				INPUT_STALE_PR_MESSAGE: message ?? "Inactive for 30 days.",
 				INPUT_CLOSE_PR_MESSAGE: "Closed due to inactivity.",
+				INPUT_DAYS_BEFORE_PR_CLOSING: "60",
+				INPUT_CLOSING_PR_LABEL: "stale: closing",
+				INPUT_CLOSING_PR_MESSAGE: message ?? "Inactive for 60 days, closing in 7.",
 				INPUT_ONLY_ISSUE_LABELS: "status: needs information,status: can't reproduce",
 				INPUT_OPERATIONS_PER_RUN: "100",
 				INPUT_DRY_RUN: String(dryRun)
@@ -196,6 +204,10 @@ function simulate({ isPR = false, labels = ["status: needs information"] } = {})
 		get exitCode() {
 			return exitCode;
 		},
+		/** The names of the item's labels. */
+		get labels() {
+			return state.item.labels.map((l) => l.name);
+		},
 		get comments() {
 			return state.comments.map((c) => c.body);
 		},
@@ -212,11 +224,10 @@ function simulate({ isPR = false, labels = ["status: needs information"] } = {})
 const MARK = ["POST /comments", "POST /labels"];
 const CLOSE = ["PATCH", "POST /comments"];
 const UNSTALE = ["DELETE /labels/stale"];
+const UNSTALE_CLOSING = ["DELETE /labels/stale%3A%20closing"];
+const UNSTALE_BOTH = [...UNSTALE_CLOSING, ...UNSTALE];
 
-for (const { what, isPR, stale, close } of [
-	{ what: "issue", isPR: false, stale: 60, close: 14 },
-	{ what: "PR", isPR: true, stale: 30, close: 7 }
-]) {
+for (const { what, isPR, stale, close } of [{ what: "issue", isPR: false, stale: 60, close: 14 }]) {
 	const sim = simulate({ isPR });
 	eq(await sim.sweep(stale - 1), [], `${what}: nothing happens before day ${stale}`);
 	eq(await sim.sweep(stale), MARK, `${what}: the comment is posted first, then the label`);
@@ -253,7 +264,12 @@ for (const [what, change] of [
 
 {
 	const sim = simulate();
-	eq(await sim.sweep(60, { failing: "POST /issues/1/labels" }), MARK, "a label that fails is tried after the comment");
+	eq(
+		await sim.sweep(60, { failing: "POST /issues/1/labels" }),
+		[...MARK, "POST /labels"],
+		"a label that fails is tried again after the comment"
+	);
+	eq(sim.exitCode, 1, "and the run fails when it fails twice");
 	eq(await sim.sweep(75), [], "without the label nothing is closed");
 	sim.end();
 }
@@ -301,7 +317,7 @@ for (const seconds of [3, 30]) {
 
 for (const { what, isPR, stale, close } of [
 	{ what: "issue", isPR: false, stale: 60, close: 14 },
-	{ what: "PR", isPR: true, stale: 30, close: 7 }
+	{ what: "PR", isPR: true, stale: 60, close: 7 }
 ]) {
 	for (const [change, apply] of [
 		["a reopen 2 seconds after the label", (sim) => sim.eventAfterLabel(2, { event: "reopened" })],
@@ -312,7 +328,7 @@ for (const { what, isPR, stale, close } of [
 		const sim = simulate({ isPR });
 		await sim.sweep(stale);
 		apply(sim);
-		eq(await sim.sweep(stale + close + 1), UNSTALE, `${what}: ${change} keeps it open`);
+		eq(await sim.sweep(stale + close + 1), isPR ? UNSTALE_BOTH : UNSTALE, `${what}: ${change} keeps it open`);
 		sim.end();
 	}
 	const sim = simulate({ isPR });
@@ -323,13 +339,13 @@ for (const { what, isPR, stale, close } of [
 
 for (const { what, isPR, stale, close } of [
 	{ what: "issue", isPR: false, stale: 60, close: 14 },
-	{ what: "PR", isPR: true, stale: 30, close: 7 }
+	{ what: "PR", isPR: true, stale: 60, close: 7 }
 ]) {
 	const run = async (label, expected, apply, options = {}) => {
 		const sim = simulate({ isPR });
 		await sim.sweep(stale, options);
 		apply(sim);
-		eq(await sim.sweep(stale + close + 1, options), expected, `${what}: ${label}`);
+		eq(await sim.sweep(stale + close + 1, options), isPR && expected === UNSTALE ? UNSTALE_BOTH : expected, `${what}: ${label}`);
 		sim.end();
 	};
 	const mention = { message: "Inactive, @someone." };
@@ -349,7 +365,7 @@ for (const { what, isPR, stale, close } of [
 	const rounds = simulate({ isPR });
 	await rounds.sweep(stale, mention);
 	rounds.act(stale + 1, () => {});
-	eq(await rounds.sweep(stale + 2, mention), UNSTALE, `${what}: with a mention, activity removes the label`);
+	eq(await rounds.sweep(stale + 2, mention), isPR ? UNSTALE_BOTH : UNSTALE, `${what}: with a mention, activity removes the label`);
 	eq(await rounds.sweep(2 * stale + 3, mention), MARK, `${what}: with a mention, it is marked again`);
 	eq(await rounds.sweep(2 * stale + close + 4, mention), CLOSE, `${what}: with a mention, and then closed`);
 	rounds.end();
@@ -359,7 +375,7 @@ for (const { what, isPR, stale, close } of [
 	await pair.sweep(stale);
 	pair.eventAfterLabel(-30, { event: "labeled", label: { name: "stale" } });
 	pair.eventAfterLabel(-20, { event: "unlabeled", label: { name: "stale" } });
-	eq(await pair.sweep(stale + 1), UNSTALE, `${what}: an old stale label pair just before the label counts`);
+	eq(await pair.sweep(stale + 1), isPR ? UNSTALE_BOTH : UNSTALE, `${what}: an old stale label pair just before the label counts`);
 	eq(await pair.sweep(2 * stale + 2), MARK, `${what}: the next round marks it`);
 	eq(await pair.sweep(2 * stale + close + 3), CLOSE, `${what}: and closes it`);
 	pair.end();
@@ -370,7 +386,7 @@ for (const { what, isPR, close } of [
 	{ what: "PR", isPR: true, close: 7 }
 ]) {
 	// A maintainer sets `stale` and another label in one go, on day 1.
-	const maintainer = { login: "maintainer" };
+	const maintainer = { login: "maintainer", type: "User" };
 	for (const names of [
 		["priority: low", "stale"],
 		["stale", "priority: low"]
@@ -391,7 +407,12 @@ for (const { what, isPR, close } of [
 			eq(await sim.sweep(close + 2), expected, `${what}, ${names.join(" then ")}: ${label}`);
 			sim.end();
 		};
-		await run("closes after the grace period", CLOSE, () => {});
+		if (isPR) {
+			const sim = labelled();
+			eq(await sim.sweep(62), MARK, `${what}, ${names.join(" then ")}: gets the closing mark`);
+			eq(await sim.sweep(69.01), CLOSE, `${what}, ${names.join(" then ")}: closes after the grace period`);
+			sim.end();
+		} else await run("closes after the grace period", CLOSE, () => {});
 		await run("another person's relabel 1 second before removes the label", UNSTALE, (sim) =>
 			sim.eventAfterLabel(-1, { event: "labeled", label: { name: "type: bug" } })
 		);
@@ -407,7 +428,7 @@ for (const { what, isPR, close } of [
 		const sim = simulate({ labels: [] });
 		sim.act(60, (state, at) => {
 			state.item.labels.push({ name: "stale" });
-			state.events.push({ event: "labeled", label: { name: "stale" }, actor: { login: "sweeper[bot]" }, created_at: at });
+			state.events.push({ event: "labeled", label: { name: "stale" }, actor: { login: "sweeper[bot]", type: "Bot" }, created_at: at });
 			const after = new Date(Date.parse(at) + 1000).toISOString();
 			state.comments.push({ body: "Inactive for 60 days.", user: { login: "sweeper[bot]" }, created_at: after });
 		});
@@ -446,8 +467,153 @@ for (const label of ["status: needs information", "status: can't reproduce"]) {
 
 {
 	const sim = simulate({ isPR: true, labels: [] });
-	eq(await sim.sweep(30), MARK, "a PR needs no waiting label to be marked");
-	eq(await sim.sweep(38), CLOSE, "or closed");
+	eq(await sim.sweep(60), MARK, "a PR needs no waiting label to be marked");
+	eq(await sim.sweep(68), CLOSE, "or closed");
+	sim.end();
+}
+
+// Pull requests get two marks: \`stale\` at 30 days, \`stale: closing\` as well at 60.
+const BOTH = ["stale", "stale: closing"];
+const pr = (options = {}) => simulate({ isPR: true, labels: [], ...options });
+
+{
+	const sim = pr();
+	const days = [];
+	// One run a day, each a few seconds later than the last, as a schedule drifts.
+	for (let day = 1; day <= 70 && sim.open; day++) {
+		const calls = await sim.sweep(day + day / 10000);
+		if (calls.length) days.push([day, calls, sim.labels]);
+	}
+	eq(
+		days,
+		[
+			[30, MARK, ["stale"]],
+			[60, MARK, BOTH],
+			[67, CLOSE, BOTH]
+		],
+		"PR: marked on day 30, the closing mark on day 60, closed on day 67"
+	);
+	eq(
+		sim.comments,
+		["Inactive for 30 days.", "Inactive for 60 days, closing in 7.", "Closed due to inactivity."],
+		"PR: three comments in total"
+	);
+	sim.end();
+}
+
+{
+	const sim = pr();
+	eq(await sim.sweep(29), [], "PR: nothing on day 29");
+	eq(await sim.sweep(30), MARK, "PR: the first mark on day 30");
+	eq(await sim.sweep(59), [], "PR: no closing mark on day 59");
+	eq(await sim.sweep(60.01), MARK, "PR: the closing mark on day 60");
+	eq(sim.labels, BOTH, "PR: `stale` stays on");
+	eq(await sim.sweep(66), [], "PR: open 6 days after the closing mark");
+	eq(await sim.sweep(67.02), CLOSE, "PR: closed 7 days after it");
+	eq(sim.labels, BOTH, "PR: both labels stay on");
+	sim.act(70, (state, at) => {
+		state.item.state = "open";
+		state.events.push({ event: "reopened", actor: { login: "someone" }, created_at: at });
+	});
+	eq(await sim.sweep(71), UNSTALE_BOTH, "PR: reopening takes both marks off");
+	eq(await sim.sweep(100), [], "PR: and the count starts again");
+	sim.end();
+}
+
+{
+	const sim = pr();
+	eq(await sim.sweep(100), MARK, "PR, unmarked for 100 days: one comment and one labelling");
+	eq(sim.labels, BOTH, "PR, unmarked for 100 days: both labels");
+	eq(sim.comments, ["Inactive for 60 days, closing in 7."], "PR, unmarked for 100 days: only the closing comment");
+	eq(await sim.sweep(101), [], "PR, unmarked for 100 days: not closed the next day");
+	eq(await sim.sweep(107.01), CLOSE, "PR, unmarked for 100 days: closed 7 days later");
+	sim.end();
+}
+
+/** A pull request that has had `stale` alone, with its notice, since day 1. */
+const staleOnly = () => {
+	const sim = pr();
+	sim.act(1, (state, at) => {
+		state.item.labels.push({ name: "stale" });
+		state.events.push({ event: "labeled", label: { name: "stale" }, actor: { login: "sweeper[bot]", type: "Bot" }, created_at: at });
+		state.comments.push({ body: "Inactive for 30 days.", user: { login: "sweeper[bot]" }, created_at: at });
+	});
+	return sim;
+};
+
+{
+	const sim = staleOnly();
+	eq(await sim.sweep(101), MARK, "PR, `stale` for 100 days: gets the closing mark, isn't closed");
+	eq(sim.labels, BOTH, "PR, `stale` for 100 days: both labels");
+	sim.end();
+}
+
+const activity = [
+	["a push", (sim, day) => sim.act(day, () => {})],
+	["a review", (sim, day) => sim.act(day, () => {})],
+	["a comment", (sim, day) => sim.act(day, (state, at) => state.comments.push({ body: "On it.", created_at: at }))],
+	[
+		"a label by another person",
+		(sim, day) =>
+			sim.act(day, (state, at) => {
+				state.item.labels.push({ name: "type: bug" });
+				state.events.push({ event: "labeled", label: { name: "type: bug" }, actor: { login: "someone" }, created_at: at });
+			})
+	]
+];
+const exemptions = [
+	["`pinned`", (sim, day) => sim.act(day, (state) => state.item.labels.push({ name: "pinned" }))],
+	["an assignee", (sim, day) => sim.act(day, (state) => (state.item.assignees = [{ login: "someone" }]))],
+	["a milestone", (sim, day) => sim.act(day, (state) => (state.item.milestone = { title: "v5" }))]
+];
+for (const [what, apply] of [...activity, ...exemptions]) {
+	const first = pr();
+	await first.sweep(30);
+	apply(first, 40);
+	eq(await first.sweep(41), UNSTALE, `PR: ${what} after the first mark takes it off`);
+	eq(await first.sweep(62), [], `PR: after ${what}, no closing mark`);
+	first.end();
+
+	const second = pr();
+	await second.sweep(30);
+	await second.sweep(60.01);
+	apply(second, 62);
+	eq(await second.sweep(63), UNSTALE_BOTH, `PR: ${what} after the closing mark takes both off`);
+	eq(await second.sweep(68), [], `PR: after ${what}, not closed`);
+	eq(second.open, true, `PR: after ${what}, still open`);
+	second.end();
+}
+
+for (const [what, day] of [
+	["the next day", 62],
+	["long after", 200]
+]) {
+	const sim = pr();
+	await sim.sweep(100);
+	sim.act(61 + 40, (state) => (state.item.labels = state.item.labels.filter((l) => l.name !== "stale")));
+	eq(await sim.sweep(day + 40), UNSTALE_CLOSING, `PR, closing mark left alone, ${what}: it goes, nothing is closed`);
+	eq(sim.labels, [], `PR, closing mark left alone, ${what}: no marks left`);
+	eq(sim.open, true, `PR, closing mark left alone, ${what}: open`);
+	sim.end();
+}
+
+{
+	const sim = pr();
+	await sim.sweep(100);
+	sim.act(101, () => {});
+	eq(await sim.sweep(102, { failing: "DELETE /issues/1/labels/stale" }), UNSTALE_BOTH, "PR: the closing mark is taken off first");
+	eq(sim.labels, ["stale"], "PR: `stale` is left when its removal fails");
+	eq(await sim.sweep(103), UNSTALE, "PR: the next run takes it off");
+	eq(await sim.sweep(110), [], "PR: and nothing is closed");
+	sim.end();
+}
+
+{
+	const sim = pr();
+	const mention = { message: "Inactive, @someone." };
+	await sim.sweep(30, mention);
+	eq(await sim.sweep(60.01, mention), MARK, "PR: a mention in the first notice doesn't stop the closing mark");
+	eq(await sim.sweep(67.02, mention), CLOSE, "PR: a mention in the closing notice doesn't stop the close");
 	sim.end();
 }
 
@@ -503,7 +669,7 @@ const MANY = `
 		else {
 			for (const name of input.labels) {
 				item.labels.push({ name });
-				item.events.push({ event: "labeled", label: { name }, actor: { login: "sweeper[bot]" }, created_at: iso() });
+				item.events.push({ event: "labeled", label: { name }, actor: { login: "sweeper[bot]", type: "Bot" }, created_at: iso() });
 			}
 		}
 		fs.writeFileSync(file, JSON.stringify(state));
@@ -533,7 +699,7 @@ const MANY = `
 	const answered = item(3, {
 		labels: [{ name: "status: needs information" }, { name: "stale" }],
 		updated_at: day(20),
-		events: [{ event: "labeled", label: { name: "stale" }, actor: { login: "sweeper[bot]" }, created_at: day(10) }],
+		events: [{ event: "labeled", label: { name: "stale" }, actor: { login: "sweeper[bot]", type: "Bot" }, created_at: day(10) }],
 		comments: [{ body: "Here you go.", user: { login: "someone" }, created_at: day(20) }]
 	});
 	fs.writeFileSync(stateFile, JSON.stringify({ items: [item(1), item(2), answered], calls: [] }));
@@ -634,6 +800,110 @@ const labelOnly = (sim, day, actor) =>
 		eq(outcome, status === 404 ? "ignored" : 500, `#404: a ${status} on removing the label ${what}`);
 	}
 	globalThis.fetch = original;
+}
+
+{
+	const sim = simulate();
+	eq(
+		await sim.sweep(60, { once: "POST /issues/1/labels" }),
+		[...MARK, "POST /labels"],
+		"a label that fails once is added on the second try"
+	);
+	eq([sim.labels.includes("stale"), sim.exitCode], [true, 0], "and the run succeeds");
+	sim.end();
+}
+
+/** `stale` put on a quiet pull request on day 1, by `actor`. */
+const setByHand = (actor) => {
+	const sim = pr();
+	sim.act(1, (state, at) => {
+		state.item.labels.push({ name: "stale" });
+		state.events.push({ event: "labeled", label: { name: "stale" }, ...(actor ? { actor } : {}), created_at: at });
+	});
+	return sim;
+};
+
+for (const [who, actor] of [
+	["a person", { login: "someone", type: "User" }],
+	["nobody known", undefined]
+]) {
+	const sim = setByHand(actor);
+	eq(await sim.sweep(31.01), [], `PR, stale set by ${who} on day 1: no closing mark on day 31`);
+	eq(await sim.sweep(60), [], `PR, stale set by ${who} on day 1: none on day 60`);
+	eq(await sim.sweep(61.01), MARK, `PR, stale set by ${who} on day 1: there on day 61`);
+	eq(sim.labels, BOTH, `PR, stale set by ${who} on day 1: both labels`);
+	sim.end();
+}
+
+{
+	const sim = pr();
+	eq(await sim.sweep(45), MARK, "PR first swept at 45 quiet days: the first mark");
+	eq(sim.labels, ["stale"], "PR first swept at 45: that mark only");
+	eq(await sim.sweep(74), [], "PR first swept at 45: no closing mark before 30 more days");
+	eq(await sim.sweep(75.01), MARK, "PR first swept at 45: the closing mark 30 days later");
+	eq(await sim.sweep(82), [], "PR first swept at 45: still open 6 days after it");
+	eq(await sim.sweep(82.02), CLOSE, "PR first swept at 45: closed 7 days after it");
+	sim.end();
+}
+
+{
+	const sim = pr();
+	await sim.sweep(100);
+	sim.act(101, (state, at) => state.comments.push({ body: "On it.", user: { login: "someone" }, created_at: at }));
+	sim.act(102, (state, at) => {
+		for (const event of ["unlabeled", "labeled"]) {
+			state.events.push({ event, label: { name: "stale" }, actor: { login: "someone", type: "User" }, created_at: at });
+		}
+	});
+	eq(await sim.sweep(103), UNSTALE_BOTH, "PR: a comment, then `stale` set again after the closing mark, takes both off");
+	eq(await sim.sweep(108), [], "PR: and it isn't closed");
+	sim.end();
+}
+
+for (const [how, order] of [
+	["`stale` first", {}],
+	["`stale` last", { reversed: true }],
+	["`stale` first, a second apart", { gap: 1000 }],
+	["`stale` last, a second apart", { reversed: true, gap: 1000 }]
+]) {
+	const sim = pr();
+	eq(await sim.sweep(100, { order }), MARK, `PR, both labels, ${how}: marked`);
+	eq(await sim.sweep(101), [], `PR, both labels, ${how}: its own events aren't activity`);
+	eq(await sim.sweep(107.02), CLOSE, `PR, both labels, ${how}: closed on time`);
+	sim.end();
+}
+
+/** Marked by the released code: the label, then its notice a second later. */
+const releasedMark = (sim, day) =>
+	sim.act(day, (state, at) => {
+		state.item.labels.push({ name: "stale" });
+		state.events.push({ event: "labeled", label: { name: "stale" }, actor: { login: "sweeper[bot]", type: "Bot" }, created_at: at });
+		const after = new Date(Date.parse(at) + 1000).toISOString();
+		state.comments.push({ body: "Inactive.", user: { login: "sweeper[bot]" }, created_at: after });
+	});
+
+{
+	const sim = pr();
+	releasedMark(sim, 30);
+	eq(await sim.sweep(31), UNSTALE, "PR marked by the released code: `stale` comes off once");
+	eq(await sim.sweep(61.01), MARK, "PR marked by the released code: then a normal first mark");
+	eq(await sim.sweep(91.02), MARK, "PR marked by the released code: the closing mark");
+	eq(await sim.sweep(98.03), CLOSE, "PR marked by the released code: and the close");
+	sim.end();
+
+	const waiting = simulate();
+	releasedMark(waiting, 60);
+	eq(await waiting.sweep(61), UNSTALE, "issue marked by the released code: `stale` comes off once");
+	eq(await waiting.sweep(121.01), MARK, "issue marked by the released code: then marked again");
+	eq(await waiting.sweep(135.02), CLOSE, "issue marked by the released code: and closed");
+	waiting.end();
+}
+
+{
+	const config = buildConfig(() => "");
+	const item = { labels: [{ name: "Stale: Closing" }, { name: "STALE" }] };
+	eq(itemMarks({ item, isPR: true, config }).on, ["stale: closing", "stale"], "the marks on a pull request, closing one first");
+	eq(itemMarks({ item, isPR: false, config }).on, ["stale"], "an issue has the one mark");
 }
 
 // A comment or event right after the label counts, although `updated_at` is ignored there.
