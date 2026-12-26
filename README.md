@@ -4,19 +4,19 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.60.0 (December 2026)
+### Latest: v4.61.0 (December 2026)
 
-- **The provenance file on a release matches the package on npm** — it's npm's own, checked before it's attached, in every repo without a change. Packages outside npm and Docker images can be signed too.
-- **Publish commands run without a shell** — the generated ones work as before; custom ones that need a shell are refused before anything is published.
-- **Release notes no longer mention strangers** — stray `@names` in a changelog are written as code.
-- [View full v4.60.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.60.0.md)
+- **Test on another OS with files built once on Linux** — for a build that can't run on Windows but whose result has to work there. Off by default; set `prebuild_command`, `prebuild_paths` and `extra_test_os`.
+- **A multi-line command on Windows fails** instead of running only its first line and passing.
+- **The CLA check asks for only the permissions it needs** — if you use your own App, check the upgrade notes.
+- [View full v4.61.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md)
 
 ### Recent Releases
 
+- **v4.60.0** (December 2026) — the provenance file on a release matches the package on npm, other packages and Docker images can be signed, and publish commands run without a shell ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.60.0.md))
 - **v4.59.4** (December 2026) — the Scorecard image is checked before it runs, a fixed crane version, and this repo's tests run in CI ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.4.md))
 - **v4.59.3** (December 2026) — the pre-commit hook template installs from a git worktree ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.3.md))
 - **v4.59.2** (December 2026) — CLDMV/.github references are always `@v4`, the validator fails a pin, and docker publish loads its image-name step from `v4` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.2.md))
-- **v4.59.1** (December 2026) — publishing works again after v4.59.0's publish workflow pointed at a commit that was gone ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.1.md))
 
 ## 📋 Quick Start
 
