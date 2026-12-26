@@ -54,6 +54,15 @@ const STUB = `
 		if (method === "GET") {
 			if (p === "/issues") return json(200, state.item.state === "open" && searchParams.get("page") === "1" ? [state.item] : []);
 			if ([].concat(state.failing).includes(method + " " + p)) return json(500, { message: "Server Error" });
+			if (p === "/pulls") {
+				const ref = searchParams.get("head")?.split(":")[1];
+				// Forks are listed too, so that the sweep's own look at the repo is tested.
+				const size = Number(searchParams.get("per_page"));
+				const start = (Number(searchParams.get("page")) - 1) * size;
+				const list = json(200, state.pulls.filter((pull) => pull.head.ref === ref).slice(start, start + size));
+				list.headers.set("x-ratelimit-remaining", state.remaining);
+				return list;
+			}
 			if (p === "/issues/1") return json(200, { ...state.item, ...state.meanwhile });
 			if (p === "/issues/1/events") {
 				const size = Number(searchParams.get("per_page"));
@@ -107,7 +116,7 @@ const STUB = `
 `;
 
 /** One open item, last active on day 0, and the means to run the sweep on it. */
-function simulate({ isPR = false, labels = ["status: needs information"] } = {}) {
+function simulate({ isPR = false, labels = ["status: needs information"], branches = {}, others = 0 } = {}) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "stale-sweep-"));
 	const stateFile = path.join(root, "state.json");
 	const stubFile = path.join(root, "stub.mjs");
@@ -122,7 +131,16 @@ function simulate({ isPR = false, labels = ["status: needs information"] } = {})
 		updated_at: new Date(START).toISOString(),
 		...(isPR ? { pull_request: {} } : {})
 	};
-	let state = { item, events: [], comments: [], calls: [], failing: "" };
+	const { head = "feat/x", base = "master", from = "example-org/example", defaultBranch = "master" } = branches;
+	const pull = {
+		number: 1,
+		head: { ref: head, repo: from ? { full_name: from } : null },
+		base: { ref: base, repo: { full_name: "example-org/example", default_branch: defaultBranch } }
+	};
+	// `others` adds release pull requests with other numbers, to fill a page of the list.
+	const release = { ...pull, number: 2, head: { ref: "next", repo: { full_name: "example-org/example" } } };
+	const pulls = [...(isPR ? [pull] : []), ...Array(others).fill(release)];
+	let state = { item, pulls, events: [], comments: [], calls: [], failing: "" };
 	let exitCode = 0;
 	const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
 	save();
@@ -649,6 +667,7 @@ const MANY = `
 		const state = JSON.parse(fs.readFileSync(file, "utf8"));
 		const first = searchParams.get("page") === "1" || !searchParams.has("page");
 		if (p === "/issues") return json(200, first ? state.items.filter((i) => i.state === "open") : []);
+		if (p === "/pulls") return json(500, { message: "Server Error" });
 		const [, , number, rest = ""] = p.match(/^\\/(issues)\\/(\\d+)(.*)$/);
 		const item = state.items[number - 1];
 		if (method === "GET") {
@@ -746,6 +765,13 @@ const MANY = `
 	const later = await sweep(75);
 	eq(later.calls, ["#1 POST comments", "#2 PATCH", "#2 POST comments"], "nor being closed");
 	eq(later.code, 1, "and the run still fails");
+	// The pull requests can't be listed; the issue is swept all the same.
+	fs.writeFileSync(stateFile, JSON.stringify({ items: [item(1, { pull_request: {} }), item(2)], calls: [] }));
+	const blind = await sweep(400);
+	eq(blind.calls, ["#2 POST comments", "#2 POST labels"], "without the pull request list, the PR is left and the issue is marked");
+	eq(blind.code, 0, "a warning, not a failed run");
+	eq(blind.output.includes("::warning::Could not list the pull requests"), true, "the log says so");
+	eq(blind.summary.includes("pull requests"), true, "and so does the summary");
 	fs.rmSync(root, { recursive: true, force: true });
 }
 
@@ -904,6 +930,78 @@ const releasedMark = (sim, day) =>
 	const item = { labels: [{ name: "Stale: Closing" }, { name: "STALE" }] };
 	eq(itemMarks({ item, isPR: true, config }).on, ["stale: closing", "stale"], "the marks on a pull request, closing one first");
 	eq(itemMarks({ item, isPR: false, config }).on, ["stale"], "an issue has the one mark");
+}
+
+/** Both marks, put on by the sweep on day 1. */
+const oldMarks = (sim, names = BOTH) =>
+	sim.act(1, (state, at) => {
+		for (const name of names) {
+			state.item.labels.push({ name });
+			state.events.push({ event: "labeled", label: { name }, actor: { login: "sweeper[bot]", type: "Bot" }, created_at: at });
+		}
+	});
+
+for (const head of ["next", "hotfixes"]) {
+	for (const defaultBranch of ["master", "main"]) {
+		const what = `release PR, ${head} into ${defaultBranch}`;
+		const release = () => pr({ branches: { head, base: defaultBranch, defaultBranch } });
+		const sim = release();
+		for (const day of [30, 60, 400]) eq(await sim.sweep(day), [], `${what}: not marked on day ${day}`);
+		sim.end();
+
+		const marked = release();
+		oldMarks(marked);
+		eq(await marked.sweep(100), UNSTALE_BOTH, `${what}: old marks come off, and it isn't closed`);
+		eq(await marked.sweep(200), [], `${what}: and stay off`);
+		marked.end();
+
+		const stale = release();
+		oldMarks(stale, ["stale"]);
+		eq(await stale.sweep(100), UNSTALE, `${what}: a lone \`stale\` comes off`);
+		stale.end();
+	}
+}
+
+for (const [what, branches] of [
+	["a fork's next", { head: "next", from: "someone/example" }],
+	["next of a deleted repo", { head: "next", from: null }],
+	["next into another branch", { head: "next", base: "dev" }],
+	["a feature branch into the default branch", { head: "feat/x" }],
+	["`Next` into the default branch", { head: "Next" }],
+	["next into master where main is the default", { head: "next", defaultBranch: "main" }]
+]) {
+	const sim = pr({ branches });
+	eq(await sim.sweep(30), MARK, `PR, ${what}: treated like any other`);
+	sim.end();
+}
+
+for (const [how, options, run] of [
+	["the list fails", {}, { failing: "GET /pulls" }],
+	["the list is cut short", { others: 100 }, { remaining: 10 }],
+	["the list is at the page cap", { others: 1000 }, {}]
+]) {
+	const sim = pr({ branches: { head: "next" }, ...options });
+	eq(await sim.sweep(400, run), [], `PR, ${how}: not marked`);
+	sim.end();
+
+	const marked = pr(options);
+	oldMarks(marked);
+	eq(await marked.sweep(100, run), [], `PR, ${how}: not closed`);
+	eq([marked.labels, marked.exitCode], [BOTH, 0], `PR, ${how}: left as it was`);
+	// Past the page cap the list stays too long, run after run; the others are passing troubles.
+	const lasting = options.others === 1000;
+	eq(
+		await marked.sweep(101),
+		lasting ? [] : CLOSE,
+		`PR, ${how}: ${lasting ? "still left the next day" : "closed by the next run that can read it"}`
+	);
+	marked.end();
+}
+
+{
+	const sim = simulate();
+	eq(await sim.sweep(60, { failing: "GET /pulls" }), MARK, "an issue isn't affected");
+	sim.end();
 }
 
 // A comment or event right after the label counts, although `updated_at` is ignored there.

@@ -8,7 +8,7 @@
 #
 
 name: "Stale Sweep"
-description: "Mark inactive PRs, and inactive issues that wait for somebody else, stale; close after a grace period (PRs get a second, closing mark first); un-stale on activity. Replaces actions/stale@v9 with a no-dep org-managed implementation that uses the bot identity for comments. Batch 2.3 from tmp/plan-future-workflows.md."
+description: "Mark inactive PRs, and inactive issues that wait for somebody else, stale; close after a grace period (PRs get a second, closing mark first); un-stale on activity; release PRs are left alone. Replaces actions/stale@v9 with a no-dep org-managed implementation that uses the bot identity for comments. Batch 2.3 from tmp/plan-future-workflows.md."
 
 inputs:
   # Issues
