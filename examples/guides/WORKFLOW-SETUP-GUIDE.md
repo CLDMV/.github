@@ -578,6 +578,8 @@ Daily 05:13 UTC sweep that marks inactive issues / PRs as stale and closes them 
 
 **Key inputs** — `dry_run` (preview mode for first run on a backlog), `days_before_issue_stale` (default `60`), `days_before_issue_close` (default `14`), `days_before_pr_stale` (default `30`), `days_before_pr_close` (default `7`).
 
+**Kept open** — an issue or PR with an assignee, a milestone, or one of the labels `pinned` and `status: blocked`. For issues also `status: confirmed`, `status: in progress`, `release: deferred`, `security`, `help wanted` and `good first issue`; for PRs also `work-in-progress`, `dependencies` and `type: dependencies`. Any one of these is enough. Setting `exempt_issue_labels` or `exempt_pr_labels` replaces that default list.
+
 ---
 
 ### 🤖 Bot Commands
