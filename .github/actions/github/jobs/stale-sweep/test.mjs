@@ -99,6 +99,17 @@ for (const name of ["pinned", "help wanted", "good first issue", "status: blocke
 eq(config.exemptIssueLabels.includes("release: deferred"), true, "issue default exempts `release: deferred`");
 eq(orgLabels.has("release: deferred"), true, "`release: deferred` exists in data/github-labels.json");
 eq(config.exemptPrLabels.includes("release: deferred"), false, "PR default doesn't exempt `release: deferred`");
+for (const name of ["status: confirmed", "status: in progress"]) {
+	eq(config.exemptIssueLabels.includes(name), true, `issue default exempts \`${name}\``);
+	eq(orgLabels.has(name), true, `\`${name}\` exists in data/github-labels.json`);
+	eq(run(issue([name])).action, Action.SKIP, `an inactive \`${name}\` issue is skipped, not marked stale`);
+	eq(
+		run(issue([name, "stale"]), { staleDaysAgo: 20 }).action,
+		Action.UNSTALE,
+		`a \`${name}\` issue already marked is un-staled, not closed`
+	);
+	eq(config.exemptPrLabels.includes(name), false, `PR default doesn't exempt \`${name}\``);
+}
 for (const name of ["pinned", "status: blocked", "type: dependencies"]) {
 	eq(config.exemptPrLabels.includes(name), true, `PR default exempts \`${name}\``);
 	eq(orgLabels.has(name), true, `\`${name}\` exists in data/github-labels.json`);
