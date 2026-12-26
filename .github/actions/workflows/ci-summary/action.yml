@@ -17,7 +17,7 @@ inputs:
     description: "Result of the CI (build & test) job"
     required: true
   run-failed:
-    description: "true when any job that ran failed — the gates (paths, master-sync, commit, commit subjects), the ci/type-check/lint-format legs, the python test, extra-OS, browser test/coverage (plans and legs) and coverage shard jobs, and the coverage badge and PR comment jobs. Set from the jobs' results, because on a test-skipped change the ci job is skipped and its result alone can't carry a cheap leg's failure."
+    description: "true when any job that ran failed — the gates (paths, master-sync, commit, commit subjects), the ci/type-check/lint-format legs, the python test, extra-OS, prebuild, extra-OS test, browser test/coverage (plans and legs) and coverage shard jobs, and the coverage badge and PR comment jobs. Set from the jobs' results, because on a test-skipped change the ci job is skipped and its result alone can't carry a cheap leg's failure."
     required: false
     default: "false"
   test-skip:

@@ -30,12 +30,12 @@ The cached paths must be gitignored. They are restored into the working tree bef
 
 Every job that runs a build restores before it and saves right after it:
 
-| Entry point                                                       | Jobs                                                                                      |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `workflow-ci.yml`                                                 | the Node matrix legs, the type-check job, the coverage-badge and coverage-PR-comment legs |
-| `reusable-bundle-size.yml` (called directly by `bundle-size.yml`) | the HEAD and BASE builds                                                                  |
-| `workflow-next-release.yml`, `workflow-hotfixes-release.yml`      | the release-PR create and refresh builds                                                  |
-| `workflow-publish.yml`                                            | forwards both inputs to its build-and-test build                                          |
+| Entry point                                                       | Jobs                                                                                                               |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `workflow-ci.yml`                                                 | the Node matrix legs, the type-check job, the coverage-badge and coverage-PR-comment legs, the prebuild job (#798) |
+| `reusable-bundle-size.yml` (called directly by `bundle-size.yml`) | the HEAD and BASE builds                                                                                           |
+| `workflow-next-release.yml`, `workflow-hotfixes-release.yml`      | the release-PR create and refresh builds                                                                           |
+| `workflow-publish.yml`                                            | forwards both inputs to its build-and-test build                                                                   |
 
 `workflow-publish.yml` forwards the inputs since v4.45.6. It shipped a release after the reusables, because this repo publishes itself through `workflow-publish.yml` at `@v4` and an input the tagged reusable doesn't declare fails the run (the same two-phase rollout as [satellite packages](satellite-packages.md#rollout)). Set the same values in `publish.yml` as in `ci.yml` so publish-time builds hit the same cache. The publish flow's release job no longer builds — its release assets come from the build-and-test artifact — so there is no separate publish build to cache around.
 

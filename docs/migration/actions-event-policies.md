@@ -31,7 +31,7 @@ The CLA workflow's signature recording still runs for comments on fork pull requ
 
 ## What the bootstrap checks
 
-When `org-bootstrap-repo` runs against a public repository it reads `GET /repos/{owner}/{repo}/actions/policies` (which includes policies inherited from the org by default) and warns when no active policy covers the shared callers: the warning names the missing events and workflow patterns so the org admin can extend the policy. The check never fails the bootstrap, and a private repository skips it entirely (the default policy does not apply to private repositories).
+When `org-bootstrap-repo` runs against a public repository it reads `GET /repos/{owner}/{repo}/actions/policies` (which includes policies inherited from the org by default), then each policy by its id for the conditions and rules, and warns when no active policy covers the shared callers: the warning names the missing events and workflow patterns so the org admin can extend the policy. The check never fails the bootstrap, and a private repository skips it entirely (the default policy does not apply to private repositories).
 
 ## Migration note
 

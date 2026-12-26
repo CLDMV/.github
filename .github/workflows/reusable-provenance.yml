@@ -66,8 +66,9 @@
 # the job helps. A registry that can't be reached is not "unknown": that keeps
 # waiting and ends as a warning.
 #
-# Use it only in a repo that publishes to npm. The job waits up to 20 minutes
-# for the registry to list the version before it gives up.
+# It suits every repo. The job waits up to 20 minutes for the registry to list
+# the version before it gives up; when npm doesn't know the package at all, it
+# stops after about a minute.
 #
 # Tags: `v1.2.3` is a core release: the core package and every satellite named
 # in extra_packages get one file each. A satellite's own release

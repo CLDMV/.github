@@ -266,7 +266,9 @@ jobs:
                   top_type="$(jq -r '.manifests[0].mediaType // ""' index.json)"
                   if in_types "$top_type" "$index_types"; then
                       # Attestation manifests (provenance, SBOM) are not images.
-                      entries="$(jq -c '.manifests[] | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")' "$(blob "$top_digest")")"
+                      # buildx gives them both the annotation and the platform
+                      # unknown/unknown. Only an entry with both is left out.
+                      entries="$(jq -c '.manifests[] | select((.annotations["vnd.docker.reference.type"] == "attestation-manifest" and .platform.os == "unknown" and .platform.architecture == "unknown") | not)' "$(blob "$top_digest")")"
                   elif in_types "$top_type" "$image_types"; then
                       config="$(blob "$(jq -r '.config.digest' "$(blob "$top_digest")")")"
                       entries="$(jq -c --slurpfile c "$config" '.manifests[0] + {platform: ($c[0] | {os, architecture, variant})}' index.json)"
@@ -376,8 +378,10 @@ jobs:
             - name: Upload Trivy SARIF (image 1)
               # `always()` so SARIF lands in the Security tab even when the
               # scan step exited 1 from a finding above scan_severity —
-              # otherwise the gate-failure case loses its evidence.
-              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-1.conclusion != 'skipped'
+              # otherwise the gate-failure case loses its evidence. Only after
+              # the check above passed, so a result is never filed under
+              # another image's category.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-1.conclusion != 'skipped' && steps.verify-1.outcome == 'success'
               uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   sarif_file: trivy-1.sarif
@@ -425,8 +429,10 @@ jobs:
             - name: Upload Trivy SARIF (image 2)
               # `always()` so SARIF lands in the Security tab even when the
               # scan step exited 1 from a finding above scan_severity —
-              # otherwise the gate-failure case loses its evidence.
-              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-2.conclusion != 'skipped'
+              # otherwise the gate-failure case loses its evidence. Only after
+              # the check above passed, so a result is never filed under
+              # another image's category.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-2.conclusion != 'skipped' && steps.verify-2.outcome == 'success'
               uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   sarif_file: trivy-2.sarif
@@ -474,8 +480,10 @@ jobs:
             - name: Upload Trivy SARIF (image 3)
               # `always()` so SARIF lands in the Security tab even when the
               # scan step exited 1 from a finding above scan_severity —
-              # otherwise the gate-failure case loses its evidence.
-              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-3.conclusion != 'skipped'
+              # otherwise the gate-failure case loses its evidence. Only after
+              # the check above passed, so a result is never filed under
+              # another image's category.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-3.conclusion != 'skipped' && steps.verify-3.outcome == 'success'
               uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   sarif_file: trivy-3.sarif
@@ -523,8 +531,10 @@ jobs:
             - name: Upload Trivy SARIF (image 4)
               # `always()` so SARIF lands in the Security tab even when the
               # scan step exited 1 from a finding above scan_severity —
-              # otherwise the gate-failure case loses its evidence.
-              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-4.conclusion != 'skipped'
+              # otherwise the gate-failure case loses its evidence. Only after
+              # the check above passed, so a result is never filed under
+              # another image's category.
+              if: (inputs.enable_container_scan == true || inputs.enable_container_scan == 'true') && inputs.scan_sarif_upload && always() && steps.scan-4.conclusion != 'skipped' && steps.verify-4.outcome == 'success'
               uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
               with:
                   sarif_file: trivy-4.sarif

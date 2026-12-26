@@ -45,12 +45,16 @@ import { getInput, setOutput } from "../../../common/common/core.mjs";
 
 const PR_REF_RE = /\(#(\d+)\)/g;
 const RESOLVES_MARKER_RE = /<!--\s*gh-broker:resolves:\s*([\d,\s#]+?)\s*-->/gi;
-// Keyword, then one issue reference in any form GitHub accepts as a closing
-// reference: `#N`, `owner/repo#N`, a full issue URL, or either of the first two
-// wrapped as a markdown link label (`[#N](url)`). Groups: 1/2 = owner/repo of a
-// qualified ref, 3 = its number; 4/5/6 = owner/repo/number of an issue URL.
-const CLOSE_KW_RE =
-	/\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+\[?(?:(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b|https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\b)/gi;
+// One issue reference in any form GitHub accepts as a closing reference: `#N`,
+// `owner/repo#N`, a full issue URL, or either of the first two wrapped as a
+// markdown link label (`[#N](url)`). Groups: 1/2 = owner/repo of a qualified
+// ref, 3 = its number; 4/5/6 = owner/repo/number of an issue URL.
+const ISSUE_REF = String.raw`\[?(?:(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b|https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\b)`;
+// A keyword, whitespace, then one reference. Every keyword takes exactly one
+// reference: no colon after the keyword and no comma-separated list.
+const keywordRe = (keywords) => new RegExp(String.raw`\b(?:${keywords})\s+${ISSUE_REF}`, "gi");
+const CLOSE_KW_RE = keywordRe("fix(?:es|ed)?|close[sd]?|resolve[sd]?");
+const REFS_KW_RE = keywordRe("refs?");
 
 /**
  * Extract every `(#N)` PR reference from a commit subject. Conservative —
@@ -103,21 +107,17 @@ export function extractResolvesMarkers(text) {
 }
 
 /**
- * Pull every issue number off a block of text via the
- * `(fix(es|ed)?|close[sd]?|resolve[sd]?) <ref>` keyword regex — the same forms
- * GitHub's own native auto-close recognizes. `<ref>` is `#N`, `[#N](url)`,
- * `owner/repo#N`, `[owner/repo#N](url)` or
- * `https://github.com/owner/repo/issues/N`. Qualified refs and URLs only count
- * when they name the repo passed in `owner`/`repo` (case-insensitive); without
- * a repo they're ignored, since they may point anywhere.
- * @public
+ * Every issue number `pattern` (a {@link keywordRe}) names in `text`. Qualified
+ * refs and URLs only count when they name the repo passed in `owner`/`repo`
+ * (case-insensitive); without a repo they're ignored, since they may point
+ * anywhere.
  */
-export function extractCloseKeywords(text, { owner, repo } = {}) {
+function extractKeywordRefs(pattern, text, { owner, repo }) {
 	const found = new Set();
 	if (typeof text !== "string" || !text) return found;
 	const self = owner && repo ? `${owner}/${repo}`.toLowerCase() : null;
 	let m;
-	const re = new RegExp(CLOSE_KW_RE.source, CLOSE_KW_RE.flags);
+	const re = new RegExp(pattern.source, pattern.flags);
 	while ((m = re.exec(text)) !== null) {
 		const [, refOwner, refRepo, refNum, urlOwner, urlRepo, urlNum] = m;
 		if (refNum !== undefined) {
@@ -127,6 +127,29 @@ export function extractCloseKeywords(text, { owner, repo } = {}) {
 		}
 	}
 	return found;
+}
+
+/**
+ * Pull every issue number off a block of text via the
+ * `(fix(es|ed)?|close[sd]?|resolve[sd]?) <ref>` keyword regex — the same forms
+ * GitHub's own native auto-close recognizes. `<ref>` is `#N`, `[#N](url)`,
+ * `owner/repo#N`, `[owner/repo#N](url)` or
+ * `https://github.com/owner/repo/issues/N`. See {@link extractKeywordRefs} for
+ * how qualified refs and URLs are matched against `owner`/`repo`.
+ * @public
+ */
+export function extractCloseKeywords(text, { owner, repo } = {}) {
+	return extractKeywordRefs(CLOSE_KW_RE, text, { owner, repo });
+}
+
+/**
+ * The issues a text names with `Ref` / `Refs`: work toward an issue that does
+ * not resolve it. Reads references exactly as {@link extractCloseKeywords} does,
+ * one per keyword.
+ * @public
+ */
+export function extractRefsKeywords(text, { owner, repo } = {}) {
+	return extractKeywordRefs(REFS_KW_RE, text, { owner, repo });
 }
 
 /**
@@ -142,6 +165,27 @@ export function extractCloseKeywords(text, { owner, repo } = {}) {
 export function sourcePRTexts({ body, comments, commits } = {}) {
 	return [body || "", ...(comments || []).map((c) => c?.body || ""), ...(commits || []).map((c) => c?.commit?.message || "")];
 }
+
+/**
+ * The issues one source PR (or one commit, as `{ commits: [c] }`) resolves:
+ * closing keywords and `gh-broker:resolves:` markers over {@link sourcePRTexts}.
+ * The title is not read.
+ * @public
+ */
+export function extractResolvedIssues(source, { owner, repo } = {}) {
+	const found = new Set();
+	for (const text of sourcePRTexts(source)) {
+		for (const n of extractResolvesMarkers(text)) found.add(n);
+		for (const n of extractCloseKeywords(text, { owner, repo })) found.add(n);
+	}
+	return found;
+}
+
+/** The comment a release leaves on an issue just before closing it. @public */
+export const releaseCloseComment = (version, sourcePR) => `Closed in ${version} — resolved by #${sourcePR}.`;
+
+/** Whether `body` is such a comment. @public */
+export const isReleaseCloseComment = (body) => /^Closed in \S+ — resolved by #\d+\.$/.test(String(body || "").trim());
 
 /**
  * List every commit in `base...head` via the compare REST endpoint, paging
@@ -300,10 +344,9 @@ async function main() {
 				paginate(`/issues/${sourcePR}/comments`, { token, owner, repo }),
 				paginate(`/pulls/${sourcePR}/commits`, { token, owner, repo })
 			]);
-			const texts = sourcePRTexts({ body: sourcePRData?.body, comments: comments.items, commits: prCommits.items });
-			for (const text of texts) {
-				collectInto(issueSources, extractResolvesMarkers, text, sourcePR);
-				collectInto(issueSources, closeKeywords, text, sourcePR);
+			const source = { body: sourcePRData?.body, comments: comments.items, commits: prCommits.items };
+			for (const n of extractResolvedIssues(source, { owner, repo })) {
+				if (!issueSources.has(n)) issueSources.set(n, sourcePR);
 			}
 		} catch (err) {
 			console.log(`⚠️ Could not read PR #${sourcePR} (description/comments/commits): ${err.message}`);
@@ -323,12 +366,7 @@ async function main() {
 				console.log(`⏭️ #${issueNumber} already ${issue?.state || "missing"} — skipping.`);
 				continue;
 			}
-			await api(
-				"POST",
-				`/issues/${issueNumber}/comments`,
-				{ body: `Closed in ${releaseVersion} — resolved by #${sourcePR}.` },
-				{ token, owner, repo }
-			);
+			await api("POST", `/issues/${issueNumber}/comments`, { body: releaseCloseComment(releaseVersion, sourcePR) }, { token, owner, repo });
 			await api("PATCH", `/issues/${issueNumber}`, { state: "closed", state_reason: "completed" }, { token, owner, repo });
 			closed.push(issueNumber);
 			console.log(`✅ Closed #${issueNumber} (resolved by #${sourcePR}).`);
