@@ -99,7 +99,10 @@ try {
 
 	// Full -tzvf lines (mode, owner, size, path), sorted — a mode difference
 	// between the pack path and the artifact path must not pass silently.
-	const listing = (tar) => execFileSync("tar", ["-tzvf", tar], { encoding: "utf8" }).split("\n").filter(Boolean).sort().join("\n");
+	// The time is left out: the two archives can be built in different minutes.
+	const withoutTime = (line) => line.replace(/ \d{4}-\d{2}-\d{2} \d{2}:\d{2} /, " ");
+	const lines = (tar) => execFileSync("tar", ["-tzvf", tar], { encoding: "utf8" }).split("\n").filter(Boolean);
+	const listing = (tar) => lines(tar).map(withoutTime).sort().join("\n");
 	eq(listing(newTar), listing(oldTar), "the artifact path produced the same tar.gz listing as the pack path, modes included");
 	const runShLine = (tar) =>
 		execFileSync("tar", ["-tzvf", tar], { encoding: "utf8" })
