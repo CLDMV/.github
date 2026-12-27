@@ -7,8 +7,8 @@ Shared GitHub Actions workflows for the CLDMV organization.
 ### Latest: v4.61.0 (December 2026)
 
 - **Test on another OS with files built once on Linux** — for a build that can't run on Windows but whose result has to work there. Off by default; set `prebuild_command`, `prebuild_paths` and `extra_test_os`.
-- **A multi-line command on Windows fails** instead of running only its first line and passing.
-- **The CLA check asks for only the permissions it needs** — if you use your own App, check the upgrade notes.
+- **The stale sweep closes less** — only issues that wait for somebody else, never a release pull request, and a quiet pull request gets a first mark at 30 days and a closing mark at 60 before it closes a week later.
+- **Safer defaults** — a multi-line command on Windows fails instead of running only its first line, and the CLA check asks for only the permissions it needs. If you use your own App, check the upgrade notes.
 - [View full v4.61.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md)
 
 ### Recent Releases
