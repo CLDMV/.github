@@ -5,6 +5,10 @@ inputs:
   github_token:
     description: "App token — needs contents: write + pull-requests: write (and must be allowed to land on the release branch), plus checks: read / statuses: read for the gate."
     required: true
+  runs_token:
+    description: "Token with actions: read, used to read the head's workflow runs. Default: github_token, which is enough on a public repo. When the runs can't be read, the gate judges checks by name only."
+    required: false
+    default: ""
   release_base_branches:
     description: "Comma-separated release/base branches the PR must target. Default master,main."
     required: false

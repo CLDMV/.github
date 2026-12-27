@@ -100,15 +100,15 @@ export function latestApprovalPresent(reviews, { allowedAssociations, requireAss
 /**
  * Evaluate the FULL check set on the head — check-runs and legacy commit
  * statuses, required and non-required alike — excluding this workflow's own
- * run and Dependabot's own update jobs. A check that ran more than once counts
- * by its newest run only. Returns "pending" while anything is unfinished,
+ * run and Dependabot's own update jobs. latestCheckRuns() decides which check
+ * runs count. Returns "pending" while anything is unfinished,
  * "failed" if anything concluded badly (outside the allow-list), else "passed".
  * @param {Array<{name?: string, status?: string, conclusion?: string|null, completed_at?: string|null}>} checkRuns
  * @param {Array<{context?: string, state?: string}>} statuses - `.statuses` from `/commits/{sha}/status` (legacy); ignored when empty.
- * @param {{selfPattern?: string, allowFailing?: Set<string>}} opts
+ * @param {{selfPattern?: string, allowFailing?: Set<string>, workflowRuns?: Array<object>}} opts
  * @returns {{state: "pending"|"failed"|"passed", pending: string[], failed: string[]}}
  */
-export function evaluateChecks(checkRuns, statuses, { selfPattern = "", allowFailing = new Set() }) {
+export function evaluateChecks(checkRuns, statuses, { selfPattern = "", allowFailing = new Set(), workflowRuns = [] }) {
 	const pending = [];
 	const failed = [];
 	const isSelf = (name) => !!selfPattern && !!name && name.includes(selfPattern);
@@ -120,7 +120,7 @@ export function evaluateChecks(checkRuns, statuses, { selfPattern = "", allowFai
 		cr.name === "Dependabot" && (!cr.app?.slug || cr.app.slug === "github-actions" || cr.app.slug === "dependabot");
 	const okConclusion = new Set(["success", "neutral", "skipped"]);
 
-	for (const cr of latestCheckRuns(checkRuns)) {
+	for (const cr of latestCheckRuns(checkRuns, workflowRuns)) {
 		if (isSelf(cr.name) || isDependabotUpdate(cr)) continue;
 		// GitHub can return a finished check run with a stale status
 		// ("in_progress" plus a conclusion and completed_at, CLDMV/.github#514).
@@ -151,20 +151,57 @@ export function evaluateChecks(checkRuns, statuses, { selfPattern = "", allowFai
 }
 
 /**
- * Keep only the newest check run per check name (and app). The commit
- * check-runs API dedupes `filter=latest` within a check suite only, so a
- * workflow that ran again in a new suite on the same head SHA comes back
+ * The check runs that count for the gate: the newest one per check name, app
+ * and workflow, without the cancelled ones a green rerun replaced.
+ *
+ * The commit check-runs API dedupes `filter=latest` within a check suite only,
+ * so a workflow that ran again in a new suite on the same head SHA comes back
  * twice: the old failing run next to the fresh passing one
  * (CLDMV/.github#574). Branch rulesets judge a check by its latest run, and
- * so does this gate. Newest = latest `started_at`, then the higher `id`.
+ * so does this gate. Newest = latest `started_at`, then the higher `id`. Two
+ * workflows whose jobs share a name are two checks; neither replaces the other.
+ *
+ * A name alone can't find every replaced check: a matrix job cancelled before
+ * it started keeps its unfilled name (`Test Shards (${{ matrix.node-version }})`),
+ * which no rerun reports again (CLDMV/.github#832). So a `cancelled` check
+ * run also stops counting once the newest run of its workflow, for the same
+ * event, branch and pull requests, ended in success and the check isn't from
+ * that run's current attempt. A failed check is never dropped this way. The
+ * newest run is the one that started last, not the highest `run_number`: a
+ * re-run of an older run keeps its number and gets a new `run_started_at`.
+ * While one of those runs is still going, or has no start time to compare,
+ * nothing is dropped.
+ *
+ * Without `workflowRuns` only the name and the app are compared.
  * @param {Array<{id?: number, name?: string, started_at?: string|null, app?: {id?: number}|null}>} checkRuns
+ * @param {Array<{check_suite_id?: number, workflow_id?: number, event?: string, head_branch?: string, run_number?: number, conclusion?: string|null, run_started_at?: string, pull_requests?: Array<{number: number}>}>} [workflowRuns]
  * @returns {Array<object>}
  */
-export function latestCheckRuns(checkRuns) {
+export function latestCheckRuns(checkRuns, workflowRuns = []) {
+	const bySuite = new Map();
+	const newestRun = new Map();
+	const unsettled = new Set();
+	const runKey = (run) => [run.workflow_id, run.event, run.head_branch, ...(run.pull_requests || []).map((p) => p.number).sort()].join("|");
+	const startedAfter = (a, b) => Date.parse(a.run_started_at) - Date.parse(b.run_started_at) || (a.run_number ?? 0) - (b.run_number ?? 0);
+	for (const run of workflowRuns || []) {
+		bySuite.set(run.check_suite_id, run);
+		if (!run.conclusion || Number.isNaN(Date.parse(run.run_started_at))) unsettled.add(runKey(run));
+		const seen = newestRun.get(runKey(run));
+		if (!seen || startedAfter(run, seen) > 0) newestRun.set(runKey(run), run);
+	}
+	const isReplaced = (cr, run) => {
+		if (cr.conclusion !== "cancelled" || !run || unsettled.has(runKey(run))) return false;
+		const last = newestRun.get(runKey(run));
+		if (last.conclusion !== "success") return false;
+		return last.check_suite_id !== run.check_suite_id || Date.parse(cr.started_at) < Date.parse(last.run_started_at);
+	};
+
 	const newest = new Map();
 	const time = (cr) => (cr.started_at ? Date.parse(cr.started_at) || 0 : 0);
 	for (const cr of checkRuns || []) {
-		const key = `${cr.app?.id ?? ""}|${cr.name ?? ""}`;
+		const run = bySuite.get(cr.check_suite?.id);
+		if (isReplaced(cr, run)) continue;
+		const key = `${cr.app?.id ?? ""}|${run?.workflow_id ?? ""}|${cr.name ?? ""}`;
 		const seen = newest.get(key);
 		if (!seen || time(cr) > time(seen) || (time(cr) === time(seen) && (cr.id ?? 0) > (seen.id ?? 0))) {
 			newest.set(key, cr);
@@ -181,6 +218,27 @@ async function listCheckRuns(sha, { token, owner, repo }) {
 		const batch = res?.check_runs || [];
 		out.push(...batch);
 		if (batch.length < 100) break;
+	}
+	return out;
+}
+
+/**
+ * All workflow runs on a commit, following pagination. When they can't be read
+ * the gate goes on without them and judges checks by name and app only, so a
+ * cancelled check that no rerun reports again keeps blocking.
+ */
+export async function listWorkflowRuns(sha, { token, owner, repo }) {
+	const out = [];
+	try {
+		for (let page = 1; page <= 10; page++) {
+			const res = await api("GET", `/actions/runs?head_sha=${sha}&per_page=100&page=${page}`, null, { token, owner, repo });
+			const batch = res?.workflow_runs || [];
+			out.push(...batch);
+			if (batch.length < 100) break;
+		}
+	} catch (err) {
+		console.log(`⚠️ Could not read the workflow runs of ${sha.slice(0, 9)} (${err.message}); judging checks by name and app only.`);
+		return [];
 	}
 	return out;
 }
@@ -218,6 +276,7 @@ async function resolveReleasePr({ prNumberInput, headBranchInput, integrationBra
 
 async function main() {
 	const token = getInput("github_token", { required: true });
+	const runsToken = getInput("runs_token") || token;
 	const releaseBaseBranches = csvSet(getInput("release_base_branches"), "master,main");
 	const integrationBranches = csvSet(getInput("integration_branches"), "next,hotfixes");
 	const allowedAssociations = csvSet(getInput("allowed_associations"), "MEMBER,OWNER");
@@ -292,11 +351,12 @@ async function main() {
 
 	// Gate 2 — the FULL check set (required + non-required) must be finished and green.
 	const headSha = pr.head.sha;
-	const [checkRuns, statusResp] = await Promise.all([
+	const [checkRuns, workflowRuns, statusResp] = await Promise.all([
 		listCheckRuns(headSha, { token, owner, repo }),
+		listWorkflowRuns(headSha, { token: runsToken, owner, repo }),
 		api("GET", `/commits/${headSha}/status`, null, { token, owner, repo })
 	]);
-	const verdict = evaluateChecks(checkRuns, statusResp?.statuses || [], { selfPattern, allowFailing });
+	const verdict = evaluateChecks(checkRuns, statusResp?.statuses || [], { selfPattern, allowFailing, workflowRuns });
 	if (verdict.state === "pending") {
 		console.log(`⏳ PR #${prNumber}: waiting on ${verdict.pending.length} unfinished check(s): ${verdict.pending.join(", ")}`);
 		setOutputs({ merged: "false", "pr-number": String(prNumber) });
