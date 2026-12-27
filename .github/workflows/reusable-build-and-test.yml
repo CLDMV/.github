@@ -351,15 +351,18 @@ jobs:
                   app-client-id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   app-private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-    # One check per Node version over every shard's manifest. `always()` so a
-    # failed, cancelled or missing shard fails here instead of being skipped
+    # One check per Node version over every shard's manifest. `!cancelled()` so
+    # a failed, timed-out or missing shard fails here instead of being skipped
     # past: vitest-runner's check fails unless every shard 1..n reported, on
     # one commit and one file list, with no file missed or run twice and none
     # failed. A failure here fails this workflow, and with it the caller's
-    # Required PR Check.
+    # Required PR Check. Not `always()`: in a cancelled run (a newer push on
+    # the branch) this job would still wait for a runner, and the new run stays
+    # pending until it has had one (#829). GitHub ends the job as `cancelled`
+    # then, which keeps this workflow from passing.
     test-shards:
         name: "🧩 Test Shards (${{ matrix.node-version }})"
-        if: always() && inputs.run_build_and_test == true && inputs.test_shards > 1
+        if: ${{ !cancelled() && inputs.run_build_and_test == true && inputs.test_shards > 1 }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         needs: [set-matrix, build-and-test-shard]
         strategy:
@@ -376,9 +379,8 @@ jobs:
                   echo "::error title=Test shards::Set Node.js Matrix didn't succeed, so no shard ran."
                   exit 1
 
-            # A cancelled run (a newer push on the branch) fails here, before
-            # the checkout and install, so it doesn't hold a runner for a check
-            # that can only fail.
+            # A shard job that hit its timeout ends as `cancelled` too. The
+            # check can only fail then, so skip the checkout and install.
             - name: Fail when the shard jobs were cancelled
               if: needs.build-and-test-shard.result == 'cancelled'
               shell: bash

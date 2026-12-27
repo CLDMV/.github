@@ -11,7 +11,7 @@
  * Policy shape (docs.github.com/en/rest/actions/policies):
  *   { id, name, target: "actions", source: "Enterprise"|"Organization"|…,
  *     enforcement: "active"|"evaluate"|"disabled",
- *     conditions: { repository_name: {include[], exclude[]},
+ *     conditions: { repository_name?: {include[], exclude[]},
  *                   workflow_path?: {include[], exclude[]} },
  *     rules: [{ type: "restrict_action_events",
  *               parameters: { allowed_events: [...] } }] }
@@ -96,7 +96,10 @@ export function coversPattern(policy, pattern) {
  * repository_name condition is matched by glob; a repository_id condition is
  * matched against the repo's numeric id; a repository_property condition
  * cannot be evaluated from the data the bootstrap has, so it is reported as
- * unconfirmable rather than as a miss.
+ * unconfirmable rather than as a miss. A policy without any of the three
+ * applies: the policies are read from the repository's own endpoint, which
+ * only lists the ones that apply to it and leaves an org policy's repository
+ * condition out (CLDMV/.github#831).
  */
 export function matchesRepo(policy, repoName, repoId) {
 	const cond = policy?.conditions || {};
@@ -116,7 +119,7 @@ export function matchesRepo(policy, repoName, repoId) {
 		if (!included) return false;
 		return !excludes.some((p) => matchGlob(p, repoName));
 	}
-	return false;
+	return true;
 }
 
 /** The events from the list that no restrict_action_events rule allows. */

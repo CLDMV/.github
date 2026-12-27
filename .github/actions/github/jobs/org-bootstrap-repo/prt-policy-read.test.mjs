@@ -106,6 +106,27 @@ for (const missing of ["conditions", "rules"]) {
 }
 ok("a policy that can't be read is reported", /-> 404/.test(await rejection(readPolicies(reader({ [LIST]: list }).get))));
 
+// ── an org policy as the repo endpoint returns it (#831) ────────────────
+// The repository condition is left out. Shape from
+// https://github.com/CLDMV/digby-ext-health/actions/runs/52181418587
+{
+	const applies = { ...full, conditions: { workflow_path: { include: patterns, exclude: [] } } };
+	const judge = async (policy) =>
+		evaluatePolicies(await readPolicies(reader({ [LIST]: list, [DETAIL]: policy }).get), {
+			repoName: "electron",
+			repoId: 42,
+			patterns,
+			events
+		});
+	ok("a policy without a repository condition covers the repo", (await judge(applies)).covered);
+	const evaluate = await judge({ ...applies, enforcement: "evaluate" });
+	ok("it still has to be active", !evaluate.covered && /evaluate/.test(evaluate.missing.join()), evaluate.missing.join());
+	const fewer = await judge({ ...applies, rules: [{ type: "restrict_action_events", parameters: { allowed_events: ["issues"] } }] });
+	ok("it still has to allow every event", !fewer.covered && /does not allow the events/.test(fewer.missing.join()), fewer.missing.join());
+	const other = await judge({ ...applies, conditions: { workflow_path: { include: [".github/workflows/other.yml"], exclude: [] } } });
+	ok("it still has to cover every workflow", !other.covered && /does not cover/.test(other.missing.join()), other.missing.join());
+}
+
 // ── the bootstrap action ────────────────────────────────────────────────
 
 /** Run the bootstrap against a public repo; `answers` maps policy paths to bodies. */

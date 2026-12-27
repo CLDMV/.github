@@ -105,10 +105,31 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+            # The gate reads the head's workflow runs to tell a cancelled check
+            # that a rerun replaced from one that still counts. A public repo's
+            # runs are readable with the token above; a private repo's need
+            # Actions read. That is a token of its own, because an App without
+            # the permission can't create a token that asks for it: the gate
+            # then judges checks by name only instead of not running at all.
+            - name: Create App token (workflow runs)
+              id: runs-token
+              if: github.event.repository.private
+              continue-on-error: true
+              uses: CLDMV/.github/.github/actions/github/steps/create-app-token@v4
+              with:
+                  client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  permission_actions_read: "true"
+              env:
+                  BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
+                  BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
             - name: Merge release PR
               uses: CLDMV/.github/.github/actions/github/jobs/release-merge@v4
               with:
                   github_token: ${{ steps.app-token.outputs.token }}
+                  runs_token: ${{ steps.runs-token.outputs.token }}
                   release_base_branches: ${{ inputs.release_base_branches }}
                   integration_branches: ${{ inputs.integration_branches }}
                   allowed_associations: ${{ inputs.allowed_associations }}
