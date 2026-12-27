@@ -43,7 +43,10 @@
 #
 # Required setup:
 #   - Bot App must have `Organization permissions → Members: read` for the
-#     org-member exemption.
+#     org-member exemption (not needed with `exempt_org_members: false`).
+#   - Bot App must have `Pull requests: write`, `Issues: write` and
+#     `Commit statuses: write`. If one is missing, the check fails on every
+#     PR from a branch in the same repo.
 #   - Bot App must have `Repository contents: write` on the ledger repo.
 #   - The ledger repo must NOT carry the v4 code-repo rulesets (PR required,
 #     `✅ Required PR Check`, required signatures). The bot writes signatures

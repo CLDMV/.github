@@ -5,7 +5,8 @@
  * policy (a ruleset-shaped policy with `restrict_action_events` rules and a
  * `workflow_path` condition) must explicitly allow it for the shared caller
  * templates to run. This module decides, from a policy list, whether one is
- * covered — it performs no I/O.
+ * covered. It performs no I/O itself: readPolicies() gets the request function
+ * from its caller.
  *
  * Policy shape (docs.github.com/en/rest/actions/policies):
  *   { id, name, target: "actions", source: "Enterprise"|"Organization"|…,
@@ -17,6 +18,32 @@
  *
  * @module @cldmv/.github.github.jobs.org-bootstrap-repo.prt-policy
  */
+
+/** Whether a policy carries what the check needs to judge it. */
+const isComplete = (policy) => Boolean(policy?.conditions) && Array.isArray(policy.rules);
+
+/**
+ * Read every Actions policy that applies to the repository, complete with its
+ * conditions and rules. GitHub wraps the list in `{ total_count, policies }`,
+ * and its entries can come without `conditions` and `rules`; those are read
+ * one by one.
+ *
+ * @param {(path: string) => Promise<any>} get - Reads a path below /repos/{owner}/{repo}.
+ * @returns {Promise<object[]>} The complete policies.
+ * @throws {Error} When a read fails or an answer has an unknown shape.
+ */
+export async function readPolicies(get) {
+	const answer = await get("/actions/policies?per_page=100");
+	const list = Array.isArray(answer) ? answer : answer?.policies;
+	if (!Array.isArray(list)) throw new Error("the answer has no list of policies");
+	const policies = [];
+	for (const entry of list) {
+		const policy = isComplete(entry) ? entry : await get(`/actions/policies/${entry.id}`);
+		if (!isComplete(policy)) throw new Error(`policy \`${entry.name}\` came without its conditions or rules`);
+		policies.push(policy);
+	}
+	return policies;
+}
 
 /** Convert a glob (`*`, `?`) into an anchored RegExp; `*` stops at `/`. */
 function globToRegExp(pattern) {
@@ -110,7 +137,7 @@ export function eventsAllowed(policy, events) {
 /**
  * Evaluate one policy against the check's inputs.
  *
- * @param {object} policy - A policy from GET /repos/{owner}/{repo}/actions/policies.
+ * @param {object} policy - A complete policy from readPolicies().
  * @param {object} args
  * @param {string} args.repoName - The bare repository name the bootstrap targets.
  * @param {number} [args.repoId] - The repository's numeric id (for repository_id conditions).
@@ -150,7 +177,7 @@ export function evaluatePolicy(policy, { repoName, repoId, patterns, events }) {
  * missing for the warning. Inherited policies (org/enterprise sources) arrive
  * in the same list when the read includes parents.
  *
- * @param {object[]} policies - The policy list from the API.
+ * @param {object[]} policies - The policies from readPolicies().
  * @param {object} args - Same as evaluatePolicy.
  * @returns {{ covered: boolean, missing: string[] }}
  */

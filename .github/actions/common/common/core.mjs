@@ -23,14 +23,39 @@ export const sh = (cmd) =>
 		.trim();
 
 /**
+ * Refuse a command Windows would cut short. `execSync` hands it to `cmd.exe`
+ * there, which runs only the first line and reports success. Other shells run
+ * every line.
+ * @public
+ * @param {string} cmd - Command about to run.
+ * @param {string} [platform=process.platform] - Platform it runs on.
+ * @returns {void}
+ * @throws {Error} With `code` `ERR_MULTILINE_COMMAND` on win32 when a newline is
+ * left after the end of the command is trimmed.
+ *
+ * @example
+ * refuseMultiline("npm run lint\nnpm test", "win32"); // throws
+ */
+export function refuseMultiline(cmd, platform = process.platform) {
+	if (platform !== "win32" || !String(cmd).trimEnd().includes("\n")) return;
+	const error = new Error(
+		"Multi-line command refused: cmd.exe on Windows would run only its first line and report success. Join the lines with &&."
+	);
+	error.code = "ERR_MULTILINE_COMMAND";
+	throw error;
+}
+
+/**
  * Execute a command, streaming its stdout/stderr to the parent process.
- * Throws if the command exits non-zero.
+ * Throws if the command exits non-zero, or before running it when
+ * `refuseMultiline` refuses it.
  * @public
  * @param {string} cmd - Command to execute (run via the system shell).
  * @param {Record<string, string>} [env={}] - Extra environment variables to merge in.
  * @returns {void}
  */
 export function exec(cmd, env = {}) {
+	refuseMultiline(cmd);
 	execSync(cmd, { stdio: "inherit", env: { ...process.env, ...env } });
 }
 

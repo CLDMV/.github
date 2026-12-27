@@ -286,6 +286,13 @@ jobs:
             # Extra OS build check, one job per runner label on the latest LTS Node, for builds that
             # depend on the host platform. macOS runners are scarce; list only what you need.
             # extra_build_os: '["macos-latest", "macos-15-intel"]'
+            # Test on another OS with files built once on Linux, for a build that can't run there.
+            # A repo tested on Windows needs a .gitattributes with `* text=auto eol=lf`.
+            # prebuild_command: "npm run build:wasm"
+            # prebuild_paths: |
+            #     .cache/build
+            # extra_test_os: '["windows-latest"]'
+            # extra_test_command: "" # empty ⇒ test_command
             # Umbrella workspace install (opt-in), for a repo whose `workspace:*` deps resolve only
             # inside another repo's pnpm workspace (the CLDMV/electron apps). Every install in the run
             # then checks out the umbrella and the listed members, puts this checkout at

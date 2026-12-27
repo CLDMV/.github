@@ -32,7 +32,9 @@ export async function api(method, path, body, { token, owner, repo }) {
 	if (!res.ok) {
 		const text = await res.text();
 		debugLog("API error response:", text);
-		throw new Error(`${method} ${path} -> ${res.status}: ${text}`);
+		const error = new Error(`${method} ${path} -> ${res.status}: ${text}`);
+		error.status = res.status;
+		throw error;
 	}
 
 	const result = res.status === 204 ? null : await res.json();

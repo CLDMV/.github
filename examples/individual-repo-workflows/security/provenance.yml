@@ -17,8 +17,8 @@
 # Works together with the `provenance` job in publish.yml (reusable-attest.yml):
 # npm's proof is used when npm has one, and that job signs only the packages
 # npm has none for, so a package never gets two files, whichever runs first.
-# Add this file only to a repo that publishes to npm: it waits up to 20 minutes
-# for the registry to list the version.
+# It suits every repo. When npm doesn't know the package at all, it stops after
+# about a minute with a notice and the run is green.
 name: 🔏 Provenance
 
 on:

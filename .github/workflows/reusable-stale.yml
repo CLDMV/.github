@@ -28,9 +28,13 @@ on:
             days_before_pr_stale: { required: false, type: number, default: 30 }
             days_before_pr_close: { required: false, type: number, default: 7 }
             stale_pr_label: { required: false, type: string, default: "stale" }
-            stale_pr_message: { required: false, type: string, default: "This PR has been inactive for 30 days. It will be auto-closed in 7 days if there is no further activity. Push a commit or comment to keep it open, or add the `pinned` label to exempt it." }
-            close_pr_message: { required: false, type: string, default: "Closed due to inactivity. Reopen the branch and PR when ready to resume." }
-            exempt_issue_labels: { required: false, type: string, default: "pinned,security,help wanted,good first issue,status: blocked,release: deferred" }
+            stale_pr_message: { required: false, type: string, default: "This pull request has had no activity for 30 days. If it stays quiet, it gets a closing mark in another 30 days and is closed 7 days after that. A push, a comment or a review starts the count again. Add the `pinned` label to keep it open." }
+            days_before_pr_closing: { required: false, type: number, default: 60 }
+            closing_pr_label: { required: false, type: string, default: "stale: closing" }
+            closing_pr_message: { required: false, type: string, default: "This pull request has had no activity for 60 days and will be closed in 7 days. A push, a comment or a review stops that and starts the count again. Add the `pinned` label to keep it open." }
+            close_pr_message: { required: false, type: string, default: "Closed because nothing happened in the 7 days after the closing mark. Reopen it when you want to go on with it; restore the branch first if it was deleted." }
+            only_issue_labels: { required: false, type: string, default: "status: needs information,status: can't reproduce" }
+            exempt_issue_labels: { required: false, type: string, default: "pinned,security,help wanted,good first issue,status: confirmed,status: in progress,status: blocked,release: deferred" }
             exempt_pr_labels: { required: false, type: string, default: "pinned,work-in-progress,dependencies,type: dependencies,status: blocked" }
             exempt_all_milestones: { required: false, type: boolean, default: true }
             exempt_all_assignees: { required: false, type: boolean, default: true }
@@ -78,7 +82,11 @@ jobs:
                   days_before_pr_close: ${{ inputs.days_before_pr_close }}
                   stale_pr_label: ${{ inputs.stale_pr_label }}
                   stale_pr_message: ${{ inputs.stale_pr_message }}
+                  days_before_pr_closing: ${{ inputs.days_before_pr_closing }}
+                  closing_pr_label: ${{ inputs.closing_pr_label }}
+                  closing_pr_message: ${{ inputs.closing_pr_message }}
                   close_pr_message: ${{ inputs.close_pr_message }}
+                  only_issue_labels: ${{ inputs.only_issue_labels }}
                   exempt_issue_labels: ${{ inputs.exempt_issue_labels }}
                   exempt_pr_labels: ${{ inputs.exempt_pr_labels }}
                   exempt_all_milestones: ${{ inputs.exempt_all_milestones }}

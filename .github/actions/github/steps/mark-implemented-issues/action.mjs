@@ -41,14 +41,7 @@
 
 import { api, paginate, parseRepo } from "../../api/_api/core.mjs";
 import { getInput, setOutput } from "../../../common/common/core.mjs";
-import {
-	extractMergedPRRefs,
-	extractResolvesMarkers,
-	extractCloseKeywords,
-	sourcePRTexts,
-	pickReleasePR,
-	listRangeCommits
-} from "../close-resolved-issues/action.mjs";
+import { extractMergedPRRefs, extractResolvedIssues, pickReleasePR, listRangeCommits } from "../close-resolved-issues/action.mjs";
 
 const ZERO_SHA_RE = /^0+$/;
 const STATUS_PREFIX = "status:";
@@ -227,9 +220,9 @@ export async function selectCommits({ results, before, fetchOne }) {
 	return null;
 }
 
-/** Add every number `extract(text)` finds to `map`, keeping the first source seen per issue. */
-function collectInto(map, extract, text, source) {
-	for (const n of extract(text)) {
+/** Add every number to `map`, keeping the first source seen per issue. */
+function collectInto(map, numbers, source) {
+	for (const n of numbers) {
 		if (!map.has(n)) map.set(n, source);
 	}
 }
@@ -255,8 +248,6 @@ async function main() {
 	const branch = getInput("branch") || process.env.GITHUB_REF_NAME || "next";
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
 	const ctx = { token, owner, repo };
-	const closeKeywords = (text) => extractCloseKeywords(text, { owner, repo });
-
 	if (!after) throw new Error("No head SHA — pass `after` or run where GITHUB_SHA is set.");
 
 	// Everything on `after` not yet on the base branch(es): the whole unreleased
@@ -323,10 +314,8 @@ async function main() {
 				paginate(`/issues/${sourcePR}/comments`, ctx),
 				paginate(`/pulls/${sourcePR}/commits`, ctx)
 			]);
-			for (const text of sourcePRTexts({ body: prData?.body, comments: comments.items, commits: prCommits.items })) {
-				collectInto(issueSources, extractResolvesMarkers, text, sourcePR);
-				collectInto(issueSources, closeKeywords, text, sourcePR);
-			}
+			const texts = { body: prData?.body, comments: comments.items, commits: prCommits.items };
+			collectInto(issueSources, extractResolvedIssues(texts, { owner, repo }), sourcePR);
 		} catch (err) {
 			console.log(`⚠️ Could not read PR #${sourcePR} (description/comments/commits): ${err.message}`);
 		}
@@ -337,8 +326,7 @@ async function main() {
 		const message = c?.commit?.message || "";
 		const subjectPRs = [...extractMergedPRRefs(message.split("\n", 1)[0])];
 		const source = subjectPRs.length ? subjectPRs[subjectPRs.length - 1] : sourcePRs.length === 1 ? sourcePRs[0] : c.sha;
-		collectInto(issueSources, closeKeywords, message, source);
-		collectInto(issueSources, extractResolvesMarkers, message, source);
+		collectInto(issueSources, extractResolvedIssues({ commits: [c] }, { owner, repo }), source);
 	}
 	console.log(`🎯 Candidate issue(s): ${[...issueSources.keys()].map((n) => `#${n}`).join(", ") || "<none>"}`);
 	if (issueSources.size === 0) {

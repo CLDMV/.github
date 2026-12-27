@@ -29,7 +29,9 @@ try {
 	appendSummary("✅ **Build completed successfully**");
 	appendSummary(`- Finished: ${new Date().toString()}`);
 	appendSummary("");
-} catch {
+} catch (error) {
+	// A refused command never ran, so say why.
+	if (error.code === "ERR_MULTILINE_COMMAND") console.error(`::error::${error.message}`);
 	appendSummary("❌ **Build failed**");
 	appendSummary(`- Command: \`${buildCommand}\``);
 	appendSummary(`- Environment: \`${environment}\``);
