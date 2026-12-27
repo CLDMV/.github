@@ -131,6 +131,68 @@ for (const input of ["exempt_issue_labels", "exempt_pr_labels"]) {
 	eq(flowDefault(".github/workflows/reusable-stale.yml", input), defaults[input], `reusable-stale.yml ${input} default matches action.yml`);
 }
 
+console.log("only_issue_labels — only issues that wait for somebody else are swept:");
+const WAITING = ["status: needs information", "status: can't reproduce"];
+const onlyDefault = flowDefault(actionYml, "only_issue_labels");
+eq(onlyDefault, WAITING.join(","), "action.yml default is the two waiting labels");
+eq(
+	flowDefault(".github/workflows/reusable-stale.yml", "only_issue_labels"),
+	onlyDefault,
+	"reusable-stale.yml only_issue_labels default matches action.yml"
+);
+eq(
+	fs
+		.readFileSync(path.join(repoRoot, ".github/workflows/reusable-stale.yml"), "utf8")
+		.includes("only_issue_labels: ${{ inputs.only_issue_labels }}"),
+	true,
+	"reusable-stale.yml passes only_issue_labels to the action"
+);
+for (const name of WAITING) eq(orgLabels.has(name), true, `\`${name}\` exists in data/github-labels.json`);
+
+const inputs = { ...defaults, only_issue_labels: onlyDefault ?? "" };
+const waiting = buildConfig((name) => inputs[name] ?? "");
+const sweep = (labels, { extra = {}, ...opts } = {}, cfg = waiting) =>
+	classify({
+		item: issue(labels, extra),
+		isPR: opts.isPR ?? false,
+		config: cfg,
+		staleAddedAtMs: opts.staleDaysAgo == null ? null : now - opts.staleDaysAgo * DAY,
+		lastActivityMs: now - (opts.inactiveDays ?? 400) * DAY,
+		nowMs: now
+	});
+
+for (const name of WAITING) {
+	eq(sweep([name]).action, Action.MARK_STALE, `\`${name}\` is marked stale`);
+	eq(sweep([name.toUpperCase()]).action, Action.MARK_STALE, `\`${name}\` matches in any case`);
+	eq(sweep([name, "stale"], { staleDaysAgo: 20 }).action, Action.CLOSE, `\`${name}\` past 14 days is closed`);
+	eq(sweep([name, "stale"], { staleDaysAgo: 5 }).action, Action.SKIP, `\`${name}\` within 14 days waits`);
+}
+eq(sweep([]).action, Action.SKIP, "an issue with no labels is left alone");
+eq(sweep(["type: bug", "status: in progress"]).action, Action.SKIP, "a bug in progress is left alone");
+for (const staleDaysAgo of [5, 20]) {
+	const result = sweep(["type: bug", "stale"], { staleDaysAgo });
+	eq(result.action, Action.UNSTALE, `no longer qualifying, ${staleDaysAgo} days stale → un-stale, not closed`);
+	eq(result.reason.includes(WAITING[0]), true, `the reason names what is missing (${staleDaysAgo} days)`);
+}
+const exemptWaiting = sweep(["pinned", WAITING[0], "stale"], { staleDaysAgo: 20 });
+eq(exemptWaiting.action, Action.UNSTALE, "exempt + qualifying + stale → un-stale");
+eq(exemptWaiting.reason.includes("exempt label: pinned"), true, "the exemption is the reason");
+eq(sweep(["pinned", WAITING[0]]).action, Action.SKIP, "exempt + qualifying is not marked");
+eq(sweep([WAITING[0]], { extra: { assignees: [{ login: "someone" }] } }).action, Action.SKIP, "assigned + qualifying is not marked");
+eq(
+	sweep([WAITING[0], "stale"], { staleDaysAgo: 20, inactiveDays: 3 }).action,
+	Action.UNSTALE,
+	"a comment after the stale label → un-stale, not closed"
+);
+const everyIssue = buildConfig((name) => ({ ...inputs, only_issue_labels: "" })[name] ?? "");
+eq(sweep([], {}, everyIssue).action, Action.MARK_STALE, "empty input: any issue is marked stale");
+eq(sweep(["stale"], { staleDaysAgo: 20 }, everyIssue).action, Action.CLOSE, "empty input: any stale issue is closed");
+for (const labels of [[], [WAITING[0]]]) {
+	const which = labels.length ? "with" : "without";
+	eq(sweep(labels, { isPR: true }).action, Action.MARK_STALE, `PR ${which} a waiting label is marked stale`);
+	eq(sweep([...labels, "stale"], { isPR: true, staleDaysAgo: 20 }).action, Action.CLOSE, `stale PR ${which} a waiting label is closed`);
+}
+
 if (failures) {
 	console.error(`\n${failures} test(s) failed.`);
 	process.exit(1);

@@ -30,6 +30,7 @@ on:
             stale_pr_label: { required: false, type: string, default: "stale" }
             stale_pr_message: { required: false, type: string, default: "This PR has been inactive for 30 days. It will be auto-closed in 7 days if there is no further activity. Push a commit or comment to keep it open, or add the `pinned` label to exempt it." }
             close_pr_message: { required: false, type: string, default: "Closed due to inactivity. Reopen the branch and PR when ready to resume." }
+            only_issue_labels: { required: false, type: string, default: "status: needs information,status: can't reproduce" }
             exempt_issue_labels: { required: false, type: string, default: "pinned,security,help wanted,good first issue,status: confirmed,status: in progress,status: blocked,release: deferred" }
             exempt_pr_labels: { required: false, type: string, default: "pinned,work-in-progress,dependencies,type: dependencies,status: blocked" }
             exempt_all_milestones: { required: false, type: boolean, default: true }
@@ -79,6 +80,7 @@ jobs:
                   stale_pr_label: ${{ inputs.stale_pr_label }}
                   stale_pr_message: ${{ inputs.stale_pr_message }}
                   close_pr_message: ${{ inputs.close_pr_message }}
+                  only_issue_labels: ${{ inputs.only_issue_labels }}
                   exempt_issue_labels: ${{ inputs.exempt_issue_labels }}
                   exempt_pr_labels: ${{ inputs.exempt_pr_labels }}
                   exempt_all_milestones: ${{ inputs.exempt_all_milestones }}
