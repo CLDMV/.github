@@ -248,7 +248,7 @@ ok("default: the unsharded job keeps its name", /^ {8}name: "🏗️ Build & Tes
 ok("test_shards 3: the unsharded job doesn't run", evaluate(jobIf(unsharded), bt({ test_shards: 3 })) === false);
 ok("test_shards 3: the shard jobs run", evaluate(jobIf(sharded), bt({ test_shards: 3 })) === true);
 ok("test_shards 3: the check job runs", evaluate(jobIf(check), bt({ test_shards: 3 })) === true);
-ok("the check job runs whatever the shards did (always())", jobIf(check)?.startsWith("always() &&"));
+ok("the check job runs whatever the shards did (!cancelled())", jobIf(check)?.startsWith("!cancelled() &&"));
 ok("the check job needs the shard jobs", /needs: \[set-matrix, build-and-test-shard\]/.test(check));
 ok("the shard jobs don't stop each other", /fail-fast: false/.test(sharded));
 {
