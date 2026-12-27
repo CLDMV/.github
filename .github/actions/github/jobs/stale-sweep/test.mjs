@@ -190,8 +190,100 @@ eq(sweep(["stale"], { staleDaysAgo: 20 }, everyIssue).action, Action.CLOSE, "emp
 for (const labels of [[], [WAITING[0]]]) {
 	const which = labels.length ? "with" : "without";
 	eq(sweep(labels, { isPR: true }).action, Action.MARK_STALE, `PR ${which} a waiting label is marked stale`);
-	eq(sweep([...labels, "stale"], { isPR: true, staleDaysAgo: 20 }).action, Action.CLOSE, `stale PR ${which} a waiting label is closed`);
+	eq(
+		sweep([...labels, "stale"], { isPR: true, staleDaysAgo: 61 }).closing,
+		true,
+		`stale PR ${which} a waiting label gets the closing mark`
+	);
 }
+
+console.log("pull requests — the closing mark:");
+/** An input's default, quoted or not. */
+const anyDefault = (file, input) => {
+	const text = fs.readFileSync(path.join(repoRoot, file), "utf8");
+	const m = text.match(new RegExp(`^\\s*${input}:\\s*\\{.*default:\\s*(?:"([^"]*)"|([^\\s,}]+))\\s*\\}`, "m"));
+	return m ? (m[1] ?? m[2]) : null;
+};
+const reusable = ".github/workflows/reusable-stale.yml";
+const fallback = buildConfig(() => "");
+for (const [input, key, expected] of [
+	["days_before_pr_stale", "daysBeforePrStale", "30"],
+	["days_before_pr_closing", "daysBeforePrClosing", "60"],
+	["days_before_pr_close", "daysBeforePrClose", "7"],
+	["closing_pr_label", "closingPrLabel", "stale: closing"]
+]) {
+	eq(anyDefault(actionYml, input), expected, `action.yml ${input} default`);
+	eq(anyDefault(reusable, input), expected, `reusable-stale.yml ${input} default`);
+	eq(String(fallback[key]), expected, `buildConfig falls back to the same ${input}`);
+}
+const reusableText = fs.readFileSync(path.join(repoRoot, reusable), "utf8");
+for (const input of ["days_before_pr_closing", "closing_pr_label", "closing_pr_message"]) {
+	eq(reusableText.includes(`${input}: \${{ inputs.${input} }}`), true, `reusable-stale.yml passes ${input} on`);
+}
+const daysIn = (text) => (text ?? "").match(/\d+(?= days)/g);
+for (const [input, days] of [
+	["stale_issue_message", ["60", "14"]],
+	// A first mark is followed by the closing one, closing minus stale days later.
+	["stale_pr_message", ["30", String(60 - 30), "7"]],
+	["closing_pr_message", ["60", "7"]],
+	["close_pr_message", ["7"]]
+]) {
+	eq(daysIn(flowDefault(actionYml, input)), days, `the days in ${input} match the defaults`);
+	eq(flowDefault(reusable, input), flowDefault(actionYml, input), `reusable-stale.yml ${input} default matches action.yml`);
+}
+eq(orgLabels.has("stale: closing"), true, "`stale: closing` exists in data/github-labels.json");
+let clash = "";
+try {
+	buildConfig((name) => (name === "closing_pr_label" ? "Stale" : ""));
+} catch (error) {
+	clash = error.message;
+}
+eq(clash.includes("closing_pr_label"), true, "the two marks can't share a label");
+eq(run(issue([]), { isPR: true }).closing, true, "a PR quiet for 400 days gets the closing mark");
+eq(run(issue([]), { isPR: true, inactiveDays: 45 }).closing, false, "a PR quiet for 45 days gets the first mark only");
+eq(run(issue([]), {}).closing, false, "an issue never gets a closing mark");
+
+const marked = (args) =>
+	classify({
+		item: issue(["stale"]),
+		isPR: true,
+		config,
+		staleAddedAtMs: now - 40 * DAY,
+		lastActivityMs: now - 400 * DAY,
+		nowMs: now,
+		...args
+	});
+eq(marked({ staleByBot: true }).closing, true, "`stale` from the sweep: the closing mark 30 days after it");
+eq(marked({}).action, Action.SKIP, "`stale` from anyone else: the full 60 days after it");
+
+console.log("numbers — a bad one stops the run and never closes:");
+for (const input of [
+	"days_before_issue_stale",
+	"days_before_issue_close",
+	"days_before_pr_stale",
+	"days_before_pr_closing",
+	"days_before_pr_close",
+	"operations_per_run"
+]) {
+	for (const bad of ["abc", "-1", "Infinity"]) {
+		let message = "";
+		try {
+			buildConfig((name) => (name === input ? bad : ""));
+		} catch (error) {
+			message = error.message;
+		}
+		eq(message.includes(input), true, `${input}: "${bad}" is refused by name`);
+	}
+	eq(typeof buildConfig((name) => (name === input ? "0" : "")), "object", `${input}: 0 is accepted`);
+}
+const broken = { ...config, daysBeforePrClose: NaN, daysBeforeIssueClose: NaN };
+const old = { staleAddedAtMs: now - 400 * DAY, markedAtMs: now - 300 * DAY, lastActivityMs: now - 500 * DAY, nowMs: now };
+eq(
+	classify({ item: issue(["stale", "stale: closing"]), isPR: true, config: broken, ...old }).action,
+	Action.SKIP,
+	"a PR isn't closed on a bad number"
+);
+eq(classify({ item: issue(["stale"]), isPR: false, config: broken, ...old }).action, Action.SKIP, "nor an issue");
 
 if (failures) {
 	console.error(`\n${failures} test(s) failed.`);

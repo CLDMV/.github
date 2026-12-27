@@ -570,13 +570,13 @@ The PR welcome is skipped for pull requests from forks (the job runs only when t
 
 **File:** `automation/stale.yml` &nbsp;·&nbsp; **Calls:** `reusable-stale.yml@v4`
 
-Daily 05:13 UTC sweep that marks inactive PRs, and inactive issues waiting for somebody else, as stale and closes them after additional inactivity. Reasonable defaults; first-run on a backlog should use `dry_run: true` to preview.
+Daily 05:13 UTC sweep that marks inactive PRs, and inactive issues waiting for somebody else, as stale and closes them after additional inactivity. A quiet PR gets `stale` at 30 days and `stale: closing` as well 30 days later, and is closed once the closing mark has been on for 7 days; one already quiet for 60 days gets both at once. A `stale` label set by somebody else gets the closing mark 60 days after it was set; on an issue, a `stale` set by hand closes it `days_before_issue_close` days later, without a notice. Activity takes the marks off and starts the count again. An issue has the one mark, `stale`. Reasonable defaults; first-run on a backlog should use `dry_run: true` to preview.
 
 **Required `package.json` scripts** — none.
 
 **Required secrets** — bot App credentials.
 
-**Key inputs** — `dry_run` (preview mode for first run on a backlog), `only_issue_labels` (default `status: needs information,status: can't reproduce`; empty sweeps every issue), `days_before_issue_stale` (default `60`), `days_before_issue_close` (default `14`), `days_before_pr_stale` (default `30`), `days_before_pr_close` (default `7`).
+**Key inputs** — `dry_run` (preview mode for first run on a backlog), `only_issue_labels` (default `status: needs information,status: can't reproduce`; empty sweeps every issue), `days_before_issue_stale` (default `60`), `days_before_issue_close` (default `14`), `days_before_pr_stale` (default `30`), `days_before_pr_closing` (default `60`), `days_before_pr_close` (default `7`, counted from the closing mark), `closing_pr_label` (default `stale: closing`, must differ from `stale_pr_label`).
 
 **Kept open** — every issue without one of the `only_issue_labels`, however old it is. Also, waiting or not, any issue or PR with an assignee, a milestone, or one of the labels `pinned` and `status: blocked`; for issues also `status: confirmed`, `status: in progress`, `release: deferred`, `security`, `help wanted` and `good first issue`; for PRs also `work-in-progress`, `dependencies` and `type: dependencies`. Any one of these is enough. Setting `exempt_issue_labels` or `exempt_pr_labels` replaces that default list.
 

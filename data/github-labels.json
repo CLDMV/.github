@@ -312,6 +312,12 @@
 		"aliases": ["inactive", "no activity", "abandoned", "dormant"]
 	},
 	{
+		"name": "stale: closing",
+		"color": "8d3b2f",
+		"description": "Quiet for 60 days; closes in 7 days unless something happens",
+		"aliases": []
+	},
+	{
 		"name": "pinned",
 		"color": "5319e7",
 		"description": "Long-standing on purpose — exempt from the stale sweep, never auto-closed for inactivity",
