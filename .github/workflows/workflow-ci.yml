@@ -2134,15 +2134,17 @@ jobs:
     summary:
         name: "📊 CI Summary"
         needs: [ sync-gate, paths-gate, commit-gate, ci, browser-test, browser-test-plan, browser-test-legs, browser-coverage-plan, browser-coverage, coverage-shards-plan, coverage-shard, extra-os, prebuild, extra-test, lint-format, type-check, commit-subjects, python-test, coverage-badge, coverage-pr-comment ]
-        # `always()` is already there so skipped gates don't suppress the
-        # summary; the sync-gate / paths-gate / commit-gate output checks
-        # then decide whether the summary is meaningful enough to produce.
+        # `!cancelled()` so skipped or failed jobs don't suppress the summary,
+        # and not `always()`: in a cancelled run the summary would still wait
+        # for a runner and hold up the run that replaced it (#829). The
+        # sync-gate / paths-gate / commit-gate output checks then decide
+        # whether the summary is meaningful enough to produce.
         # Reads `node_project` directly, NOT the paths-gate `no_node` output —
         # that output folds in `test_skip` (#723), and the summary is exactly
         # where a test-skip is reported, so it must still run then. It only
         # skips for a repo with no Node project, which is what `no_node` meant
         # before.
-        if: always() && needs.commit-gate.outputs.should_skip != 'true' && needs.paths-gate.outputs.docs_only != 'true' && !(inputs.node_project == false || inputs.node_project == 'false') && needs.sync-gate.outputs.is_master_sync != 'true'
+        if: ${{ !cancelled() && needs.commit-gate.outputs.should_skip != 'true' && needs.paths-gate.outputs.docs_only != 'true' && !(inputs.node_project == false || inputs.node_project == 'false') && needs.sync-gate.outputs.is_master_sync != 'true' }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         steps:
             - name: Generate CI Summary

@@ -64,6 +64,10 @@ inputs:
     description: "Request actions write permission (deleting a run's artifacts). The App itself must have Actions write for the mint to succeed."
     required: false
     default: "false"
+  permission_actions_read:
+    description: "Request actions read permission (reading a private repo's workflow runs). permission_actions wins when both are set."
+    required: false
+    default: "false"
   permission_members_read:
     description: "Request organization members read permission. Without it GitHub reports a private org member's author_association as CONTRIBUTOR instead of MEMBER."
     required: false
@@ -124,6 +128,7 @@ runs:
            [[ "${{ inputs.permission_statuses_read }}" == "true" ]] || \
            [[ "${{ inputs.permission_packages }}" == "true" ]] || \
            [[ "${{ inputs.permission_members_read }}" == "true" ]] || \
+           [[ "${{ inputs.permission_actions_read }}" == "true" ]] || \
            [[ "${{ inputs.permission_actions }}" == "true" ]]; then
           echo "fine_grained=true" >> "$GITHUB_OUTPUT"
           echo "🔒 Fine-grained permissions mode"
@@ -160,7 +165,7 @@ runs:
         permission-statuses: ${{ inputs.permission_statuses == 'true' && 'write' || (inputs.permission_statuses_read == 'true' && 'read' || '') }}
         permission-packages: ${{ inputs.permission_packages == 'true' && 'write' || '' }}
         permission-members: ${{ inputs.permission_members_read == 'true' && 'read' || '' }}
-        permission-actions: ${{ inputs.permission_actions == 'true' && 'write' || '' }}
+        permission-actions: ${{ inputs.permission_actions == 'true' && 'write' || (inputs.permission_actions_read == 'true' && 'read' || '') }}
 
     - name: Log token resolution
       shell: bash
