@@ -4,6 +4,8 @@
  * @module @cldmv/.github.github.jobs.stale-sweep.classifier
  */
 
+import { isOwnReleasePr } from "../../../common/utilities/release-pr.mjs";
+
 /** Decision values emitted by classify(). */
 export const Action = Object.freeze({
 	SKIP: "skip", // exempt, not waiting, or already in a stable state
@@ -84,9 +86,12 @@ export function itemMarks({ item, isPR, config }) {
  * @param {object} args.item - GitHub issue/PR object.
  * @param {boolean} args.isPR - true for PRs, false for issues.
  * @param {object} args.config - parsed config from inputs.
+ * @param {object} [args.branches] - a PR's `head`, `headRepo`, `base`, `baseRepo` and `defaultBranch`;
+ *   needed for the PRs from a release branch.
  * @returns {string|null} why it may not be swept, or null when it may.
  */
-export function sweepBlocker({ item, isPR, config }) {
+export function sweepBlocker({ item, isPR, config, branches }) {
+	if (isPR && isOwnReleasePr(branches)) return "release pull request";
 	const labels = labelNames(item);
 	// Exemptions come first, so they win over `only_issue_labels`.
 	const exemptLabel = (isPR ? config.exemptPrLabels : config.exemptIssueLabels).find((name) => labels.includes(name));
@@ -114,6 +119,7 @@ export function sweepBlocker({ item, isPR, config }) {
  *   defaults to `staleAddedAtMs`.
  * @param {boolean} [args.staleByBot] - whether a bot added the stale label, so the item had been quiet until then.
  * @param {boolean} [args.hasNotice] - whether the labeller's notice sits with that label.
+ * @param {object} [args.branches] - a PR's branches, as `sweepBlocker` takes them.
  * @param {number} args.lastActivityMs - last real activity, from effectiveLastActivity().
  * @param {number} args.nowMs - current time.
  * @returns {{ action: string, reason: string, closing: boolean }} `closing` is true
@@ -123,7 +129,7 @@ export function classify({ staleAddedAtMs, markedAtMs = staleAddedAtMs, staleByB
 	return { closing: false, ...decide({ ...args, markedAtMs, staleByBot, hasNotice }) };
 }
 
-function decide({ item, isPR, config, markedAtMs, staleByBot, hasNotice, lastActivityMs, nowMs }) {
+function decide({ item, isPR, config, branches, markedAtMs, staleByBot, hasNotice, lastActivityMs, nowMs }) {
 	const daysBeforeStale = isPR ? config.daysBeforePrStale : config.daysBeforeIssueStale;
 	const daysBeforeClose = isPR ? config.daysBeforePrClose : config.daysBeforeIssueClose;
 
@@ -135,7 +141,7 @@ function decide({ item, isPR, config, markedAtMs, staleByBot, hasNotice, lastAct
 	// marked earlier (e.g. someone added `pinned` during the grace period, or the
 	// label it was waiting under was removed) has its marks removed, so it doesn't
 	// sit labeled stale forever.
-	const blocked = sweepBlocker({ item, isPR, config });
+	const blocked = sweepBlocker({ item, isPR, config, branches });
 	if (blocked) {
 		return marked ? unmark(`${blocked}; removing stale label`) : { action: Action.SKIP, reason: blocked };
 	}

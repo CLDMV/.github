@@ -31,6 +31,7 @@
 # Issues only: `status: confirmed`, `status: in progress`, `release: deferred`,
 # `security`, `help wanted`, `good first issue`.
 # PRs only: `work-in-progress`, `dependencies`, `type: dependencies`.
+# Release PRs (`next` or `hotfixes` into the default branch) are always left alone.
 #
 # To keep one open indefinitely, add `pinned` (part of the org label set). An
 # issue or PR already marked stale that may no longer be swept (exempted, or the

@@ -19,12 +19,42 @@ import {
 	Action
 } from "./classifier.mjs";
 import { markStale, closeItem, unstale } from "./actor.mjs";
+import { RELEASE_BRANCHES } from "../../../common/utilities/release-pr.mjs";
 
 /** How long before the label the notice, and activity the sweep missed, can be. */
 const LOOKBACK_MS = 60 * 1000;
 
 /** Events that a mention in the notice causes; their actor is the person mentioned. */
 const MENTION_EVENTS = new Set(["mentioned", "subscribed"]);
+
+/**
+ * The branches of the open PRs that come from a release branch, by number, or
+ * null when they can't all be listed. The issues list has no branches.
+ */
+async function findReleaseBranches(owner, repo, token) {
+	const maxPages = 10;
+	const branches = new Map();
+	try {
+		for (const head of RELEASE_BRANCHES) {
+			const path = `/pulls?state=open&head=${owner}:${head}`;
+			const { items, rateLimitedOut } = await paginate(path, { token, owner, repo, maxPages });
+			if (rateLimitedOut || items.length >= maxPages * 100) throw new Error("the list was cut short");
+			for (const pull of items) {
+				branches.set(pull.number, {
+					head: pull.head.ref,
+					headRepo: pull.head.repo?.full_name ?? null,
+					base: pull.base.ref,
+					baseRepo: pull.base.repo.full_name,
+					defaultBranch: pull.base.repo.default_branch
+				});
+			}
+		}
+		return branches;
+	} catch (err) {
+		console.log(`::warning::Could not list the pull requests, so none is swept in this run: ${err.message.split("\n")[0]}`);
+		return null;
+	}
+}
 
 /** Find the events that last added each of these labels to an issue. Also returns all its events. */
 async function findLabelsAdded(owner, repo, token, issueNumber, names) {
@@ -113,6 +143,10 @@ try {
 		appendSummary(`⚠️ Stale-sweep aborted enumeration early due to rate limit. ${openIssues.length} items scanned.`);
 	}
 
+	// Release PRs are never swept, and only their branches tell them apart.
+	const releases = openIssues.some((item) => item.pull_request) ? await findReleaseBranches(owner, repo, token) : new Map();
+	if (!releases) appendSummary("⚠️ Could not list the pull requests, so none of the pull requests was swept in this run.");
+
 	let operationsUsed = 0;
 	const stats = { skip: 0, mark: 0, closing: 0, close: 0, unstale: 0, failed: 0 };
 
@@ -123,11 +157,17 @@ try {
 		}
 
 		const isPR = !!item.pull_request;
+		if (isPR && !releases) {
+			console.log(`PR #${item.number}: skip — could be a release PR; deferring`);
+			stats.skip++;
+			continue;
+		}
+		const branches = isPR ? releases.get(item.number) : undefined;
 		const { staleName: labelName, stale, on: marks, counting } = itemMarks({ item, isPR, config });
 
 		// Find when the marks were applied. An item that may not be swept, or has
 		// lost the stale label, just loses its marks, so nothing is read.
-		const readActivity = stale && !sweepBlocker({ item, isPR, config });
+		const readActivity = stale && !sweepBlocker({ item, isPR, config, branches });
 		const found = readActivity ? await findLabelsAdded(owner, repo, token, item.number, marks) : null;
 		const staleByBot = found?.added.get(labelName)?.actor?.type === "Bot";
 		const labelEvent = found?.added.get(counting);
@@ -143,7 +183,7 @@ try {
 				? activityTimes({ labelEvent, events: found.events }, await findComments(owner, repo, token, item.number, labelEvent), marks)
 				: { activityAt: [], hasNotice: false };
 			const lastActivityMs = effectiveLastActivity(item, activityAt, markedAtMs);
-			decision = classify({ item, isPR, config, markedAtMs, staleByBot, hasNotice, lastActivityMs, nowMs });
+			decision = classify({ item, isPR, config, branches, markedAtMs, staleByBot, hasNotice, lastActivityMs, nowMs });
 			const needsCheck = decision.action === Action.MARK_STALE || decision.action === Action.CLOSE;
 			if (needsCheck && !(await isUnchanged(owner, repo, token, item))) {
 				decision = { action: Action.SKIP, reason: "changed since it was listed" };

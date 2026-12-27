@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Action, classify, buildConfig } from "./classifier.mjs";
+import { sweepBlocker } from "./classifier.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../../../..");
@@ -255,6 +256,36 @@ const marked = (args) =>
 	});
 eq(marked({ staleByBot: true }).closing, true, "`stale` from the sweep: the closing mark 30 days after it");
 eq(marked({}).action, Action.SKIP, "`stale` from anyone else: the full 60 days after it");
+
+console.log("release pull requests:");
+const branches = { head: "next", headRepo: "example-org/example", base: "main", baseRepo: "example-org/example", defaultBranch: "main" };
+const blocker = (facts, isPR = true) => sweepBlocker({ item: issue([]), isPR, config, branches: facts });
+for (const head of ["next", "hotfixes"]) eq(blocker({ ...branches, head }), "release pull request", `${head} into the default branch`);
+for (const [what, facts] of [
+	["a fork's next", { headRepo: "someone/example" }],
+	["a deleted head repo", { headRepo: null }],
+	["another base", { base: "dev" }],
+	["another head", { head: "feat/x" }],
+	["a head differing in case", { head: "Next" }]
+]) {
+	eq(blocker({ ...branches, ...facts }), null, what);
+}
+eq(blocker(undefined), null, "no branch facts");
+eq(blocker(branches, false), null, "an issue");
+eq(
+	classify({
+		item: issue(["stale", "stale: closing"]),
+		isPR: true,
+		config,
+		branches,
+		staleAddedAtMs: now - 400 * DAY,
+		markedAtMs: now - 300 * DAY,
+		lastActivityMs: now - 500 * DAY,
+		nowMs: now
+	}).action,
+	Action.UNSTALE,
+	"old marks come off"
+);
 
 console.log("numbers — a bad one stops the run and never closes:");
 for (const input of [
