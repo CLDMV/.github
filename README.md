@@ -4,19 +4,18 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.61.0 (December 2026)
+### Latest: v4.61.1 (December 2026)
 
-- **Test on another OS with files built once on Linux** — for a build that can't run on Windows but whose result has to work there. Off by default; set `prebuild_command`, `prebuild_paths` and `extra_test_os`.
-- **The stale sweep closes less** — only issues that wait for somebody else, never a release pull request, and a quiet pull request gets a first mark at 30 days and a closing mark at 60 before it closes a week later.
-- **Safer defaults** — a multi-line command on Windows fails instead of running only its first line, and the CLA check asks for only the permissions it needs. If you use your own App, check the upgrade notes.
-- [View full v4.61.0 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md)
+- **A new push gets its CI run sooner** — when it cancels a running CI run, the test-shard check and the summary of the old run end at once instead of each waiting for a runner. The required check still reports the cancelled run as failed.
+- **A release no longer stays blocked by a cancelled check** — once a rerun on the same commit is green, the old cancelled check stops counting.
+- [View full v4.61.1 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.1.md)
 
 ### Recent Releases
 
+- **v4.61.0** (December 2026) — test on another OS with files built once on Linux, a stale sweep that closes less, and safer defaults ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md))
 - **v4.60.0** (December 2026) — the provenance file on a release matches the package on npm, other packages and Docker images can be signed, and publish commands run without a shell ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.60.0.md))
 - **v4.59.4** (December 2026) — the Scorecard image is checked before it runs, a fixed crane version, and this repo's tests run in CI ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.4.md))
 - **v4.59.3** (December 2026) — the pre-commit hook template installs from a git worktree ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.3.md))
-- **v4.59.2** (December 2026) — CLDMV/.github references are always `@v4`, the validator fails a pin, and docker publish loads its image-name step from `v4` ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.2.md))
 
 ## 📋 Quick Start
 
