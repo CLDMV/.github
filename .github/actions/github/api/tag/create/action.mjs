@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { getInputFromFile } from "../../../common/common/core.mjs";
+import { getInputFromFile } from "../../../../common/common/core.mjs";
 import { run } from "./_impl.mjs";
 
 try {
