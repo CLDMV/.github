@@ -1,4 +1,5 @@
-import { appendFileSync, readFileSync, existsSync, realpathSync, writeFileSync } from "fs";
+import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, existsSync, realpathSync, writeSync } from "fs";
+import os from "node:os";
 import path from "node:path";
 import { gitCommand } from "../../utilities/git-utils.mjs";
 import { getHumanContributors, isBotAuthor } from "../../../common/utilities/bot-detection.mjs";
@@ -1349,13 +1350,23 @@ async function generateComprehensiveChangelog(
  * instead of the `changelog-content` output: a full body through an env var
  * tops Linux's 128 KB single-string limit (MAX_ARG_STRLEN) and fails the
  * receiving step's execve with "Argument list too long" (E2BIG) on long
- * histories (#838). Same path pattern as get-commit-range's COMMITS_FILE.
+ * histories (#838). The file is created securely — a fresh random directory
+ * (the job-owned RUNNER_TEMP when the runner provides it, the os temp dir
+ * otherwise) and an exclusive, owner-only open — never a predictable path in
+ * the shared os temp dir, which is both clobberable and flagged by CodeQL's
+ * insecure-temporary-file check (#152).
  * @param {string} changelog - Generated changelog body.
  * @returns {string} Absolute path of the written file.
  */
 function writeChangelogFile(changelog) {
-	const filePath = process.env.RUNNER_TEMP ? `${process.env.RUNNER_TEMP}/gh-changelog.md` : "/tmp/gh-changelog.md";
-	writeFileSync(filePath, changelog);
+	const dir = mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "gh-changelog-"));
+	const filePath = path.join(dir, "body.md");
+	const fd = openSync(filePath, "wx", 0o600);
+	try {
+		writeSync(fd, changelog);
+	} finally {
+		closeSync(fd);
+	}
 	console.log(`📄 Wrote the changelog body to ${filePath} (${changelog.length} chars)`);
 	return filePath;
 }

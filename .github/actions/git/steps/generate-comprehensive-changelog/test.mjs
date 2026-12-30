@@ -192,15 +192,20 @@ console.log("\nreadVersionChangelogFile — log sanitization (no CR/LF / workflo
 {
 	console.log("\nwriteChangelogFile — writes the body and returns the path:");
 	// Point RUNNER_TEMP at the scratch dir so the test never touches the real
-	// /tmp fallback, then clean the written file up with the scratch dir.
+	// os temp dir, then clean the written file up with the scratch dir.
 	const tempDir = path.join(scratch, "runner-temp");
 	fs.mkdirSync(tempDir, { recursive: true });
 	const previousTemp = process.env.RUNNER_TEMP;
 	process.env.RUNNER_TEMP = tempDir;
 	const body = "## 🚀 What's Changed\n\n- fix: something (abc1234)\n";
 	const written = writeChangelogFile(body);
-	eq(written, path.join(tempDir, "gh-changelog.md"), "writes to RUNNER_TEMP/gh-changelog.md");
+	// Secure creation: a fresh random gh-changelog-* directory under
+	// RUNNER_TEMP (never a predictable path in the shared os temp dir) and an
+	// exclusive owner-only file (#152).
+	ok(written.startsWith(path.join(tempDir, "gh-changelog-")), "file lives in a fresh gh-changelog-* dir under RUNNER_TEMP");
+	eq(path.basename(written), "body.md", "file name is not predictable per run");
 	eq(fs.readFileSync(written, "utf8"), body, "file content matches the body verbatim (trailing newlines preserved)");
+	eq(fs.statSync(written).mode & 0o777, 0o600, "file mode is owner-only (0600)");
 	process.env.RUNNER_TEMP = previousTemp;
 }
 
