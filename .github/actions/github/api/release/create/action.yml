@@ -13,7 +13,11 @@ inputs:
     description: "Release name (title)"
     required: true
   body:
-    description: "Release notes content in markdown"
+    description: "Release notes content in markdown. Ignored when body-file is set."
+    required: false
+    default: ""
+  body-file:
+    description: "Path to a file containing the release notes. Preferred over body: a body-sized value through a step input tops the OS single-string limit and fails the action's start with 'Argument list too long' (E2BIG) on long histories (#840). Takes precedence over body when set."
     required: false
     default: ""
   is_prerelease:

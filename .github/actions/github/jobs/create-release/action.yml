@@ -146,7 +146,10 @@ runs:
         VERSION: ${{ steps.prepare.outputs.version }}
         COMMIT_SHA: ${{ steps.prepare.outputs.commit-sha }}
         TAG_NAME: ${{ inputs.tag-name || format('v{0}', steps.prepare.outputs.version) }}
-        GENERATED_BODY: ${{ steps.release-notes.outputs.changelog-content }}
+        # File path, not `changelog-content`: a body-sized value through an
+        # env transit tops the OS single-string limit and fails the step's
+        # start with "Argument list too long" (E2BIG) on long histories (#840).
+        GENERATED_BODY_FILE: ${{ steps.release-notes.outputs.changelog-file }}
         # Lets GitHub's Markdown API tell which names are code.
         GITHUB_TOKEN: ${{ inputs.github-token }}
 
@@ -208,7 +211,15 @@ runs:
       with:
         tag: ${{ inputs.tag-name || format('v{0}', steps.prepare.outputs.version) }}
         sha: ${{ steps.prepare.outputs.commit-sha }}
-        message: ${{ inputs.release-notes || steps.resolve-notes.outputs.body || steps.release-notes.outputs.changelog-content }}
+        # File path, not the body: a body-sized value through a step input
+        # tops the OS single-string limit and fails the action's start with
+        # "Argument list too long" (E2BIG) on long histories (#840). The
+        # explicit `release-notes` input stays inline (the caller already
+        # transited it once to get here); the resolved-notes file wins, the
+        # raw changelog file is the fallback when resolve-notes produced
+        # nothing.
+        message: ${{ inputs.release-notes }}
+        message-file: ${{ inputs.release-notes == '' && (steps.resolve-notes.outputs.body-file || steps.release-notes.outputs.changelog-file) || '' }}
         gpg_enabled: ${{ inputs.gpg_enabled }}
         tagger_name: ${{ inputs.tagger_name }}
         tagger_email: ${{ inputs.tagger_email }}
@@ -224,7 +235,9 @@ runs:
       with:
         tag_name: ${{ inputs.tag-name || format('v{0}', steps.prepare.outputs.version) }}
         name: ${{ steps.names.outputs.release-name }}
-        body: ${{ inputs.release-notes || steps.resolve-notes.outputs.body || steps.release-notes.outputs.changelog-content }}
+        # Same file-based handoff as the tag message above (#840).
+        body: ${{ inputs.release-notes }}
+        body-file: ${{ inputs.release-notes == '' && (steps.resolve-notes.outputs.body-file || steps.release-notes.outputs.changelog-file) || '' }}
         is_prerelease: ${{ inputs.is-prerelease }}
         is_draft: ${{ inputs.is-draft }}
         make_latest: ${{ inputs.make-latest }}

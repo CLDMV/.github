@@ -28,7 +28,7 @@
  */
 
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { getInput } from "../../../common/common/core.mjs";
+import { getInput, getInputFromFile } from "../../../common/common/core.mjs";
 import { resolveReleaseTitle, parseCandidates } from "../../utilities/release-title.mjs";
 
 const FALLBACK_BODY = [
@@ -73,7 +73,11 @@ try {
 	const newVersion = getInput("new-version", { required: true });
 	const titleSuffix = (getInput("title-suffix") || "").trim();
 	const titleCandidates = parseCandidates(getInput("title-candidates"));
-	const changelog = getInput("changelog-content");
+	// The changelog is the PR body — read it from a file when the caller
+	// passes one (`changelog-file`), else the inline input; a body-sized
+	// value through a step input tops the OS single-string limit and fails
+	// the action's start with E2BIG on long histories (#840).
+	const changelog = getInputFromFile("changelog-file", "changelog-content");
 	const coAuthors = (getInput("co-authors") || "").trim();
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
 
