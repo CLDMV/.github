@@ -221,11 +221,28 @@ jobs:
               if: steps.target.outputs.target != ''
               shell: bash
               env:
-                  BODY: ${{ steps.changelog.outputs.changelog-content }}
+                  # The changelog action wrote the body to a file in
+                  # RUNNER_TEMP and outputs the path (#838): transiting the
+                  # body itself through an env var tops Linux's 128 KB
+                  # single-string limit and fails this step's execve with
+                  # "Argument list too long" on long histories.
+                  BODY_FILE: ${{ steps.changelog.outputs.changelog-file }}
+                  # Fallback for the window before the next release rolls the
+                  # @v4 tag: the tagged action copy doesn't emit changelog-file
+                  # yet, so this repo's own runs read the body from the output.
+                  # The expression keeps BODY empty whenever the file exists,
+                  # so the fixed path never carries the body through an env var.
+                  BODY: ${{ steps.changelog.outputs.changelog-file == '' && steps.changelog.outputs.changelog-content || '' }}
               run: |
-                  # `printf '%s'` (no -n) preserves trailing newlines exactly
-                  # as generate-comprehensive-changelog emitted them.
-                  printf '%s' "$BODY" > /tmp/pr-body.md
+                  if [ -n "$BODY_FILE" ]; then
+                      # Copy the file into place for the two gh steps below,
+                      # which both read /tmp/pr-body.md.
+                      cp "$BODY_FILE" /tmp/pr-body.md
+                  else
+                      # `printf '%s'` (no -n) preserves trailing newlines exactly
+                      # as generate-comprehensive-changelog emitted them.
+                      printf '%s' "$BODY" > /tmp/pr-body.md
+                  fi
 
             - name: Create PR (first push)
               if: steps.target.outputs.target != '' && steps.existing.outputs.number == ''

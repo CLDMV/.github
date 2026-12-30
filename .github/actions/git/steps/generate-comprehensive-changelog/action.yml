@@ -55,6 +55,9 @@ outputs:
   changelog-content:
     description: "Generated changelog content in markdown format"
     value: ${{ steps.changelog.outputs.changelog-content }}
+  changelog-file:
+    description: "Path to a file containing the same body as changelog-content. Preferred by callers that route the body onward — a body-sized string through an env var tops the OS single-string limit and fails the receiving step with 'Argument list too long' (E2BIG) on long histories (#838). changelog-content remains set for consumers that read it directly."
+    value: ${{ steps.changelog.outputs.changelog-file }}
   co-authors:
     description: "Co-authored-by: trailer block (leading `<!-- co-authors -->` marker + trailers) for the release-range human contributors, or empty. Placed dead-last in the release-PR body by update-pr-changelog so GitHub credits contributors on the squashed release commit."
     value: ${{ steps.changelog.outputs.co-authors }}

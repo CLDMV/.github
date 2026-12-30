@@ -1,4 +1,5 @@
-import { appendFileSync, readFileSync, existsSync, realpathSync } from "fs";
+import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, existsSync, realpathSync, writeSync } from "fs";
+import os from "node:os";
 import path from "node:path";
 import { gitCommand } from "../../utilities/git-utils.mjs";
 import { getHumanContributors, isBotAuthor } from "../../../common/utilities/bot-detection.mjs";
@@ -1342,6 +1343,34 @@ async function generateComprehensiveChangelog(
 	return await neutralizeNotes(changelog, token);
 }
 
+/**
+ * Write the generated changelog body to a file and return its path. Callers
+ * that route the body onward (e.g. the feature-PR opener's `gh pr create
+ * --body-file`, the release-PR creator's `body-file` input) read this file
+ * instead of the `changelog-content` output: a full body through an env var
+ * tops Linux's 128 KB single-string limit (MAX_ARG_STRLEN) and fails the
+ * receiving step's execve with "Argument list too long" (E2BIG) on long
+ * histories (#838). The file is created securely — a fresh random directory
+ * (the job-owned RUNNER_TEMP when the runner provides it, the os temp dir
+ * otherwise) and an exclusive, owner-only open — never a predictable path in
+ * the shared os temp dir, which is both clobberable and flagged by CodeQL's
+ * insecure-temporary-file check (#152).
+ * @param {string} changelog - Generated changelog body.
+ * @returns {string} Absolute path of the written file.
+ */
+function writeChangelogFile(changelog) {
+	const dir = mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "gh-changelog-"));
+	const filePath = path.join(dir, "body.md");
+	const fd = openSync(filePath, "wx", 0o600);
+	try {
+		writeSync(fd, changelog);
+	} finally {
+		closeSync(fd);
+	}
+	console.log(`📄 Wrote the changelog body to ${filePath} (${changelog.length} chars)`);
+	return filePath;
+}
+
 // Main logic - only run if this script is executed directly
 if (import.meta.url === `file://${process.argv[1]}`) {
 	async function main() {
@@ -1374,6 +1403,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 		const delimiter = `EOF_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 		appendFileSync(process.env.GITHUB_OUTPUT, `changelog-content<<${delimiter}\n${changelog}\n${delimiter}\n`);
 
+		// Also write the body to a file and output its path, so downstream
+		// steps can hand it onward without routing a body-sized string through
+		// an env var (E2BIG on long histories, #838). `changelog-content`
+		// remains set for consumers that read it directly.
+		const changelogFilePath = writeChangelogFile(changelog);
+		appendFileSync(process.env.GITHUB_OUTPUT, `changelog-file=${changelogFilePath}\n`);
+
 		// Output the Co-authored-by trailer block separately (set by generateComprehensiveChangelog
 		// alongside the contributor @mentions). update-pr-changelog places it dead-last in the PR body,
 		// below the sticky (coverage) blocks, so GitHub credits the contributors on the release commit.
@@ -1395,5 +1431,6 @@ export {
 	findVersionChangelogFile,
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
-	neutralizeNotes
+	neutralizeNotes,
+	writeChangelogFile
 };

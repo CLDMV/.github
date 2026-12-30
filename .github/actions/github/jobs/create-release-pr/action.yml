@@ -548,7 +548,11 @@ runs:
         # Passed base wins when non-empty; else fall back to auto-detected default.
         base-branch: ${{ inputs.default-branch != '' && inputs.default-branch || steps.default-branch.outputs.default-branch }}
         head-branch: ${{ github.ref_name }}
-        body-content: ${{ steps.changelog.outputs.changelog-content }}
+        # File path, not `changelog-content`: a body-sized value through a
+        # step input/env transit tops the OS single-string limit and fails
+        # the action's start with "Argument list too long" (E2BIG) on long
+        # histories (#838).
+        body-file: ${{ steps.changelog.outputs.changelog-file }}
         # Credit release contributors on the squashed release commit from the
         # moment the PR is created — matching update-release-pr's refresh path,
         # so a freshly-opened release PR carries the trailer too (#301).
