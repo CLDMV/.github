@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { exec, refuseMultiline } from "./core.mjs";
+import { exec, getInputFromFile, refuseMultiline } from "./core.mjs";
 import { installCommand } from "../../npm/utilities/detect-package-manager/resolve.mjs";
 import { parseYaml } from "../../../workflows/yaml-subset.mjs";
 
@@ -131,6 +131,41 @@ for (const [action, variable] of [
 		`${action} runs its command with exec from core`,
 		/import \{[^}]*\bexec\b[^}]*\} from "\.\.\/\.\.\/\.\.\/common\/common\/core\.mjs"/.test(source) && source.includes(`exec(${variable}`)
 	);
+}
+
+console.log("getInputFromFile — the file-vs-inline input precedence (#840):");
+{
+	// A body-sized input travels as a `<name>-file` path instead; this helper
+	// is the one place that decides between the two. Exercise it against a
+	// real temp file, with the INPUT_ env vars saved and restored.
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "core-input-file-"));
+	const bodyFile = path.join(dir, "body.md");
+	fs.writeFileSync(bodyFile, "## 🚀 What's Changed\n\n- fix: something (abc1234)\n");
+	const saved = { "INPUT_BODY-FILE": process.env["INPUT_BODY-FILE"], "INPUT_BODY-CONTENT": process.env["INPUT_BODY-CONTENT"] };
+	try {
+		delete process.env["INPUT_BODY-CONTENT"];
+		process.env["INPUT_BODY-FILE"] = bodyFile;
+		ok(getInputFromFile("body-file", "body-content") === fs.readFileSync(bodyFile, "utf8"), "file input wins and returns the file content");
+
+		delete process.env["INPUT_BODY-FILE"];
+		process.env["INPUT_BODY-CONTENT"] = "inline body";
+		ok(getInputFromFile("body-file", "body-content") === "inline body", "falls back to the inline input when no file is given");
+
+		delete process.env["INPUT_BODY-FILE"];
+		delete process.env["INPUT_BODY-CONTENT"];
+		ok(getInputFromFile("body-file", "body-content") === "", "both empty → default");
+		ok(
+			thrown(() => getInputFromFile("body-file", "body-content", { required: true }))?.message ===
+				"Input 'body-content' is required and was not provided",
+			"both empty + required → the inline input's required error"
+		);
+	} finally {
+		for (const [k, v] of Object.entries(saved)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 if (failures) {

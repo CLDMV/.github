@@ -444,7 +444,10 @@ runs:
         new-version: ${{ steps.display-version.outputs.version }}
         title-suffix: ${{ steps.release-check.outputs.title-suffix }}
         title-candidates: ${{ steps.release-check.outputs.title-candidates }}
-        changelog-content: ${{ steps.changelog.outputs.changelog-content }}
+        # File path, not `changelog-content`: a body-sized value through a
+        # step input tops the OS single-string limit and fails the action's
+        # start with "Argument list too long" (E2BIG) on long histories (#840).
+        changelog-file: ${{ steps.changelog.outputs.changelog-file }}
         co-authors: ${{ steps.changelog.outputs.co-authors }}
 
     # Extract the set of conventional-commit types present in the PR range so a

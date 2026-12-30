@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { getInputFromFile } from "../../../common/common/core.mjs";
 import { run } from "./_impl.mjs";
 
 try {
@@ -14,7 +15,11 @@ try {
 	const repo = process.env.INPUT_REPO || process.env.GITHUB_REPOSITORY;
 	const tag = process.env.INPUT_TAG;
 	const sha = process.env.INPUT_SHA;
-	const message = process.env.INPUT_MESSAGE || tag;
+	// The tag message is the release body — read it from a file when the
+	// caller passes one (`message-file`), else the inline input; a
+	// body-sized value through a step input tops the OS single-string limit
+	// and fails the action's start with E2BIG on long histories (#840).
+	const message = getInputFromFile("message-file", "message") || tag;
 
 	if (!token) throw new Error("GITHUB_TOKEN is required");
 	const res = await run({ token, repo, tag, sha, message, gpg_enabled, tagger_name, tagger_email, gpg_private_key, gpg_passphrase, push });
