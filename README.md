@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.61.2 (December 2026)
+### Latest: v4.61.3 (December 2026)
 
-- **Long histories can open their PRs again** — the changelog body no longer rides a single environment variable, which fails the receiving step past the OS's 128 KiB single-string limit; every handoff (feature-PR opener, tag message, release body, release-PR refresh) goes through a securely created file instead.
-- [View full v4.61.2 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.2.md)
+- **Release pages assemble again for the nested tag/release wrappers** — the one-level-short core import that broke the v4.61.2 publish is corrected, so the publish flow's tag check loads and the GitHub Release page assembles as designed.
+- [View full v4.61.3 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.3.md)
 
 ### Recent Releases
 
+- **v4.61.2** (December 2026) — long histories can open their PRs again, and every changelog handoff goes through a securely created file instead of one environment variable ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.2.md))
 - **v4.61.1** (December 2026) — a new push gets its CI run sooner, and a release no longer stays blocked by a cancelled check ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.1.md))
 - **v4.61.0** (December 2026) — test on another OS with files built once on Linux, a stale sweep that closes less, and safer defaults ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md))
 - **v4.60.0** (December 2026) — the provenance file on a release matches the package on npm, other packages and Docker images can be signed, and publish commands run without a shell ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.60.0.md))
-- **v4.59.4** (December 2026) — the Scorecard image is checked before it runs, a fixed crane version, and this repo's tests run in CI ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.59.4.md))
 
 ## 📋 Quick Start
 
