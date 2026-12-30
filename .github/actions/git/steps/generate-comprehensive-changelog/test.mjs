@@ -12,7 +12,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readVersionChangelogFile, findVersionChangelogFile, buildCoAuthorTrailers, extractTrailingPrNumber } from "./action.mjs";
+import {
+	readVersionChangelogFile,
+	findVersionChangelogFile,
+	buildCoAuthorTrailers,
+	extractTrailingPrNumber,
+	writeChangelogFile
+} from "./action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -180,6 +186,22 @@ console.log("\nreadVersionChangelogFile — log sanitization (no CR/LF / workflo
 	eq(extractTrailingPrNumber("chore: mentions (#12) mid-subject but ends here"), null, "a mid-subject (#N) is not the trailing ref → null");
 	eq(extractTrailingPrNumber(""), null, "empty subject → null");
 	eq(extractTrailingPrNumber(undefined), null, "undefined subject → null");
+}
+
+// --- writeChangelogFile: body handed onward through a file, not an env var ---
+{
+	console.log("\nwriteChangelogFile — writes the body and returns the path:");
+	// Point RUNNER_TEMP at the scratch dir so the test never touches the real
+	// /tmp fallback, then clean the written file up with the scratch dir.
+	const tempDir = path.join(scratch, "runner-temp");
+	fs.mkdirSync(tempDir, { recursive: true });
+	const previousTemp = process.env.RUNNER_TEMP;
+	process.env.RUNNER_TEMP = tempDir;
+	const body = "## 🚀 What's Changed\n\n- fix: something (abc1234)\n";
+	const written = writeChangelogFile(body);
+	eq(written, path.join(tempDir, "gh-changelog.md"), "writes to RUNNER_TEMP/gh-changelog.md");
+	eq(fs.readFileSync(written, "utf8"), body, "file content matches the body verbatim (trailing newlines preserved)");
+	process.env.RUNNER_TEMP = previousTemp;
 }
 
 fs.rmSync(scratch, { recursive: true, force: true });

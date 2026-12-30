@@ -29,8 +29,12 @@ inputs:
     description: "Head branch for the PR"
     required: true
   body-content:
-    description: "PR body content"
-    required: true
+    description: "PR body content. Ignored when body-file is set."
+    required: false
+  body-file:
+    description: "Path to a file containing the PR body. Preferred over body-content: a body-sized string through a step input tops the OS single-string limit and fails the action's start with 'Argument list too long' (E2BIG) on long histories (#838). Takes precedence over body-content when set."
+    required: false
+    default: ""
   co-authors:
     description: "Optional Co-authored-by: trailer block (from generate-comprehensive-changelog's co-authors output). When set, appended as the final paragraph of the PR body — below any sticky/coverage block a later step inserts above the `<!-- co-authors -->` marker — so GitHub credits contributors on the squashed release commit. Empty (default) = none."
     required: false
