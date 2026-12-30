@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { getInputFromFile } from "../../../common/common/core.mjs";
 import { run } from "./_impl.mjs";
 
 try {
@@ -6,10 +7,13 @@ try {
 	const repo = process.env.INPUT_REPO || process.env.GITHUB_REPOSITORY;
 	const debug = String(process.env.INPUT_DEBUG || "false").toLowerCase() === "true";
 
-	// Release inputs
+	// Release inputs. The release body is the changelog — read it from a
+	// file when the caller passes one (`body-file`), else the inline input;
+	// a body-sized value through a step input tops the OS single-string
+	// limit and fails the action's start with E2BIG on long histories (#840).
 	const tag_name = process.env.INPUT_TAG_NAME;
 	const name = process.env.INPUT_NAME;
-	const body = process.env.INPUT_BODY || "";
+	const body = getInputFromFile("body-file", "body");
 	const is_prerelease = String(process.env.INPUT_IS_PRERELEASE || "false").toLowerCase() === "true";
 	const is_draft = String(process.env.INPUT_IS_DRAFT || "false").toLowerCase() === "true";
 	// Tri-state passthrough (not boolean-coerced): "" means "omit the field, let

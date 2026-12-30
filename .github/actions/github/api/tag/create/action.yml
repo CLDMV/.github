@@ -33,8 +33,12 @@ inputs:
     description: "Target commit SHA the tag should reference"
     required: true
   message:
-    description: "Annotated tag message (defaults to tag name)"
+    description: "Annotated tag message (defaults to tag name). Ignored when message-file is set."
     required: false
+  message-file:
+    description: "Path to a file containing the annotated tag message. Preferred over message: a body-sized value through a step input tops the OS single-string limit and fails the action's start with 'Argument list too long' (E2BIG) on long histories (#840). Takes precedence over message when set."
+    required: false
+    default: ""
   repo:
     description: "owner/repo (defaults to current repository)"
     required: false

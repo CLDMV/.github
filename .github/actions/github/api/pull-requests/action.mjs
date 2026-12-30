@@ -4,9 +4,8 @@
  * @module @cldmv/.github.github.api.pull-requests
  */
 
-import { readFileSync } from "node:fs";
 import { api, parseRepo } from "../_api/core.mjs";
-import { getInput, setOutputs } from "../../../common/common/core.mjs";
+import { getInput, getInputFromFile, setOutputs } from "../../../common/common/core.mjs";
 import { buildReleaseTitle, parseCandidates, resolveReleaseTitle, splitReleaseTitle } from "../../utilities/release-title.mjs";
 
 try {
@@ -22,8 +21,7 @@ try {
 	// Body from a file when given (preferred — a body-sized string through a
 	// step input tops the OS single-string limit and fails the action's start
 	// with E2BIG on long histories, #838); else the body-content input.
-	const bodyFile = getInput("body-file", { default: "" });
-	const bodyContent = bodyFile ? readFileSync(bodyFile, "utf8") : getInput("body-content", { required: true });
+	const bodyContent = getInputFromFile("body-file", "body-content", { required: true });
 	// Co-authored-by trailer block (from generate-comprehensive-changelog's
 	// `co-authors` output). Appended as the final paragraph so GitHub credits
 	// contributors on the squashed release commit. Mirrors update-pr-changelog,

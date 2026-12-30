@@ -118,6 +118,28 @@ export function getBooleanInput(name, def = false) {
 }
 
 /**
+ * Read a body-sized input from a file when the caller passed one, else fall
+ * back to the inline input. The file variant exists because a body-sized
+ * value through a step input tops the OS single-string limit
+ * (MAX_ARG_STRLEN, 128 KiB) and fails the action's start with "Argument
+ * list too long" (E2BIG) on long histories (#838/#840) — callers hand the
+ * content onward as a `<name>-file` path input instead, and this is the one
+ * place that decides between the two.
+ * @public
+ * @param {string} fileInputName - File-path input name (e.g. `body-file`); wins when set.
+ * @param {string} inputName - Inline-content input name (e.g. `body`).
+ * @param {object} [opts] - Options, forwarded to {@link getInput} for the inline input.
+ * @param {boolean} [opts.required=false] - Throw if both are empty.
+ * @param {string} [opts.default=""] - Value returned when both are empty.
+ * @returns {string} The file's contents, or the inline input value.
+ */
+export function getInputFromFile(fileInputName, inputName, { required = false, default: def = "" } = {}) {
+	const file = getInput(fileInputName, { default: "" });
+	if (file) return fs.readFileSync(file, "utf8");
+	return getInput(inputName, { required, default: def });
+}
+
+/**
  * Append one output to the `GITHUB_OUTPUT` file, handling multiline values.
  * @public
  * @param {string} name - Output name.

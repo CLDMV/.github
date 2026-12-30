@@ -21,7 +21,11 @@ inputs:
     required: false
     default: ""
   changelog-content:
-    description: "Generated changelog markdown for the PR body"
+    description: "Generated changelog markdown for the PR body. Ignored when changelog-file is set."
+    required: false
+    default: ""
+  changelog-file:
+    description: "Path to a file containing the generated changelog markdown. Preferred over changelog-content: a body-sized value through a step input tops the OS single-string limit and fails the action's start with 'Argument list too long' (E2BIG) on long histories (#840). Takes precedence over changelog-content when set."
     required: false
     default: ""
   co-authors:
