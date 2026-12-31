@@ -6,7 +6,7 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ### Latest: v4.61.4 (December 2026)
 
-- **Release notes credit authors with private commit emails again** — the contributors block reads GitHub's verification-backed author link first, so an author whose commit email is private no longer drops out of the changelog.
+- **Release notes credit authors with private commit emails again** — the contributors block reads GitHub's verification-backed author link first, so an author whose commit email is private no longer drops out of the changelog. The feature-PR body refresh also re-surfaces a branch's closing references on every push instead of regenerating the body without them.
 - [View full v4.61.4 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.4.md)
 
 ### Recent Releases
