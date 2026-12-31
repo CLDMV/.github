@@ -808,6 +808,17 @@ async function getCoAuthorMentionsFromCommits(commits, token) {
  */
 async function buildContributorMentionsDetails(commits, token, enablePullRequestLookup = false, knownBot) {
 	const contributors = getHumanContributors(commits, knownBot);
+	// First commit SHA per contributor identity (`author|email`, the same key
+	// getHumanContributors dedupes on), so each contributor can be resolved
+	// through the commits API's author link (#847).
+	const contributorShaByKey = new Map();
+	for (const commit of commits || []) {
+		const sha = commit?.hash || commit?.sha;
+		if (!sha || contributorShaByKey.has(`${commit.author || ""}|${commit.email || ""}`)) {
+			continue;
+		}
+		contributorShaByKey.set(`${commit.author || ""}|${commit.email || ""}`, sha);
+	}
 	const uniqueMentions = new Set();
 	let prMentions = new Set();
 	const coAuthorMentions = await getCoAuthorMentionsFromCommits(commits, token);
@@ -847,7 +858,8 @@ async function buildContributorMentionsDetails(commits, token, enablePullRequest
 	}
 
 	for (const contributor of contributors) {
-		const linkedAuthor = await convertAuthorToGitHubLink(contributor.author, contributor.email, token);
+		const sha = contributorShaByKey.get(`${contributor.author}|${contributor.email}`);
+		const linkedAuthor = await convertAuthorToGitHubLink(contributor.author, contributor.email, token, sha);
 		const mention = toGitHubMention(linkedAuthor, contributor.author);
 
 		if (!mention) {
@@ -942,6 +954,51 @@ function buildCoAuthorTrailers(commits, knownBot) {
 }
 
 /**
+ * Cache of commit SHA → the login GitHub's commits API links to the commit's
+ * author (the top-level `author.login`). Populated by fetchCommitAuthorLogin.
+ * @type {Map<string, string|null>}
+ */
+const commitAuthorLoginCache = new Map();
+
+/**
+ * Resolve the login GitHub links a commit's author to, from the commits API's
+ * top-level `author` object. GitHub computes that link against emails VERIFIED
+ * on the account (a signed "Verified" commit always carries it), so it works
+ * even when the commit email is private on the account — which the
+ * /search/users lookup in convertAuthorToGitHubLink cannot see (#847).
+ * Results are cached per SHA; failures resolve to null so callers fall through
+ * to the email-based paths.
+ *
+ * The single caller (convertAuthorToGitHubLink) guarantees `sha` and `token`
+ * are set before calling — this does not duplicate that check. Only
+ * `GITHUB_REPOSITORY` can be missing here.
+ * @param {string} sha - Commit SHA (any length GitHub accepts); guaranteed set by the caller.
+ * @param {string} token - GitHub API token; guaranteed set by the caller.
+ * @returns {Promise<string|null>} The linked login, or null when unlinked/unavailable.
+ */
+async function fetchCommitAuthorLogin(sha, token) {
+	if (!GITHUB_REPOSITORY) {
+		return null;
+	}
+
+	const key = String(sha);
+	if (commitAuthorLoginCache.has(key)) {
+		return commitAuthorLoginCache.get(key);
+	}
+
+	let login = null;
+	try {
+		const commitData = await api("GET", `/repos/${GITHUB_REPOSITORY}/commits/${key}`, null, { token });
+		login = commitData?.author?.login || null;
+	} catch (error) {
+		console.warn(`Could not resolve the linked account for commit ${key.slice(0, 7)}:`, error.message);
+	}
+
+	commitAuthorLoginCache.set(key, login);
+	return login;
+}
+
+/**
  * Look up GitHub username from email address using GitHub API
  * @param {string} email - Email address to look up
  * @param {string} token - GitHub API token
@@ -970,13 +1027,30 @@ async function lookupGitHubUsernameByEmail(email, token) {
 }
 
 /**
- * Convert author email to GitHub username/link with API lookup
+ * Convert an author identity to a GitHub username/link.
+ * The PRIMARY resolution is the commits API's top-level `author.login` for the
+ * commit itself (pass `sha`) — the verification-backed link GitHub computes,
+ * present even when the commit email is private on the account (#847). Kept as
+ * fallbacks for unsigned/unlinked commits: local noreply-email parsing, then
+ * the /search/users email lookup (public emails only), then `Name (email)`.
  * @param {string} author - Author name from git commit
  * @param {string} email - Author email from git commit
  * @param {string} token - GitHub API token for lookups
+ * @param {string} [sha] - The commit's own SHA, enabling the commits-API
+ *   author-link resolution. Only pass a commit's own SHA — a co-author trailer
+ *   must not be attributed to the commit author's account.
  * @returns {Promise<string>} GitHub user link or original name if can't convert
  */
-async function convertAuthorToGitHubLink(author, email, token) {
+async function convertAuthorToGitHubLink(author, email, token, sha) {
+	if (sha && token) {
+		const linkedLogin = await fetchCommitAuthorLogin(sha, token);
+		if (linkedLogin) {
+			return linkedLogin.endsWith("[bot]")
+				? `[@${linkedLogin}](https://github.com/apps/${linkedLogin.replace(/\[bot\]$/, "")})`
+				: `[@${linkedLogin}](https://github.com/${linkedLogin})`;
+		}
+	}
+
 	if (!email) {
 		return author; // fallback to name if no email
 	}
@@ -1432,5 +1506,7 @@ export {
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
 	neutralizeNotes,
-	writeChangelogFile
+	writeChangelogFile,
+	convertAuthorToGitHubLink,
+	buildContributorMentionsDetails
 };
