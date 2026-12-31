@@ -12,13 +12,24 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
+
+// Set the repository context before importing the action: the commits-API
+// author-link resolution (#847) targets GITHUB_REPOSITORY, which the module
+// captures at import time.
+process.env.GITHUB_REPOSITORY = "example-org/example-repo";
+
+const {
 	readVersionChangelogFile,
 	findVersionChangelogFile,
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
-	writeChangelogFile
-} from "./action.mjs";
+	writeChangelogFile,
+	convertAuthorToGitHubLink,
+	buildContributorMentionsDetails,
+	generateComprehensiveChangelog,
+	extractClosingRefs,
+	renderClosingRefsSection
+} = await import("./action.mjs");
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -206,6 +217,266 @@ console.log("\nreadVersionChangelogFile — log sanitization (no CR/LF / workflo
 	eq(path.basename(written), "body.md", "file name is not predictable per run");
 	eq(fs.readFileSync(written, "utf8"), body, "file content matches the body verbatim (trailing newlines preserved)");
 	eq(fs.statSync(written).mode & 0o777, 0o600, "file mode is owner-only (0600)");
+	process.env.RUNNER_TEMP = previousTemp;
+}
+
+// --- convertAuthorToGitHubLink / buildContributorMentionsDetails: commits-API author link (#847) ---
+// A signed commit whose author email is PRIVATE on the account still carries the
+// account in the commits API's top-level `author` object; /search/users only
+// matches public emails, so these authors used to be dropped from the
+// contributors block instead of being mentioned.
+async function withFetchMock(handler, run) {
+	const realFetch = globalThis.fetch;
+	const calls = [];
+	globalThis.fetch = async (url, ...rest) => {
+		const target = String(url);
+		calls.push(target);
+		return handler(target, ...rest);
+	};
+	try {
+		return { result: await run(), calls };
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+}
+function jsonOk(payload) {
+	return { ok: true, status: 200, json: async () => payload };
+}
+function jsonNotFound() {
+	return { ok: false, status: 404, json: async () => ({ message: "Not Found" }), text: async () => "Not Found" };
+}
+
+{
+	console.log("\nconvertAuthorToGitHubLink — commits-API author link is the primary resolution (#847):");
+	const { result, calls } = await withFetchMock(
+		(target) =>
+			/\/repos\/example-org\/example-repo\/commits\/abc1234$/.test(target)
+				? jsonOk({ sha: "abc1234", verified: true, author: { login: "nateperson" } })
+				: jsonNotFound(),
+		() => convertAuthorToGitHubLink("Nate Person", "nate@private.example.com", "token-1", "abc1234")
+	);
+	eq(result, "[@nateperson](https://github.com/nateperson)", "a private commit email still resolves through the commits API author.login");
+	ok(!calls.some((target) => target.includes("/search/users")), "the /search/users email fallback is not consulted for a linked commit");
+}
+
+{
+	console.log("\nconvertAuthorToGitHubLink — bot logins normalize to the apps link shape:");
+	await withFetchMock(
+		(target) =>
+			/\/repos\/example-org\/example-repo\/commits\/bot1234$/.test(target)
+				? jsonOk({ sha: "bot1234", author: { login: "dependabot[bot]" } })
+				: jsonNotFound(),
+		async () => {
+			eq(
+				await convertAuthorToGitHubLink("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "token-1", "bot1234"),
+				"[@dependabot[bot]](https://github.com/apps/dependabot)",
+				"a linked bot login renders as the apps link, not a broken user URL"
+			);
+		}
+	);
+}
+
+{
+	console.log("\nconvertAuthorToGitHubLink — fallbacks kept for unsigned/unlinked commits:");
+	await withFetchMock(
+		(target) => {
+			if (/\/repos\/example-org\/example-repo\/commits\/def5678$/.test(target)) {
+				return jsonOk({ sha: "def5678", author: null }); // unsigned / unlinked
+			}
+			if (target.includes("/search/users")) {
+				return jsonOk({ items: [{ login: "nateperson" }] });
+			}
+			return jsonNotFound();
+		},
+		async () => {
+			eq(
+				await convertAuthorToGitHubLink("Nate Person", "nate@private.example.com", "token-1", "def5678"),
+				"[@nateperson](https://github.com/nateperson)",
+				"an unlinked commit still resolves through the /search/users email fallback"
+			);
+		}
+	);
+	await withFetchMock(
+		(target) => {
+			if (target.includes("/search/users")) {
+				return jsonOk({ items: [] });
+			}
+			return jsonNotFound();
+		},
+		async () => {
+			eq(
+				await convertAuthorToGitHubLink("Nate Person", "nate@private.example.com", "token-1", "no-such-sha"),
+				"Nate Person (nate@private.example.com)",
+				"an author no lookup can link still resolves to Name (email)"
+			);
+			eq(
+				await convertAuthorToGitHubLink("Shinrai", "7722267+Shinrai@users.noreply.github.com", "token-1", "no-such-sha"),
+				"[@Shinrai](https://github.com/Shinrai)",
+				"a noreply email still parses locally"
+			);
+		}
+	);
+}
+
+{
+	console.log("\nbuildContributorMentionsDetails — private-email linked author is not dropped (#847):");
+	const { result: out } = await withFetchMock(
+		(target) =>
+			/\/repos\/example-org\/example-repo\/commits\/(abc1234|def5678)$/.test(target)
+				? jsonOk(target.endsWith("abc1234") ? { sha: "abc1234", author: { login: "nateperson" } } : { sha: "def5678", author: null })
+				: jsonNotFound(),
+		() =>
+			buildContributorMentionsDetails(
+				[
+					{ author: "Nate Person", email: "nate@private.example.com", body: "", hash: "abc1234" },
+					{ author: "Unlinked Person", email: "unlinked@private.example.com", body: "", hash: "def5678" }
+				],
+				"token-1",
+				false
+			)
+	);
+	ok(out.includes("- @nateperson"), "a linked author with a private commit email appears as a mention");
+	ok(!out.includes("Nate Person ("), "the linked author is not downgraded to Name (email)");
+	ok(!out.includes("Unlinked Person"), "an author the API cannot link still cannot be @mentioned (kept out, not fabricated)");
+}
+
+// --- extractClosingRefs: closing-keyword references in commit messages (#849) ---
+// The feature-PR body refresh regenerates the PR body on every push and used to
+// discard a hand-added closing keyword (`Resolves #N`). The keyword's durable
+// home is the commit message, so the generator re-surfaces every
+// fix/fixes/fixed, close/closes/closed, resolve/resolves/resolved reference it
+// finds in the range's commit messages as the regenerated body's final section.
+{
+	console.log("\nextractClosingRefs — closing-keyword references in commit messages (#849):");
+	const self = { owner: "example-org", repo: "example-repo" };
+
+	// The keyword lives in the commit BODY (its durable home), not the subject.
+	eq(
+		extractClosingRefs(["fix: the bug\n\nResolves #80"], self),
+		[{ keyword: "Resolves", owner: null, repo: null, number: 80 }],
+		"a closing keyword in the commit body is extracted"
+	);
+
+	eq(
+		extractClosingRefs(
+			[
+				"fix: bare ref\n\nfixes #81",
+				"fix: qualified ref\n\nFixes other-owner/other-repo#12",
+				"fix: link label\n\nCloses [#13](https://github.com/example-org/example-repo/issues/13)",
+				"fix: issue url\n\nresolved https://github.com/example-org/example-repo/issues/14"
+			],
+			self
+		),
+		[
+			{ keyword: "fixes", owner: null, repo: null, number: 81 },
+			{ keyword: "Fixes", owner: "other-owner", repo: "other-repo", number: 12 },
+			{ keyword: "Closes", owner: null, repo: null, number: 13 },
+			{ keyword: "resolved", owner: null, repo: null, number: 14 }
+		],
+		"bare #N, owner/repo#N, [#N](url) and issue-URL forms are all extracted"
+	);
+
+	eq(
+		extractClosingRefs(["fix: not closing\n\nRefs #1954\nFor #7\nPart of #9\ncloses #999"], self),
+		[{ keyword: "closes", owner: null, repo: null, number: 999 }],
+		"Refs #N / For #N / Part of #N never match — only the closing family counts"
+	);
+
+	eq(
+		extractClosingRefs(["fix: dupes\n\nResolves #80\nresolves #80\nRESOLVES #80"], self),
+		[{ keyword: "Resolves", owner: null, repo: null, number: 80 }],
+		"identical keyword+ref pairs dedupe (case-insensitively), first written form kept"
+	);
+
+	eq(
+		extractClosingRefs(["fix: same issue, two keywords\n\nFixes #5\nResolves #5"], self),
+		[
+			{ keyword: "Fixes", owner: null, repo: null, number: 5 },
+			{ keyword: "Resolves", owner: null, repo: null, number: 5 }
+		],
+		"different keywords on the same issue are distinct pairs"
+	);
+
+	eq(
+		extractClosingRefs(["fix: self-qualified ref\n\nFixes example-org/example-repo#5\nFixes #5"], self),
+		[{ keyword: "Fixes", owner: null, repo: null, number: 5 }],
+		"a qualified ref naming this repo dedupes with its bare #N form"
+	);
+
+	eq(
+		extractClosingRefs(["fix: cross-repo url\n\nfixes https://github.com/other-owner/other-repo/issues/42"], self),
+		[{ keyword: "fixes", owner: "other-owner", repo: "other-repo", number: 42 }],
+		"a cross-repo issue URL keeps its owner/repo"
+	);
+
+	eq(extractClosingRefs(["fix: no refs here\n\nsee the discussion"], self), [], "no closing keyword → no refs");
+	eq(extractClosingRefs([], self), [], "no messages → no refs");
+	eq(extractClosingRefs(undefined, self), [], "undefined input → no refs");
+
+	console.log("\nrenderClosingRefsSection — the appended section's shape:");
+	eq(renderClosingRefsSection([], "example-org/example-repo"), "", "no refs → no section");
+	eq(
+		renderClosingRefsSection([
+			{ keyword: "Resolves", owner: null, repo: null, number: 80 },
+			{ keyword: "Fixes", owner: "other-owner", repo: "other-repo", number: 81 }
+		]),
+		"### 🔗 Resolves\n- Resolves #80\n- Fixes other-owner/other-repo#81\n",
+		"same-repo refs render bare, cross-repo refs render owner/repo#N"
+	);
+}
+
+// --- generateComprehensiveChangelog: the closing refs are the body's final section (#849) ---
+{
+	console.log("\ngenerateComprehensiveChangelog — closing refs appended at the end of the body (#849):");
+	const body = await generateComprehensiveChangelog(
+		null,
+		[
+			{
+				subject: "fix: the first bug",
+				body: "Resolves #80",
+				author: "Alice",
+				email: "alice@example.com",
+				category: "fix",
+				hash: "aaa1111"
+			},
+			{
+				subject: "chore: tidy up",
+				body: "Fixes other-owner/other-repo#81\n\nRefs #1954",
+				author: "Bob",
+				email: "bob@example.com",
+				category: "other",
+				hash: "bbb2222"
+			}
+		],
+		null
+	);
+	ok(
+		body.includes("### 🔧 Other Changes") && body.indexOf("### 🔧 Other Changes") < body.indexOf("### 🔗 Resolves"),
+		"the section comes after the grouped commit sections"
+	);
+	ok(body.trimEnd().endsWith("- Resolves #80\n- Fixes other-owner/other-repo#81"), "the section is the body's final content");
+	ok(!body.includes("#1954"), "Refs #N is not surfaced");
+	ok(/### 🔗 Resolves\n- Resolves #80\n- Fixes other-owner\/other-repo#81\n$/.test(body), "one keyword line per pair");
+
+	// No closing reference in the range → no section, body otherwise unchanged.
+	const plain = await generateComprehensiveChangelog(
+		null,
+		[{ subject: "chore: tidy", body: "", author: "Bob", email: "bob@example.com", category: "other", hash: "ccc3333" }],
+		null
+	);
+	ok(!plain.includes("### 🔗 Resolves"), "no closing refs → no section appended");
+
+	// The one returned body string feeds BOTH outputs: changelog-content (the
+	// return value above) and changelog-file (writeChangelogFile). Verify the
+	// file copy carries the section too.
+	const previousTemp = process.env.RUNNER_TEMP;
+	fs.mkdirSync(path.join(scratch, "runner-temp"), { recursive: true });
+	process.env.RUNNER_TEMP = path.join(scratch, "runner-temp");
+	const written = writeChangelogFile(body);
+	ok(
+		fs.readFileSync(written, "utf8").includes("### 🔗 Resolves\n- Resolves #80\n- Fixes other-owner/other-repo#81"),
+		"the file output carries the section too"
+	);
 	process.env.RUNNER_TEMP = previousTemp;
 }
 

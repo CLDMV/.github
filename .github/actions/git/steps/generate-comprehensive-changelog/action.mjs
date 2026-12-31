@@ -808,6 +808,17 @@ async function getCoAuthorMentionsFromCommits(commits, token) {
  */
 async function buildContributorMentionsDetails(commits, token, enablePullRequestLookup = false, knownBot) {
 	const contributors = getHumanContributors(commits, knownBot);
+	// First commit SHA per contributor identity (`author|email`, the same key
+	// getHumanContributors dedupes on), so each contributor can be resolved
+	// through the commits API's author link (#847).
+	const contributorShaByKey = new Map();
+	for (const commit of commits || []) {
+		const sha = commit?.hash || commit?.sha;
+		if (!sha || contributorShaByKey.has(`${commit.author || ""}|${commit.email || ""}`)) {
+			continue;
+		}
+		contributorShaByKey.set(`${commit.author || ""}|${commit.email || ""}`, sha);
+	}
 	const uniqueMentions = new Set();
 	let prMentions = new Set();
 	const coAuthorMentions = await getCoAuthorMentionsFromCommits(commits, token);
@@ -847,7 +858,8 @@ async function buildContributorMentionsDetails(commits, token, enablePullRequest
 	}
 
 	for (const contributor of contributors) {
-		const linkedAuthor = await convertAuthorToGitHubLink(contributor.author, contributor.email, token);
+		const sha = contributorShaByKey.get(`${contributor.author}|${contributor.email}`);
+		const linkedAuthor = await convertAuthorToGitHubLink(contributor.author, contributor.email, token, sha);
 		const mention = toGitHubMention(linkedAuthor, contributor.author);
 
 		if (!mention) {
@@ -942,6 +954,51 @@ function buildCoAuthorTrailers(commits, knownBot) {
 }
 
 /**
+ * Cache of commit SHA → the login GitHub's commits API links to the commit's
+ * author (the top-level `author.login`). Populated by fetchCommitAuthorLogin.
+ * @type {Map<string, string|null>}
+ */
+const commitAuthorLoginCache = new Map();
+
+/**
+ * Resolve the login GitHub links a commit's author to, from the commits API's
+ * top-level `author` object. GitHub computes that link against emails VERIFIED
+ * on the account (a signed "Verified" commit always carries it), so it works
+ * even when the commit email is private on the account — which the
+ * /search/users lookup in convertAuthorToGitHubLink cannot see (#847).
+ * Results are cached per SHA; failures resolve to null so callers fall through
+ * to the email-based paths.
+ *
+ * The single caller (convertAuthorToGitHubLink) guarantees `sha` and `token`
+ * are set before calling — this does not duplicate that check. Only
+ * `GITHUB_REPOSITORY` can be missing here.
+ * @param {string} sha - Commit SHA (any length GitHub accepts); guaranteed set by the caller.
+ * @param {string} token - GitHub API token; guaranteed set by the caller.
+ * @returns {Promise<string|null>} The linked login, or null when unlinked/unavailable.
+ */
+async function fetchCommitAuthorLogin(sha, token) {
+	if (!GITHUB_REPOSITORY) {
+		return null;
+	}
+
+	const key = String(sha);
+	if (commitAuthorLoginCache.has(key)) {
+		return commitAuthorLoginCache.get(key);
+	}
+
+	let login = null;
+	try {
+		const commitData = await api("GET", `/repos/${GITHUB_REPOSITORY}/commits/${key}`, null, { token });
+		login = commitData?.author?.login || null;
+	} catch (error) {
+		console.warn(`Could not resolve the linked account for commit ${key.slice(0, 7)}:`, error.message);
+	}
+
+	commitAuthorLoginCache.set(key, login);
+	return login;
+}
+
+/**
  * Look up GitHub username from email address using GitHub API
  * @param {string} email - Email address to look up
  * @param {string} token - GitHub API token
@@ -970,13 +1027,30 @@ async function lookupGitHubUsernameByEmail(email, token) {
 }
 
 /**
- * Convert author email to GitHub username/link with API lookup
+ * Convert an author identity to a GitHub username/link.
+ * The PRIMARY resolution is the commits API's top-level `author.login` for the
+ * commit itself (pass `sha`) — the verification-backed link GitHub computes,
+ * present even when the commit email is private on the account (#847). Kept as
+ * fallbacks for unsigned/unlinked commits: local noreply-email parsing, then
+ * the /search/users email lookup (public emails only), then `Name (email)`.
  * @param {string} author - Author name from git commit
  * @param {string} email - Author email from git commit
  * @param {string} token - GitHub API token for lookups
+ * @param {string} [sha] - The commit's own SHA, enabling the commits-API
+ *   author-link resolution. Only pass a commit's own SHA — a co-author trailer
+ *   must not be attributed to the commit author's account.
  * @returns {Promise<string>} GitHub user link or original name if can't convert
  */
-async function convertAuthorToGitHubLink(author, email, token) {
+async function convertAuthorToGitHubLink(author, email, token, sha) {
+	if (sha && token) {
+		const linkedLogin = await fetchCommitAuthorLogin(sha, token);
+		if (linkedLogin) {
+			return linkedLogin.endsWith("[bot]")
+				? `[@${linkedLogin}](https://github.com/apps/${linkedLogin.replace(/\[bot\]$/, "")})`
+				: `[@${linkedLogin}](https://github.com/${linkedLogin})`;
+		}
+	}
+
 	if (!email) {
 		return author; // fallback to name if no email
 	}
@@ -1052,6 +1126,85 @@ function assertRangeResolvable(range) {
 			);
 		}
 	}
+}
+
+// Closing keywords + issue-reference forms, mirroring the closing-keyword regex
+// in github/steps/close-resolved-issues (`ISSUE_REF` + `CLOSE_KW_RE` — the
+// enforcement side of the same rule): fix/fixes/fixed, close/closes/closed,
+// resolve/resolves/resolved, case-insensitive, each followed by `#N`,
+// `[#N](url)`, `owner/repo#N`, `[owner/repo#N](url)` or an issue URL. Bare
+// `Refs #N` / `For #N` / `Part of #N` never match — no keyword. The
+// markdown-link label wins over its URL, so `[#N](<other-repo url>)` reads as a
+// same-repo ref, exactly as extractCloseKeywords reads it. Unlike the
+// enforcement side this keeps cross-repo refs and preserves the keyword as
+// written, because the section it feeds is display text, not an issue close.
+// Groups: 1 = keyword; 2/3/4 = owner/repo/number of a `#N`-style ref;
+// 5/6/7 = owner/repo/number of an issue URL.
+const CLOSING_REF_RE =
+	/\b(fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+\[?(?:(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b|https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\b)/gi;
+
+/**
+ * One closing-keyword issue reference (`Resolves #80`, `fixes
+ * other-owner/other-repo#81`, …) found in a commit message.
+ * @typedef {object} ClosingRef
+ * @property {string} keyword - The keyword exactly as written in the commit.
+ * @property {string|null} owner - Repository owner; null for a bare same-repo `#N` ref.
+ * @property {string|null} repo - Repository name; null for a bare same-repo `#N` ref.
+ * @property {number} number - Issue number.
+ */
+
+/**
+ * Extract every closing-keyword issue reference from a list of commit messages
+ * (each the FULL message — subject + body), keeping first-seen order and
+ * deduplicating identical keyword+ref pairs (case-insensitively; a qualified
+ * ref naming `repository` collapses to its bare `#N` form, so `Fixes #5` and
+ * `Fixes owner/repo#5` don't list the same issue twice). This is the
+ * display-side counterpart of close-resolved-issues' extractCloseKeywords: the
+ * PR-body refresh used to discard a hand-added closing keyword, so the
+ * generator re-surfaces the keyword from its durable home — the commit
+ * message — on every refresh (#849).
+ * @param {string[]} messages - Commit messages (subject + body).
+ * @param {{owner?: string, repo?: string}} [repository] - The PR's own repo, for same-repo normalization.
+ * @returns {ClosingRef[]}
+ */
+function extractClosingRefs(messages, repository = {}) {
+	const found = [];
+	const seen = new Set();
+	const self = repository?.owner && repository?.repo ? `${repository.owner}/${repository.repo}`.toLowerCase() : "";
+	const re = new RegExp(CLOSING_REF_RE.source, CLOSING_REF_RE.flags);
+	for (const message of Array.isArray(messages) ? messages : []) {
+		if (typeof message !== "string" || !message) continue;
+		let match;
+		while ((match = re.exec(message)) !== null) {
+			const keyword = match[1];
+			const refOwner = match[2] !== undefined ? match[2] : match[5];
+			const refRepo = match[3] !== undefined ? match[3] : match[6];
+			const refNumber = Number(match[4] !== undefined ? match[4] : match[7]);
+			const isSelf = Boolean(refOwner) && self && `${refOwner}/${refRepo}`.toLowerCase() === self;
+			const owner = isSelf || !refOwner ? null : refOwner;
+			const repo = isSelf || !refOwner ? null : refRepo;
+			const key = `${keyword.toLowerCase()}|${owner ? `${owner}/${repo}`.toLowerCase() : ""}|${refNumber}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			found.push({ keyword, owner, repo, number: refNumber });
+		}
+	}
+	return found;
+}
+
+/**
+ * Render the closing-references section appended to the end of a regenerated
+ * PR body: one `- <keyword> #N` line per pair, cross-repo refs rendered as
+ * `owner/repo#N`. Same-repo refs arrive already normalized to the bare `#N`
+ * form by extractClosingRefs's dedupe. Empty when no reference was found, so
+ * bodies without any closing keyword keep their exact previous shape.
+ * @param {ClosingRef[]} refs
+ * @returns {string} The section (with a trailing newline), or "" when empty.
+ */
+function renderClosingRefsSection(refs) {
+	if (!Array.isArray(refs) || refs.length === 0) return "";
+	const lines = refs.map(({ keyword, owner, repo, number }) => `- ${keyword} ${owner && repo ? `${owner}/${repo}#` : "#"}${number}`);
+	return `### 🔗 Resolves\n${lines.join("\n")}\n`;
 }
 
 /**
@@ -1340,6 +1493,23 @@ async function generateComprehensiveChangelog(
 		changelog += contributorDetails + "\n";
 	}
 
+	// The regenerated body's final section: the closing-keyword references
+	// found in the range's commit messages (#849). The PR-body refresh wipes a
+	// hand-added closing keyword, so every refresh re-surfaces it from its
+	// durable home — the commit messages — instead of discarding it. Both
+	// outputs below (the `changelog-content` output and the `changelog-file`
+	// file write) come from this one returned string, so this single append
+	// covers both.
+	const closingSection = renderClosingRefsSection(
+		extractClosingRefs(
+			commits.map((c) => `${c?.subject || ""}\n${c?.body || ""}`),
+			{ owner: augOwner, repo: augRepo }
+		)
+	);
+	if (closingSection) {
+		changelog += (changelog.endsWith("\n\n") ? "" : changelog.endsWith("\n") ? "\n" : "\n\n") + closingSection;
+	}
+
 	return await neutralizeNotes(changelog, token);
 }
 
@@ -1432,5 +1602,9 @@ export {
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
 	neutralizeNotes,
-	writeChangelogFile
+	writeChangelogFile,
+	convertAuthorToGitHubLink,
+	buildContributorMentionsDetails,
+	extractClosingRefs,
+	renderClosingRefsSection
 };
