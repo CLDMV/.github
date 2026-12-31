@@ -968,12 +968,16 @@ const commitAuthorLoginCache = new Map();
  * /search/users lookup in convertAuthorToGitHubLink cannot see (#847).
  * Results are cached per SHA; failures resolve to null so callers fall through
  * to the email-based paths.
- * @param {string} sha - Commit SHA (any length GitHub accepts).
- * @param {string} token - GitHub API token.
+ *
+ * The single caller (convertAuthorToGitHubLink) guarantees `sha` and `token`
+ * are set before calling — this does not duplicate that check. Only
+ * `GITHUB_REPOSITORY` can be missing here.
+ * @param {string} sha - Commit SHA (any length GitHub accepts); guaranteed set by the caller.
+ * @param {string} token - GitHub API token; guaranteed set by the caller.
  * @returns {Promise<string|null>} The linked login, or null when unlinked/unavailable.
  */
 async function fetchCommitAuthorLogin(sha, token) {
-	if (!sha || !token || !GITHUB_REPOSITORY) {
+	if (!GITHUB_REPOSITORY) {
 		return null;
 	}
 
