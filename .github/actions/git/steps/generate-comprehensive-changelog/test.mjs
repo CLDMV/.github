@@ -12,13 +12,21 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
+
+// Set the repository context before importing the action: the commits-API
+// author-link resolution (#847) targets GITHUB_REPOSITORY, which the module
+// captures at import time.
+process.env.GITHUB_REPOSITORY = "example-org/example-repo";
+
+const {
 	readVersionChangelogFile,
 	findVersionChangelogFile,
 	buildCoAuthorTrailers,
 	extractTrailingPrNumber,
-	writeChangelogFile
-} from "./action.mjs";
+	writeChangelogFile,
+	convertAuthorToGitHubLink,
+	buildContributorMentionsDetails
+} = await import("./action.mjs");
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -207,6 +215,126 @@ console.log("\nreadVersionChangelogFile — log sanitization (no CR/LF / workflo
 	eq(fs.readFileSync(written, "utf8"), body, "file content matches the body verbatim (trailing newlines preserved)");
 	eq(fs.statSync(written).mode & 0o777, 0o600, "file mode is owner-only (0600)");
 	process.env.RUNNER_TEMP = previousTemp;
+}
+
+// --- convertAuthorToGitHubLink / buildContributorMentionsDetails: commits-API author link (#847) ---
+// A signed commit whose author email is PRIVATE on the account still carries the
+// account in the commits API's top-level `author` object; /search/users only
+// matches public emails, so these authors used to be dropped from the
+// contributors block instead of being mentioned.
+async function withFetchMock(handler, run) {
+	const realFetch = globalThis.fetch;
+	const calls = [];
+	globalThis.fetch = async (url, ...rest) => {
+		const target = String(url);
+		calls.push(target);
+		return handler(target, ...rest);
+	};
+	try {
+		return { result: await run(), calls };
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+}
+function jsonOk(payload) {
+	return { ok: true, status: 200, json: async () => payload };
+}
+function jsonNotFound() {
+	return { ok: false, status: 404, json: async () => ({ message: "Not Found" }), text: async () => "Not Found" };
+}
+
+{
+	console.log("\nconvertAuthorToGitHubLink — commits-API author link is the primary resolution (#847):");
+	const { result, calls } = await withFetchMock(
+		(target) =>
+			/\/repos\/example-org\/example-repo\/commits\/abc1234$/.test(target)
+				? jsonOk({ sha: "abc1234", verified: true, author: { login: "nateperson" } })
+				: jsonNotFound(),
+		() => convertAuthorToGitHubLink("Nate Person", "nate@private.example.com", "token-1", "abc1234")
+	);
+	eq(result, "[@nateperson](https://github.com/nateperson)", "a private commit email still resolves through the commits API author.login");
+	ok(!calls.some((target) => target.includes("/search/users")), "the /search/users email fallback is not consulted for a linked commit");
+}
+
+{
+	console.log("\nconvertAuthorToGitHubLink — bot logins normalize to the apps link shape:");
+	await withFetchMock(
+		(target) =>
+			/\/repos\/example-org\/example-repo\/commits\/bot1234$/.test(target)
+				? jsonOk({ sha: "bot1234", author: { login: "dependabot[bot]" } })
+				: jsonNotFound(),
+		async () => {
+			eq(
+				await convertAuthorToGitHubLink("dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com", "token-1", "bot1234"),
+				"[@dependabot[bot]](https://github.com/apps/dependabot)",
+				"a linked bot login renders as the apps link, not a broken user URL"
+			);
+		}
+	);
+}
+
+{
+	console.log("\nconvertAuthorToGitHubLink — fallbacks kept for unsigned/unlinked commits:");
+	await withFetchMock(
+		(target) => {
+			if (/\/repos\/example-org\/example-repo\/commits\/def5678$/.test(target)) {
+				return jsonOk({ sha: "def5678", author: null }); // unsigned / unlinked
+			}
+			if (target.includes("/search/users")) {
+				return jsonOk({ items: [{ login: "nateperson" }] });
+			}
+			return jsonNotFound();
+		},
+		async () => {
+			eq(
+				await convertAuthorToGitHubLink("Nate Person", "nate@private.example.com", "token-1", "def5678"),
+				"[@nateperson](https://github.com/nateperson)",
+				"an unlinked commit still resolves through the /search/users email fallback"
+			);
+		}
+	);
+	await withFetchMock(
+		(target) => {
+			if (target.includes("/search/users")) {
+				return jsonOk({ items: [] });
+			}
+			return jsonNotFound();
+		},
+		async () => {
+			eq(
+				await convertAuthorToGitHubLink("Nate Person", "nate@private.example.com", "token-1", "no-such-sha"),
+				"Nate Person (nate@private.example.com)",
+				"an author no lookup can link still resolves to Name (email)"
+			);
+			eq(
+				await convertAuthorToGitHubLink("Shinrai", "7722267+Shinrai@users.noreply.github.com", "token-1", "no-such-sha"),
+				"[@Shinrai](https://github.com/Shinrai)",
+				"a noreply email still parses locally"
+			);
+		}
+	);
+}
+
+{
+	console.log("\nbuildContributorMentionsDetails — private-email linked author is not dropped (#847):");
+	const { result: out } = await withFetchMock(
+		(target) =>
+			/\/repos\/example-org\/example-repo\/commits\/(abc1234|def5678)$/.test(target)
+				? jsonOk(target.endsWith("abc1234") ? { sha: "abc1234", author: { login: "nateperson" } } : { sha: "def5678", author: null })
+				: jsonNotFound(),
+		() =>
+			buildContributorMentionsDetails(
+				[
+					{ author: "Nate Person", email: "nate@private.example.com", body: "", hash: "abc1234" },
+					{ author: "Unlinked Person", email: "unlinked@private.example.com", body: "", hash: "def5678" }
+				],
+				"token-1",
+				false
+			)
+	);
+	ok(out.includes("- @nateperson"), "a linked author with a private commit email appears as a mention");
+	ok(!out.includes("Nate Person ("), "the linked author is not downgraded to Name (email)");
+	ok(!out.includes("Unlinked Person"), "an author the API cannot link still cannot be @mentioned (kept out, not fabricated)");
 }
 
 fs.rmSync(scratch, { recursive: true, force: true });
