@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.61.3 (December 2026)
+### Latest: v4.61.4 (December 2026)
 
-- **Release pages assemble again for the nested tag/release wrappers** — the one-level-short core import that broke the v4.61.2 publish is corrected, so the publish flow's tag check loads and the GitHub Release page assembles as designed.
-- [View full v4.61.3 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.3.md)
+- **Release notes credit authors with private commit emails again** — the contributors block reads GitHub's verification-backed author link first, so an author whose commit email is private no longer drops out of the changelog.
+- [View full v4.61.4 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.4.md)
 
 ### Recent Releases
 
+- **v4.61.3** (December 2026) — release pages assemble again for the nested tag/release wrappers, as the one-level-short core import that broke the v4.61.2 publish is corrected ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.3.md))
 - **v4.61.2** (December 2026) — long histories can open their PRs again, and every changelog handoff goes through a securely created file instead of one environment variable ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.2.md))
 - **v4.61.1** (December 2026) — a new push gets its CI run sooner, and a release no longer stays blocked by a cancelled check ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.1.md))
 - **v4.61.0** (December 2026) — test on another OS with files built once on Linux, a stale sweep that closes less, and safer defaults ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md))
-- **v4.60.0** (December 2026) — the provenance file on a release matches the package on npm, other packages and Docker images can be signed, and publish commands run without a shell ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.60.0.md))
 
 ## 📋 Quick Start
 
