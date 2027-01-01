@@ -5,9 +5,8 @@
  * @module @cldmv/.github.github.steps.setup-git-identity
  */
 
-import { execSync } from "node:child_process";
 import { api } from "../../api/_api/core.mjs";
-import { getInput, setOutput } from "../../../common/common/core.mjs";
+import { getInput, setOutput, runFile } from "../../../common/common/core.mjs";
 
 try {
 	const appSlug = getInput("app-slug", { required: true });
@@ -19,8 +18,8 @@ try {
 	const userName = botUser;
 	const userEmail = `${user.id}+${botUser}@users.noreply.github.com`;
 
-	execSync(`git config --global user.name "${userName}"`);
-	execSync(`git config --global user.email "${userEmail}"`);
+	runFile("git", ["config", "--global", "user.name", userName]);
+	runFile("git", ["config", "--global", "user.email", userEmail]);
 
 	setOutput("user-name", userName);
 	setOutput("user-email", userEmail);

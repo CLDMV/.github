@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { gitAuthEnv, sh } from "../../../common/common/core.mjs";
+import { gitAuthEnv, runFile } from "../../../common/common/core.mjs";
 
 /**
  * A fresh private directory under RUNNER_TEMP for this run's GPG material
@@ -15,6 +15,28 @@ function ephemeralDir(prefix) {
 	const dir = fs.mkdtempSync(path.join(base, prefix));
 	fs.chmodSync(dir, 0o700);
 	return dir;
+}
+
+/**
+ * The key id of the first secret key in the text of
+ * `gpg --list-secret-keys --keyid-format LONG`.
+ * @public
+ * @param {string} listing - The command's output.
+ * @returns {string} The key id, or "" when no secret key is listed.
+ */
+export function parseSecretKeyId(listing) {
+	const line = listing.split("\n").find((l) => l.startsWith("sec"));
+	return (line?.trim().split(/\s+/)[1] || "").replace(/.*\//, "");
+}
+
+/** The first secret key id gpg lists, or "" when it lists none. */
+function listedKeyId() {
+	try {
+		return parseSecretKeyId(runFile("gpg", ["--list-secret-keys", "--keyid-format", "LONG"]));
+	} catch {
+		// gpg could not list keys; callers treat that as no key.
+		return "";
+	}
 }
 
 export function importGpgIfNeeded({ gpg_private_key, gpg_passphrase }) {
@@ -39,7 +61,7 @@ export function importGpgIfNeeded({ gpg_private_key, gpg_passphrase }) {
 			stdio: ["pipe", "ignore", "pipe"],
 			env: process.env
 		});
-		keyid = sh(`gpg --list-secret-keys --keyid-format LONG | awk '/^sec/{print $2}' | sed 's#.*/##' | head -n1`);
+		keyid = listedKeyId();
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -52,16 +74,16 @@ export function importGpgIfNeeded({ gpg_private_key, gpg_passphrase }) {
 
 export function setupNonInteractiveGpg() {
 	const home = process.env.HOME || "/home/runner";
-	sh(`mkdir -p ${home}/.gnupg`);
+	fs.mkdirSync(`${home}/.gnupg`, { recursive: true });
 	fs.writeFileSync(`${home}/.gnupg/gpg-agent.conf`, `allow-loopback-pinentry\n`);
 	fs.writeFileSync(`${home}/.gnupg/gpg.conf`, `pinentry-mode loopback\n`);
 	try {
-		sh(`gpgconf --reload gpg-agent`);
+		runFile("gpgconf", ["--reload", "gpg-agent"]);
 	} catch {
 		// best-effort; no agent running yet is fine, config below still gets written
 	}
 	try {
-		sh(`gpgconf --launch gpg-agent`);
+		runFile("gpgconf", ["--launch", "gpg-agent"]);
 	} catch {
 		// best-effort; a subsequent gpg invocation will launch the agent itself if needed
 	}
@@ -92,13 +114,13 @@ exec gpg --batch --no-tty --pinentry-mode loopback "$@"
 			// best-effort cleanup; the runner wipes its temp dir anyway
 		}
 	});
-	sh(`git config gpg.program ${wrapper}`);
+	runFile("git", ["config", "gpg.program", wrapper]);
 
-	const keyid = sh(`gpg --list-secret-keys --keyid-format LONG | awk '/^sec/{print $2}' | sed 's#.*/##' | head -n1`);
+	const keyid = listedKeyId();
 	if (keyid) {
-		sh(`git config user.signingkey ${keyid}`);
-		sh(`git config tag.gpgsign true`);
-		sh(`git config commit.gpgsign true`);
+		runFile("git", ["config", "user.signingkey", keyid]);
+		runFile("git", ["config", "tag.gpgsign", "true"]);
+		runFile("git", ["config", "commit.gpgsign", "true"]);
 	}
 }
 
@@ -109,12 +131,12 @@ export function shouldSign({ sign, gpg_private_key }) {
 }
 
 export function configureGitIdentity({ tagger_name, tagger_email, keyid, enableSign }) {
-	if (tagger_name) sh(`git config user.name "${tagger_name}"`);
-	if (tagger_email) sh(`git config user.email "${tagger_email}"`);
+	if (tagger_name) runFile("git", ["config", "user.name", tagger_name]);
+	if (tagger_email) runFile("git", ["config", "user.email", tagger_email]);
 	if (enableSign) {
-		if (keyid) sh(`git config user.signingkey ${keyid}`);
-		sh(`git config commit.gpgsign true`);
-		sh(`git config tag.gpgsign true`);
+		if (keyid) runFile("git", ["config", "user.signingkey", keyid]);
+		runFile("git", ["config", "commit.gpgsign", "true"]);
+		runFile("git", ["config", "tag.gpgsign", "true"]);
 	}
 }
 

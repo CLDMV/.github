@@ -35,8 +35,8 @@ const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 function findEquivalentCommit(orphanedCommit, tagName = "") {
 	try {
 		// Get the commit message and author from orphaned commit
-		const orphanedMessage = gitCommand(`git log -1 --format="%s" ${orphanedCommit}`, true);
-		const orphanedAuthor = gitCommand(`git log -1 --format="%an <%ae>" ${orphanedCommit}`, true);
+		const orphanedMessage = gitCommand(["log", "-1", "--format=%s", "--end-of-options", orphanedCommit], true);
+		const orphanedAuthor = gitCommand(["log", "-1", "--format=%an <%ae>", "--end-of-options", orphanedCommit], true);
 
 		if (!orphanedMessage) {
 			console.warn(`⚠️ Could not get message for orphaned commit ${orphanedCommit}`);
@@ -62,7 +62,7 @@ function findEquivalentCommit(orphanedCommit, tagName = "") {
 
 		// Priority-based search for tag version
 		if (versionFromTag && fullVersionFromTag) {
-			const allCommits = gitCommand(`git log --format="%H|%s|%an <%ae>|%ct" HEAD`, true);
+			const allCommits = gitCommand(["log", "--format=%H|%s|%an <%ae>|%ct", "HEAD"], true);
 
 			if (allCommits) {
 				const lines = allCommits.split("\n").filter((line) => line.trim());
@@ -111,7 +111,7 @@ function findEquivalentCommit(orphanedCommit, tagName = "") {
 			const version = releaseMatch[2];
 			console.log(`🔍 Detected version commit for ${version}, searching for pattern...`);
 
-			const allCommits = gitCommand(`git log --format="%H|%s|%an <%ae>|%ct" HEAD`, true);
+			const allCommits = gitCommand(["log", "--format=%H|%s|%an <%ae>|%ct", "HEAD"], true);
 			if (allCommits) {
 				const lines = allCommits.split("\n").filter((line) => line.trim());
 				for (const line of lines) {
@@ -131,7 +131,7 @@ function findEquivalentCommit(orphanedCommit, tagName = "") {
 
 		// Final fallback: exact message search
 		console.log(`🔍 Searching for exact message match: "${orphanedMessage}"`);
-		const allCommits = gitCommand(`git log --format="%H|%s|%an <%ae>|%ct" HEAD`, true);
+		const allCommits = gitCommand(["log", "--format=%H|%s|%an <%ae>|%ct", "HEAD"], true);
 
 		if (allCommits) {
 			const lines = allCommits.split("\n").filter((line) => line.trim());
@@ -215,7 +215,7 @@ function fixOrphanedTag(tagObj) {
 		} else if (tagObj.isAnnotated) {
 			tagArgs = annotatedTagArgs({ tagName, target: equivalentCommit, messageFile: msgFile });
 		} else {
-			tagArgs = ["tag", "-f", tagName, equivalentCommit];
+			tagArgs = ["tag", "-f", "--", tagName, equivalentCommit];
 		}
 
 		try {

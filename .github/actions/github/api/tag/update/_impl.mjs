@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { sh, gitAuthEnv } from "../../../../common/common/core.mjs";
-import { tagMessageText } from "../../../../git/utilities/git-utils.mjs";
+import { runFile, gitAuthEnv } from "../../../../common/common/core.mjs";
+import { annotatedTagArgs, tagMessageText } from "../../../../git/utilities/git-utils.mjs";
 import { ensureGitAuthRemote, configureGitIdentity, importGpgIfNeeded } from "../../_api/gpg.mjs";
 import { getRefTag, createRefToCommit, forceMoveRefToCommit, createAnnotatedTag, createRefForTagObject } from "../../_api/tag.mjs";
 import { debugLog } from "../../../../common/common/core.mjs";
@@ -59,18 +59,18 @@ function runGitSmartTag({ repo, token, tag, sha, message, gpg_enabled, tagger_na
 		// Write message to temp file to handle multiline messages properly
 		const tmpFile = `${process.env.RUNNER_TEMP || process.env.TEMP || "/tmp"}/tag-message-${Date.now()}.txt`;
 		fs.writeFileSync(tmpFile, tagMessageText(tagMessage), "utf8");
-		sh(`git tag -s -f --cleanup=verbatim -F "${tmpFile}" ${tag} ${sha}`);
+		runFile("git", annotatedTagArgs({ tagName: tag, target: sha, messageFile: tmpFile, sign: true }));
 		fs.unlinkSync(tmpFile);
 	} else if (willAnnotate) {
 		debugLog(`runGitSmartTag: Creating annotated tag: git tag -a -f -m "${tagMessage}" ${tag} ${sha}`);
 		// Write message to temp file to handle multiline messages properly
 		const tmpFile = `${process.env.RUNNER_TEMP || process.env.TEMP || "/tmp"}/tag-message-${Date.now()}.txt`;
 		fs.writeFileSync(tmpFile, tagMessageText(tagMessage), "utf8");
-		sh(`git tag -a -f --cleanup=verbatim -F "${tmpFile}" ${tag} ${sha}`);
+		runFile("git", annotatedTagArgs({ tagName: tag, target: sha, messageFile: tmpFile }));
 		fs.unlinkSync(tmpFile);
 	} else {
 		debugLog(`runGitSmartTag: Creating lightweight tag: git tag -f ${tag} ${sha}`);
-		sh(`git tag -f ${tag} ${sha}`);
+		runFile("git", ["tag", "-f", "--", tag, sha]);
 	}
 	if (push) {
 		debugLog(`runGitSmartTag: Pushing tag: git push origin +refs/tags/${tag}`);

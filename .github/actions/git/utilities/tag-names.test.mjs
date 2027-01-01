@@ -83,7 +83,7 @@ try {
 		git("tag", "-d", name);
 		git("push", "-q", "origin", `:refs/tags/${name}`);
 		git("push", "-q", "origin", "master");
-		const release = { id: 1, tag_name: name, name: `Release ${name}`, draft: false, target_commitish: "master" };
+		const release = { id: 1, tag_name: name, name: `## Release ${name}`, draft: false, target_commitish: "master" };
 		for (const annotate of [false, true]) {
 			const head = git("rev-parse", "HEAD");
 			const fixed = runAction("github/steps/fix-orphaned-releases/action.mjs", {
@@ -105,6 +105,7 @@ try {
 				`fix-orphaned-releases writes it (${annotate ? "annotated" : "lightweight"})`,
 				fixed.log
 			);
+			if (annotate && written.length) eq(originGit("cat-file", "-p", ref).endsWith(`\n\n${release.name}`), true, "the heading is kept");
 			for (const remove of [
 				["tag", "-d", name],
 				["push", "-q", "origin", `:refs/tags/${name}`]

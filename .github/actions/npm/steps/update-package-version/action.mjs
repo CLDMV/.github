@@ -6,7 +6,7 @@
  */
 
 import fs from "node:fs";
-import { getInput, exec } from "../../../common/common/core.mjs";
+import { getInput, runFile } from "../../../common/common/core.mjs";
 import { resolvePackageManager } from "../../utilities/detect-package-manager/resolve.mjs";
 import { enableCorepack } from "../../utilities/corepack/enable.mjs";
 
@@ -23,11 +23,11 @@ try {
 		// Provision pnpm/yarn via corepack (installed from npm on Node 25+, where it isn't bundled).
 		if (pm !== "npm") enableCorepack();
 		if (pm === "yarn") {
-			exec(`yarn version --new-version "${newVersion}" --no-git-tag-version`);
+			runFile("yarn", ["version", "--new-version", newVersion, "--no-git-tag-version"], { stdio: "inherit" });
 		} else if (pm === "pnpm") {
-			exec(`pnpm version "${newVersion}" --no-git-tag-version`);
+			runFile("pnpm", ["version", newVersion, "--no-git-tag-version"], { stdio: "inherit" });
 		} else {
-			exec(`npm version "${newVersion}" --no-git-tag-version`);
+			runFile("npm", ["version", newVersion, "--no-git-tag-version"], { stdio: "inherit" });
 		}
 		console.log(`📝 Updated package.json to version ${newVersion}`);
 	}

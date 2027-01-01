@@ -6,7 +6,7 @@
  */
 
 import fs from "node:fs";
-import { execSync } from "node:child_process";
+import { runFile } from "../../../common/common/core.mjs";
 
 /**
  * Recursively find the first .tgz file under a directory, skipping VCS and
@@ -45,7 +45,7 @@ try {
 	console.log(`📦 Found package file: ${tgzFile}`);
 
 	fs.mkdirSync("package-contents", { recursive: true });
-	execSync(`tar -xzf "${tgzFile}" -C package-contents --strip-components=1`, { stdio: "inherit" });
+	runFile("tar", ["-xzf", tgzFile, "-C", "package-contents", "--strip-components=1"], { stdio: "inherit" });
 
 	console.log("📂 Package contents extracted to package-contents/");
 	console.log("📋 Extracted files:");

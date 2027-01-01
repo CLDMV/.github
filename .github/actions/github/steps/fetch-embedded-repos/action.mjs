@@ -26,7 +26,7 @@
  * @module @cldmv/.github.actions.github.steps.fetch-embedded-repos
  */
 
-import { sh, exec, getInput, setOutput, appendSummary, debugLog, repoUrl, gitAuthEnv } from "../../../common/common/core.mjs";
+import { runFile, getInput, setOutput, appendSummary, debugLog, repoUrl, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
 import { mkdtempSync, rmSync, mkdirSync, existsSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -294,7 +294,7 @@ async function run() {
 	debug = getInput("debug") === "true";
 	serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 	({ owner, repo: parentName } = parseRepo(process.env.GITHUB_REPOSITORY));
-	const gitlinks = parseGitlinks(sh("git ls-tree -r HEAD"));
+	const gitlinks = parseGitlinks(runFile("git", ["ls-tree", "-r", "HEAD"]));
 
 	if (gitlinks.length > 0) {
 		console.log(`::notice::Found ${gitlinks.length} embedded gitlink(s) to fetch`);
@@ -396,7 +396,7 @@ async function fetchConsolidated(gitlinks) {
 			// parent can pin a different SHA of -embedded; the tmp gets
 			// re-pinned per gitlink before extracting its subdir.
 			try {
-				exec(`git -C "${tmpDir}" checkout --quiet --detach ${sha}`);
+				runFile("git", ["-C", tmpDir, "checkout", "--quiet", "--detach", sha], { stdio: "inherit" });
 			} catch {
 				throw new Error(`SHA ${sha} not found on ${embeddedRepo}; push the missing commit for path '${path}'`);
 			}
@@ -435,13 +435,13 @@ async function fetchPerPath(gitlinks) {
 		}
 
 		try {
-			exec(`git -C "${cleanPath}" checkout --quiet --detach ${sha}`);
+			runFile("git", ["-C", cleanPath, "checkout", "--quiet", "--detach", sha], { stdio: "inherit" });
 		} catch {
 			throw new Error(`SHA ${sha} not found on ${repoFullName}; push the missing commit`);
 		}
 
 		// Verify the checkout landed at the expected SHA.
-		const actual = sh(`git -C "${cleanPath}" rev-parse HEAD`);
+		const actual = runFile("git", ["-C", cleanPath, "rev-parse", "HEAD"]);
 		if (actual !== sha) {
 			throw new Error(`${repoFullName} checkout landed at ${actual}, expected ${sha}`);
 		}

@@ -1,4 +1,4 @@
-import { sh, gitAuthEnv } from "../../../common/common/core.mjs";
+import { runFile, gitAuthEnv } from "../../../common/common/core.mjs";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 
@@ -39,7 +39,7 @@ try {
 	// already present locally.
 }
 
-const allTags = sh('git tag -l "v*.*.*"').split("\n").filter(Boolean).sort(cmp);
+const allTags = runFile("git", ["tag", "-l", "v*.*.*"]).split("\n").filter(Boolean).sort(cmp);
 
 if (allTags.length === 0) {
 	fs.appendFileSync(out, "orphans-found=false\n");
@@ -54,13 +54,13 @@ const [curMajNum, curMinNum] = verKey(currentTag);
 const curMaj = `v${curMajNum}`;
 const curMin = `v${curMajNum}.${curMinNum}`;
 
-const allRefTags = sh("git tag -l").split("\n").filter(Boolean);
+const allRefTags = runFile("git", ["tag", "-l"]).split("\n").filter(Boolean);
 const majors = allRefTags.filter((t) => /^v\d+$/.test(t));
 const minors = allRefTags.filter((t) => /^v\d+\.\d+$/.test(t));
 
 const rev = (ref) => {
 	try {
-		return sh(`git rev-list -n 1 "${ref}"`);
+		return runFile("git", ["rev-list", "-n", "1", `refs/tags/${ref}`]);
 	} catch {
 		return "";
 	}

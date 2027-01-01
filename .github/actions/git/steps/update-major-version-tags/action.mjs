@@ -5,8 +5,7 @@
  * @module @cldmv/.github.git.steps.update-major-version-tags
  */
 
-import { execSync } from "node:child_process";
-import { setOutput, setOutputs } from "../../../common/common/core.mjs";
+import { setOutput, setOutputs, runFile } from "../../../common/common/core.mjs";
 
 try {
 	const tagName = process.env.TAG_NAME || "";
@@ -39,7 +38,7 @@ try {
 	console.log(`Minor version: ${minorVersion}`);
 
 	// Resolve the commit the semantic tag points at.
-	const tagSha = execSync(`git rev-list -n 1 "${tagName}"`).toString().trim();
+	const tagSha = runFile("git", ["rev-list", "-n", "1", `refs/tags/${tagName}`]);
 	console.log(`Tag SHA: ${tagSha}`);
 
 	const tagsPayload = JSON.stringify([
