@@ -1,4 +1,6 @@
-import { appendFileSync, writeFileSync } from "fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "fs";
+import os from "node:os";
+import path from "node:path";
 import { gitCommand, isAncestor } from "../../utilities/git-utils.mjs";
 import { debugLog, runFile } from "../../../common/common/core.mjs";
 
@@ -378,8 +380,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
 	// Write commits to a temp file to avoid "Argument list too long" errors
 	// when the JSON is passed as an environment variable in subsequent steps.
-	const commitsFilePath = process.env.RUNNER_TEMP ? `${process.env.RUNNER_TEMP}/gh-commits.json` : "/tmp/gh-commits.json";
-	writeFileSync(commitsFilePath, JSON.stringify(categorizedCommits));
+	// A fresh folder per run, and readers take the path from the output.
+	const commitsDir = mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "gh-commits-"));
+	const commitsFilePath = path.join(commitsDir, "gh-commits.json");
+	writeFileSync(commitsFilePath, JSON.stringify(categorizedCommits), { mode: 0o600 });
 	console.log(`✅ Wrote ${categorizedCommits.length} commits to ${commitsFilePath}`);
 
 	// Set outputs for GitHub Actions
