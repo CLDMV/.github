@@ -999,16 +999,14 @@ async function fetchCommitAuthorLogin(sha, token) {
 }
 
 /**
- * Look up GitHub username from email address using GitHub API
- * @param {string} email - Email address to look up
- * @param {string} token - GitHub API token
+ * Look up GitHub username from email address using GitHub API.
+ * The one caller, convertAuthorToGitHubLink, only calls this with a non-empty
+ * email and a token.
+ * @param {string} email - Email address to look up (non-empty)
+ * @param {string} token - GitHub API token (non-empty)
  * @returns {Promise<string|null>} GitHub username or null if not found
  */
 async function lookupGitHubUsernameByEmail(email, token) {
-	if (!email || !token) {
-		return null;
-	}
-
 	try {
 		// Use GitHub search API to find users by email
 		// Note: This only works for public emails or emails in commits
