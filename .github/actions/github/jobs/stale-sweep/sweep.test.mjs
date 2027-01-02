@@ -962,13 +962,20 @@ for (const head of ["next", "hotfixes"]) {
 	}
 }
 
+{
+	const sim = pr({ branches: { head: "next", base: "master", defaultBranch: "dev" } });
+	for (const day of [30, 60, 400])
+		eq(await sim.sweep(day), [], `release PR, next into master where dev is the default: not marked on day ${day}`);
+	sim.end();
+}
+
 for (const [what, branches] of [
 	["a fork's next", { head: "next", from: "someone/example" }],
 	["next of a deleted repo", { head: "next", from: null }],
 	["next into another branch", { head: "next", base: "dev" }],
 	["a feature branch into the default branch", { head: "feat/x" }],
 	["`Next` into the default branch", { head: "Next" }],
-	["next into master where main is the default", { head: "next", defaultBranch: "main" }]
+	["next into trunk where main is the default", { head: "next", base: "trunk", defaultBranch: "main" }]
 ]) {
 	const sim = pr({ branches });
 	eq(await sim.sweep(30), MARK, `PR, ${what}: treated like any other`);

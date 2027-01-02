@@ -52,6 +52,7 @@ console.log("fork detection and versions:");
 eq("a head in another repository is a fork", isForkPull({ head: { repo: { full_name: "fork/x" } } }, "org/x"), true);
 eq("a head in this repository is not", isForkPull({ head: { repo: { full_name: "org/x" } } }, "org/x"), false);
 eq("a deleted fork (no head repo) counts as a fork", isForkPull({ head: { repo: null } }, "org/x"), true);
+eq("our repo name in another case is not a fork", isForkPull({ head: { repo: { full_name: "Org/X" } } }, "org/x"), false);
 eq(
 	"normalizeVersion trims to major.minor",
 	[normalizeVersion("1.0"), normalizeVersion("v2.3.4"), normalizeVersion("3")],

@@ -111,6 +111,7 @@ eq(
 );
 eq(skipReason({ head: { ref: "copilot/fix", repo: { full_name: "CLDMV/r" } } }, "CLDMV/r")?.startsWith("copilot/"), true, "copilot");
 eq(skipReason({ head: { ref: "feat/x", repo: null } }, "CLDMV/r"), "head is in a fork", "deleted fork repo");
+eq(skipReason({ head: { ref: "feat/x", repo: { full_name: "cldmv/R" } } }, "CLDMV/r"), null, "our repo name in another case");
 
 console.log("tableCell:");
 eq(tableCell("a|b"), "a\\|b", "pipe escaped");

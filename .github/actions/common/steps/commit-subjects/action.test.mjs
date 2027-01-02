@@ -348,8 +348,39 @@ try {
 	});
 	eq([r.status, r.ok], [1, "false"], "fork PR with a bad subject fails");
 
-	r = run({ eventName: "pull_request", event: { number: 8, pull_request: { number: 8, head: { ref: "next" } } } });
+	r = run({
+		eventName: "pull_request",
+		event: { number: 8, pull_request: { number: 8, head: { ref: "next", repo: { full_name: "CLDMV/example" } }, base: { ref: "master" } } },
+		routes: { "/pulls/8/commits": { status: 200, body: [commit("a".repeat(40), "Initial plan")] } }
+	});
 	eq([r.status, r.ok], [0, ""], "release PR → not checked");
+
+	const own = { repo: { full_name: "CLDMV/example" } };
+	const prInto = (base, head = {}) => ({
+		eventName: "pull_request",
+		event: {
+			number: 9,
+			repository: { default_branch: "main" },
+			pull_request: { number: 9, head: { ref: "next", ...own, ...head }, base: { ref: base, ...own } }
+		},
+		routes: { "/pulls/9/commits": { status: 200, body: [commit("a".repeat(40), "Initial plan")] } }
+	});
+	r = run(prInto("main"));
+	eq([r.status, r.ok], [0, ""], "next into main, the default branch → not checked");
+	r = run(prInto("main", { repo: { full_name: "cldmv/Example" } }));
+	eq([r.status, r.ok], [0, ""], "our repo name in another case → not checked");
+	const devDefault = prInto("master");
+	devDefault.event.repository.default_branch = "dev";
+	r = run(devDefault);
+	eq([r.status, r.ok], [0, ""], "next into master, where dev is the default → not checked");
+	for (const [what, given] of [
+		["a fork's next", prInto("main", { repo: { full_name: "someone/example" } })],
+		["next of a deleted repo", prInto("main", { repo: null })],
+		["next into another branch", prInto("dev")]
+	]) {
+		r = run(given);
+		eq([r.status, r.ok], [1, "false"], `${what} → checked`);
+	}
 
 	r = run({ eventName: "workflow_dispatch", event: {} });
 	eq([r.status, r.ok], [0, ""], "workflow_dispatch → not checked");

@@ -10,7 +10,8 @@
  */
 
 import { api, parseRepo } from "../../api/_api/core.mjs";
-import { getInput, setOutputs, getBooleanInput } from "../../../common/common/core.mjs";
+import { getInput, setOutputs, getBooleanInput, getEventPayload } from "../../../common/common/core.mjs";
+import { branchesOf, isOwnReleasePr } from "../../../common/utilities/release-pr.mjs";
 import { TYPE_PRIORITY, parseCommit, computeHighest } from "../../../git/steps/compute-highest-commit-type/action.mjs";
 
 /**
@@ -58,7 +59,8 @@ export function extractTitleParts(title) {
  *   1. PR author is a Bot (github-actions, dependabot, etc.) — EXCEPT logins
  *      in NORMALIZE_BOT_ALLOWLIST (cldmv-bot opens our own feature PRs and
  *      its titles must follow the commit set).
- *   2. Release PR — base = master AND head ∈ { next, hotfix }
+ *   2. Our own release PR — `next` / `hotfixes` into `master`, `main` or the
+ *      default branch
  *   3. Title starts with "release:" — escape-hatch override
  *   4. (Not handled here; "title already conforms" is checked later)
  *
@@ -69,13 +71,16 @@ export function extractTitleParts(title) {
  * @param {string} [ctx.baseRef] - PR base branch
  * @param {string} [ctx.headRef] - PR head branch
  * @param {string} [ctx.title] - Current PR title
+ * @param {string|null} [ctx.headRepo] - `owner/repo` of the head branch, null when deleted
+ * @param {string} [ctx.baseRepo] - `owner/repo` of the base branch
+ * @param {string} [ctx.defaultBranch] - The repository's default branch
  * @returns {{ skip: boolean, reason: string }}
  */
-export function shouldSkip({ userType, userLogin, baseRef, headRef, title }) {
+export function shouldSkip({ userType, userLogin, baseRef, headRef, title, headRepo, baseRepo, defaultBranch }) {
 	if (userType === "Bot" && !NORMALIZE_BOT_ALLOWLIST.has(userLogin)) {
 		return { skip: true, reason: "PR author is a Bot" };
 	}
-	if (baseRef === "master" && (headRef === "next" || headRef === "hotfixes")) {
+	if (isOwnReleasePr({ head: headRef, headRepo, base: baseRef, baseRepo, defaultBranch })) {
 		return { skip: true, reason: "Release PR (next/hotfixes → master) — owned by the release flow" };
 	}
 	if (typeof title === "string" && /^release:\s/i.test(title)) {
@@ -261,7 +266,11 @@ async function main() {
 	if (!userType) userType = pr?.user?.type || "";
 	if (!userLogin) userLogin = pr?.user?.login || "";
 
-	const skip = shouldSkip({ userType, userLogin, baseRef, headRef, title: currentTitle });
+	const { headRepo, baseRepo, defaultBranch } = branchesOf(pr, {
+		repository: process.env.GITHUB_REPOSITORY,
+		defaultBranch: getEventPayload().repository?.default_branch
+	});
+	const skip = shouldSkip({ userType, userLogin, baseRef, headRef, title: currentTitle, headRepo, baseRepo, defaultBranch });
 	if (skip.skip) {
 		console.log(`⏭️  Skipped: ${skip.reason}`);
 		setOutputs({ rewritten: "false", "new-title": currentTitle, skipped: "true", "skip-reason": skip.reason });

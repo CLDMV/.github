@@ -11,8 +11,8 @@
  *
  * Range checked, per event:
  *   - pull_request / pull_request_target → GET /pulls/{n}/commits. Skipped
- *     for release PRs (head `next` / `hotfixes`), whose commits were already
- *     checked on their way in.
+ *     for our own release PRs (`next` / `hotfixes` into `master`, `main` or
+ *     the default branch), whose commits were already checked on their way in.
  *   - push to a feature branch → GET /compare/{base}...{after}, where {base}
  *     is the branch its PR targets, routed like feature-pr.yml: `hotfix/**` →
  *     hotfixes, the captured prefixes → next. The whole branch is checked.
@@ -43,6 +43,7 @@
 
 import { getInput, getEventPayload, setOutputs, appendSummary } from "../../../common/common/core.mjs";
 import { api, paginate, parseRepo } from "../../../github/api/_api/core.mjs";
+import { branchesOf, isOwnReleasePr } from "../../utilities/release-pr.mjs";
 
 /**
  * Types the release tooling understands. Matches the list in the issue and
@@ -211,9 +212,9 @@ async function collectCommits({ token, owner, repo }) {
 
 	if (eventName === "pull_request" || eventName === "pull_request_target") {
 		const pr = event.pull_request || {};
-		const headRef = pr.head?.ref || "";
-		if (headRef === "next" || headRef === "hotfixes") {
-			return { commits: null, reason: `release PR (head ${headRef}); its commits were checked on their way in` };
+		const branches = branchesOf(pr, { repository: `${owner}/${repo}`, defaultBranch: event.repository?.default_branch });
+		if (isOwnReleasePr(branches)) {
+			return { commits: null, reason: `release PR (head ${branches.head}); its commits were checked on their way in` };
 		}
 		const number = pr.number ?? event.number;
 		if (!number) return { commits: null, reason: "pull_request event without a PR number" };

@@ -63,6 +63,13 @@ eq(
 	false,
 	"release PR at the base→next sync merge doesn't own"
 );
+const intoMain = pr("next");
+intoMain.pull_request.base = { ref: "main" };
+eq(
+	await owns({ eventName: "pull_request", event: intoMain, readMessage: msg("chore: bump version to 3.13.0") }),
+	true,
+	"release PR into main at a bump commit owns"
+);
 let r = await decide({ eventName: "pull_request", event: pr("next"), prefixes, readMessage: boom });
 eq([r.owns, r.warn], [true, true], "lookup failure fails safe: owns, with a warning");
 r = await decide({

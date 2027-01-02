@@ -33,8 +33,7 @@
 
 import { getInput, getEventPayload, setOutputs } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
-
-const RELEASE_HEADS = ["next", "hotfixes"];
+import { RELEASE_BRANCHES } from "../../utilities/release-pr.mjs";
 
 /**
  * Whether a commit message starts with any of the prefixes.
@@ -160,7 +159,7 @@ export async function decide({ eventName, event, prefixes, readMessage, hasPushR
 		return { owns: true, reason: "fork PR: no push run fires upstream for fork commits" };
 	}
 	const headRef = pr.head?.ref || "";
-	if (!RELEASE_HEADS.includes(headRef)) {
+	if (!RELEASE_BRANCHES.includes(headRef)) {
 		return { owns: false, reason: `in-repo PR from ${headRef || "<unknown>"}: the push run on that branch reports the check` };
 	}
 	const sha = pr.head?.sha || "";

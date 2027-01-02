@@ -4,6 +4,11 @@
  * Run: `node test.mjs`. No network — only exercises exported functions.
  */
 
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	extractTitleParts,
 	shouldSkip,
@@ -86,6 +91,18 @@ eq(
 	{ skip: false, reason: "" },
 	"feature PR to master (rare) is not skipped — only release-PRs from next/hotfix are"
 );
+const releaseSkip = { skip: true, reason: "Release PR (next/hotfixes → master) — owned by the release flow" };
+const ours = { userType: "User", headRef: "next", headRepo: "Org/repo", baseRepo: "org/repo", title: "chore: x" };
+eq(shouldSkip({ ...ours, baseRef: "main", defaultBranch: "main" }), releaseSkip, "next → main, the default branch → skip");
+eq(shouldSkip({ ...ours, baseRef: "main" }), releaseSkip, "next → main, default branch unknown → skip");
+for (const [what, facts] of [
+	["a fork's next", { headRepo: "someone/repo" }],
+	["a deleted head repo", { headRepo: null }],
+	["next into another branch", { baseRef: "trunk", defaultBranch: "dev" }]
+]) {
+	eq(shouldSkip({ ...ours, baseRef: "master", ...facts }), { skip: false, reason: "" }, `${what} → no skip`);
+}
+eq(shouldSkip({ ...ours, baseRef: "master", defaultBranch: "dev" }), releaseSkip, "next → master, where dev is the default → skip");
 
 console.log("\ntitleConforms:");
 eq(titleConforms("feat: x", "feat", false), true, "exact match");
@@ -183,6 +200,33 @@ eq(
 	{ action: "skip", newTitle: "whatever", highestType: "", reason: "no-conventional-commits" },
 	"no conventional commits → skip"
 );
+
+console.log("\nmain(), a release PR into the default branch named by the event:");
+{
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "normalize-pr-title-"));
+	const event = path.join(dir, "event.json");
+	const output = path.join(dir, "output");
+	fs.writeFileSync(event, JSON.stringify({ repository: { default_branch: "trunk" } }));
+	fs.writeFileSync(output, "");
+	// The PR names no default branch, so only the event's can make `trunk` a target.
+	const repo = { full_name: "org/repo" };
+	const pr = { title: "chore: x", head: { ref: "next", repo }, base: { ref: "trunk", repo }, user: { type: "User", login: "someone" } };
+	const stub = `globalThis.fetch = async (url) =>
+	new Response(JSON.stringify(String(url).endsWith("/pulls/5") ? ${JSON.stringify(pr)} : []), { status: 200 });`;
+	const action = fileURLToPath(new URL("./action.mjs", import.meta.url));
+	spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(stub)}`, action], {
+		env: {
+			"PATH": process.env.PATH,
+			"GITHUB_TOKEN": "tok",
+			"INPUT_PR-NUMBER": "5",
+			"GITHUB_REPOSITORY": "org/repo",
+			"GITHUB_EVENT_PATH": event,
+			"GITHUB_OUTPUT": output
+		}
+	});
+	eq(/^skip-reason=Release PR/m.test(fs.readFileSync(output, "utf8")), true, "skipped as our release PR");
+	fs.rmSync(dir, { recursive: true, force: true });
+}
 
 console.log("\nCOMMENT_SENTINEL:");
 eq(typeof COMMENT_SENTINEL === "string" && COMMENT_SENTINEL.length > 0, true, "sentinel is a non-empty string");
