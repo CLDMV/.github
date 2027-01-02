@@ -6,8 +6,7 @@
  */
 
 import fs from "node:fs";
-import { execSync } from "node:child_process";
-import { getInput, setOutput } from "../../../common/common/core.mjs";
+import { getInput, setOutput, runFile } from "../../../common/common/core.mjs";
 
 try {
 	const packageName = getInput("package-name", { required: true });
@@ -27,9 +26,7 @@ try {
 	console.log("🔍 Checking NPM registry for latest version...");
 	let npmLatestVersion = "";
 	try {
-		npmLatestVersion = execSync(`npm view "${packageName}" version`, { stdio: ["ignore", "pipe", "ignore"] })
-			.toString()
-			.trim();
+		npmLatestVersion = runFile("npm", ["view", packageName, "version"], { stdio: ["ignore", "pipe", "ignore"] });
 		console.log(`📊 NPM latest version: ${npmLatestVersion}`);
 	} catch {
 		console.log("📊 Package not found on NPM (first publish)");

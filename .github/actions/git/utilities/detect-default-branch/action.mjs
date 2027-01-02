@@ -4,42 +4,19 @@
  * @module @cldmv/.github.git.utilities.detect-default-branch
  */
 
-import { execSync } from "node:child_process";
-import { setOutput } from "../../../common/common/core.mjs";
-
-/**
- * Run a git command, returning empty string instead of throwing on failure.
- * @param {string} cmd - Git command to run.
- * @returns {string} Trimmed stdout, or "" on error.
- */
-function tryGit(cmd) {
-	try {
-		return execSync(cmd, { stdio: ["ignore", "pipe", "ignore"] })
-			.toString()
-			.trim();
-	} catch {
-		return "";
-	}
-}
-
-/**
- * Check whether a git ref exists.
- * @param {string} ref - Fully-qualified ref (e.g. refs/remotes/origin/main).
- * @returns {boolean} True if the ref resolves.
- */
-function refExists(ref) {
-	try {
-		execSync(`git show-ref --verify --quiet ${ref}`, { stdio: "ignore" });
-		return true;
-	} catch {
-		return false;
-	}
-}
+import { setOutput, runFile } from "../../../common/common/core.mjs";
+import { refExists } from "../git-utils.mjs";
 
 try {
 	// Primary: ask the remote for its HEAD branch.
 	let defaultBranch = "";
-	const match = tryGit("git remote show origin").match(/HEAD branch:\s*(\S+)/);
+	let remote = "";
+	try {
+		remote = runFile("git", ["remote", "show", "origin"], { stdio: ["ignore", "pipe", "ignore"] });
+	} catch {
+		// no reachable origin; the local refs below decide
+	}
+	const match = remote.match(/HEAD branch:\s*(\S+)/);
 	if (match) defaultBranch = match[1];
 
 	// Fallback: check whether master or main exists (prefer master).

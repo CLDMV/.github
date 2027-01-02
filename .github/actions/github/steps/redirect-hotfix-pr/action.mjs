@@ -572,6 +572,7 @@ export async function main() {
 			repo,
 			prNumber: newPr.number,
 			prTitle: newPr.title,
+			commits: gate.commits,
 			prNodeId: newPr.node_id,
 			headSha: pickResult.headSha,
 			commitId: pickResult.headSha,

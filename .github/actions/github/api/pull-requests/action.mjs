@@ -6,6 +6,7 @@
 
 import { api, parseRepo } from "../_api/core.mjs";
 import { getInput, getInputFromFile, setOutputs } from "../../../common/common/core.mjs";
+import { findOpenPull } from "../../utilities/own-pulls.mjs";
 import { buildReleaseTitle, parseCandidates, resolveReleaseTitle, splitReleaseTitle } from "../../utilities/release-title.mjs";
 
 try {
@@ -51,8 +52,8 @@ try {
 
 	/** Find the number of an open PR for this head/base, or null. */
 	async function findExistingPr() {
-		const prs = await api("GET", `/pulls?head=${owner}:${headBranch}&base=${baseBranch}&state=open`, null, { token, owner, repo });
-		return Array.isArray(prs) && prs[0]?.number ? prs[0].number : null;
+		const pr = await findOpenPull({ token, owner, repo }, { head: headBranch, base: baseBranch });
+		return pr?.number ?? null;
 	}
 
 	/**

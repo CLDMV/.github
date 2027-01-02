@@ -53,6 +53,24 @@ const UNGATED_JOB_ALLOWLIST = [];
  */
 const CHECKOUT_ALLOWLIST = [
 	{
+		match: ".github/workflows/workflow-feature-pr.yml:open-pr",
+		count: 2,
+		reason:
+			"checks out this repo's own scripts at job.workflow_repository / job.workflow_sha, the commit the workflow runs from, never a pull request ref"
+	},
+	{
+		match: ".github/workflows/workflow-next-release.yml:plan",
+		count: 2,
+		reason:
+			"checks out this repo's own scripts at job.workflow_repository / job.workflow_sha, the commit the workflow runs from, never a pull request ref"
+	},
+	{
+		match: ".github/workflows/workflow-hotfixes-release.yml:plan",
+		count: 2,
+		reason:
+			"checks out this repo's own scripts at job.workflow_repository / job.workflow_sha, the commit the workflow runs from, never a pull request ref"
+	},
+	{
 		match: ".github/workflows/reusable-bundle-size.yml:build-head",
 		reason:
 			"the size build measures the pull request head, so it checks out the head sha; it runs on pull_request, where a fork run has a read-only token and no secrets"

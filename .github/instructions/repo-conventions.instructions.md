@@ -31,7 +31,7 @@ entrypoint). Action logic belongs in `.mjs` files — not inline shell in `actio
   at action runtime and no bundler.
 - **Use the shared lib** — import helpers instead of duplicating them:
   `common/common/core.mjs` (`getInput`, `getBooleanInput`, `setOutput`,
-  `setOutputs`, `appendSummary`, `getEventPayload`, `exec`, `sh`, `debugLog`) and
+  `setOutputs`, `appendSummary`, `getEventPayload`, `exec` (only for commands a repo configures), `runFile`, `debugLog`) and
   `github/api/_api/core.mjs` (`api()` — a `fetch` wrapper —, `paginate()` for
   paginated GETs with rate-limit awareness, and `parseRepo`).
 - **`composite` only for orchestration.** Keep an action `using: composite` only

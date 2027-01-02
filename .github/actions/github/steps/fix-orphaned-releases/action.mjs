@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { gitCommand, tagMessageText } from "../../../git/utilities/git-utils.mjs";
+import { gitCommand, annotatedTagArgs, tagMessageText } from "../../../git/utilities/git-utils.mjs";
 import { importGpgIfNeeded, configureGitIdentity, ensureGitAuthRemote } from "../../api/_api/gpg.mjs";
 import { gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
@@ -135,7 +135,7 @@ function findTargetCommit(tagName, targetCommitish) {
 		// 2. "release: {version}" (without v)
 		// 3. Any commit containing the version
 
-		const allCommits = gitCommand(`git log --format="%H|%s" HEAD`, true);
+		const allCommits = gitCommand(["log", "--format=%H|%s", "HEAD"], true);
 		if (!allCommits) {
 			console.warn(`Could not retrieve git log`);
 		} else {
@@ -182,14 +182,14 @@ function findTargetCommit(tagName, targetCommitish) {
 		// to the bare form below, which resolves a real SHA fine).
 		if (targetCommitish && targetCommitish !== "null") {
 			const originRef = `origin/${targetCommitish}`;
-			const originCommit = gitCommand(`git rev-parse ${originRef}`, true);
+			const originCommit = gitCommand(["rev-parse", "--verify", "--end-of-options", originRef], true);
 			if (originCommit && originCommit.trim()) {
 				console.log(`⚠️ Using target_commitish as fallback: ${originCommit.trim()} (resolved via ${originRef})`);
 				console.log(`📝 Consider checking if this commit has the correct release content`);
 				return originCommit.trim();
 			}
 
-			const commit = gitCommand(`git rev-parse ${targetCommitish}`, true);
+			const commit = gitCommand(["rev-parse", "--verify", "--end-of-options", targetCommitish], true);
 			if (commit && commit.trim()) {
 				console.log(`⚠️ Using target_commitish as fallback: ${commit.trim()}`);
 				console.log(`📝 Consider checking if this commit has the correct release content`);
@@ -239,7 +239,7 @@ async function createMissingTag(tagName, targetCommit, releaseName) {
 
 		// Test permissions first by trying to fetch refs (lightweight test)
 		try {
-			gitCommand(`git ls-remote --heads origin`, true);
+			gitCommand(["ls-remote", "--heads", "origin"], true);
 			if (DEBUG) {
 				console.log("✅ Git remote access confirmed");
 			}
@@ -257,18 +257,18 @@ async function createMissingTag(tagName, targetCommit, releaseName) {
 			const messageFile = join(dir, "message.txt");
 			try {
 				writeFileSync(messageFile, tagMessageText(tagMessage), "utf8");
-				gitCommand(`git tag ${willSign ? "-s" : "-a"} -f --cleanup=verbatim -F "${messageFile}" ${tagName} ${targetCommit}`);
+				gitCommand(annotatedTagArgs({ tagName, target: targetCommit, messageFile, sign: !!willSign }));
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
 		} else {
 			console.log(`🏷️ Creating lightweight tag: git tag -f ${tagName} ${targetCommit}`);
-			gitCommand(`git tag -f ${tagName} ${targetCommit}`);
+			gitCommand(["tag", "-f", "--", tagName, targetCommit]);
 		}
 
 		// Push using force push (same as working workflow) - this must succeed.
-		// Uses execFileSync directly (not the shared gitCommand/sh helpers) because
-		// those run with stdio: ["ignore", "pipe", "inherit"] — stderr streams
+		// Uses execFileSync directly (not the shared gitCommand/runFile helpers)
+		// because those run with stdio: ["ignore", "pipe", "inherit"] — stderr streams
 		// straight to the job log for readability but is never captured onto the
 		// thrown Error, so error.message is just "Command failed: <cmd>" with none
 		// of git's actual rejection text. The workflow-permission detection below
@@ -309,7 +309,7 @@ async function createMissingTag(tagName, targetCommit, releaseName) {
 
 		// Clean up local tag if remote push failed
 		try {
-			gitCommand(`git tag -d ${tagName}`, true);
+			gitCommand(["tag", "-d", "--", tagName], true);
 			console.log(`🧹 Cleaned up local tag ${tagName}`);
 		} catch (_) {
 			// Ignore cleanup errors
@@ -385,13 +385,13 @@ async function main() {
 		console.log(`🔍 Checking release: ${releaseName || tagName} (tag: ${tagName})`);
 
 		// Check if tag exists
-		const tagRef = gitCommand(`git rev-parse refs/tags/${tagName}`, true);
+		const tagRef = gitCommand(["rev-parse", `refs/tags/${tagName}`], true);
 		if (tagRef && tagRef.trim()) {
 			console.log(`✅ Tag ${tagName} exists`);
 
 			// Verify the tag points to the expected commit if we have a target
 			if (targetCommitish && targetCommitish !== "null" && targetCommitish !== "master") {
-				const expectedCommit = gitCommand(`git rev-parse ${targetCommitish}`, true);
+				const expectedCommit = gitCommand(["rev-parse", "--verify", "--end-of-options", targetCommitish], true);
 				if (expectedCommit && expectedCommit.trim() && expectedCommit.trim() !== tagRef.trim()) {
 					console.log(`⚠️ Tag ${tagName} exists but points to different commit`);
 					console.log(`   Current: ${tagRef.trim()}`);

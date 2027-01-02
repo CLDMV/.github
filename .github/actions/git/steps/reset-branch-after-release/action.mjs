@@ -48,6 +48,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { isAncestor } from "../../utilities/git-utils.mjs";
 import { appendSummary, getBooleanInput, getInput, setOutputs, gitAuthEnv } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 import { buildTreeItems, parseDiffTreeRaw, parseMergeTreeOutput } from "../../../github/steps/merge-master-into-branch/action.mjs";
@@ -338,11 +339,6 @@ function gitOk(cwd, args, opts) {
 	const r = git(cwd, args, opts);
 	if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${redact(r.stderr.trim()) || `exit ${r.status}`}`);
 	return r.stdout.trim();
-}
-
-/** True when `ancestor` is an ancestor of (or equal to) `descendant`. */
-export function isAncestor(cwd, ancestor, descendant) {
-	return git(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]).status === 0;
 }
 
 /** True when the object exists locally as a commit. */
@@ -745,7 +741,7 @@ async function main() {
 			releaseHeadSha = "";
 		}
 
-		const releaseIsAncestor = !!targetSha && isAncestor(cwd, releaseSha, targetSha);
+		const releaseIsAncestor = !!targetSha && isAncestor(releaseSha, targetSha, cwd);
 		const late = targetSha && !releaseIsAncestor ? listLateCommits({ cwd, targetSha, releaseSha, releaseHeadSha }) : [];
 		const action = decideAction({ targetSha, releaseIsAncestor, candidateCount: late.length });
 		console.log(
@@ -913,9 +909,9 @@ async function auditMergedPrs({ cwd, ctx, targetBranch, since, newSha, releaseHe
 			continue;
 		}
 		if (
-			isAncestor(cwd, m, newSha) ||
-			(currentTip && isAncestor(cwd, m, currentTip)) ||
-			(releaseHeadSha && isAncestor(cwd, m, releaseHeadSha))
+			isAncestor(m, newSha, cwd) ||
+			(currentTip && isAncestor(m, currentTip, cwd)) ||
+			(releaseHeadSha && isAncestor(m, releaseHeadSha, cwd))
 		)
 			continue;
 		lost.push(p);

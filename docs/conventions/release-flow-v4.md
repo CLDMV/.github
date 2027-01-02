@@ -291,7 +291,7 @@ Job graph:
 
 1. **determine-target** — case statement on `${GITHUB_REF#refs/heads/}` to pick the target branch; exits silently if the branch doesn't match (so `master`, `badges`, `gh-pages`, `dependabot/*`, etc. are no-ops by default).
 2. **create-app-token** — standard org bot App token (read repo, write PRs).
-3. **check-existing-pr** — `gh pr list --head <branch> --base <target> --state open`. Records the PR number if one exists.
+3. **check-existing-pr** — looks up the branch's PR into the target with `own-pulls.mjs`, the shared lookup by head branch. A fork's PR with the same branch name doesn't count. An open PR is refreshed. No PR is opened when a merged PR into the same target has the pushed commit or the branch's current one as its head, or when the branch is gone. The release openers treat such a head as nothing to release, unless a release PR is open.
 4. **checkout** with `fetch-depth: 0` and an explicit `git fetch origin <target>` so the next step has `origin/<target>..HEAD` available locally.
 5. **get-commit-range** — produces the categorized commit JSON for that range, same machinery `local-next-release.yml` uses.
 6. **generate-comprehensive-changelog** — renders the standard Breaking Changes / Features / Bug Fixes / Other Changes / Contributors body. Same format as the persistent release PRs, so feature PRs are visually consistent with release PRs.

@@ -10,18 +10,12 @@
 
 import { getInput } from "../../../common/common/core.mjs";
 import { api, parseRepo } from "../../api/_api/core.mjs";
+import { findOpenPull } from "../../utilities/own-pulls.mjs";
 import { autofixBranch, decide } from "./_impl.mjs";
 
 /** The pull request title and body used when one is created. */
 export const PR_TITLE = "style: apply automated lint and format fixes";
 export const PR_BODY = "Automated lint and format fixes, regenerated from the current tip on every push. Safe to close.";
-
-/** List the open pull requests with the given head and base. */
-async function findOpenPr({ token, owner, repo, head, base }) {
-	const query = `/pulls?head=${encodeURIComponent(head)}&base=${encodeURIComponent(base)}&state=open&per_page=100`;
-	const pulls = await api("GET", query, null, { token, owner, repo });
-	return Array.isArray(pulls) ? pulls : [];
-}
 
 /** Delete a branch, treating an absent or already-deleted branch as done. */
 async function deleteBranch({ token, owner, repo, branch }) {
@@ -52,8 +46,7 @@ export async function run({ state, integrationBranch, token, repository }) {
 	}
 	const { owner, repo } = parseRepo(repository);
 	const head = `${owner}:${branch}`;
-	const open = await findOpenPr({ token, owner, repo, head, base: integrationBranch });
-	const openPr = open.length > 0 ? open[0] : null;
+	const openPr = await findOpenPull({ token, owner, repo }, { head: branch, base: integrationBranch });
 	const action = decide({ state, openPr: Boolean(openPr) });
 	let prNumber = openPr ? openPr.number : null;
 

@@ -22,7 +22,8 @@
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { getInput, setOutput } from "../../../common/common/core.mjs";
-import { api, parseRepo } from "../../api/_api/core.mjs";
+import { parseRepo } from "../../api/_api/core.mjs";
+import { findOpenPull } from "../../utilities/own-pulls.mjs";
 import { readVersionChangelogFile } from "../../../git/steps/generate-comprehensive-changelog/action.mjs";
 
 /**
@@ -110,13 +111,7 @@ async function main() {
 	const { owner, repo } = parseRepo(process.env.GITHUB_REPOSITORY);
 	const workspace = path.resolve(process.env.GITHUB_WORKSPACE || process.cwd());
 
-	const prs = await api(
-		"GET",
-		`/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&base=${encodeURIComponent(base)}&per_page=1`,
-		null,
-		{ token, owner, repo }
-	);
-	const pr = Array.isArray(prs) ? prs[0] : null;
+	const pr = await findOpenPull({ token, owner, repo }, { head: branch, base });
 	if (!pr) {
 		console.log(`ℹ️ No open ${branch} → ${base} release PR — nothing to check.`);
 		setOutput("found", "");

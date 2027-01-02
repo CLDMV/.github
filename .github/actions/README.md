@@ -44,7 +44,7 @@ Within a layer, actions are filed by kind: `steps/` (a single operation),
 Import shared helpers rather than duplicating logic:
 
 - `common/common/core.mjs` — `getInput`, `getBooleanInput`, `setOutput`,
-  `setOutputs`, `appendSummary`, `getEventPayload`, `exec`, `sh`, `debugLog`.
+  `setOutputs`, `appendSummary`, `getEventPayload`, `exec` (only for commands a repo configures), `runFile`, `debugLog`.
 - `github/api/_api/core.mjs` — `api(method, path, body, { token, owner, repo })`
   (a `fetch` wrapper), `paginate(path, ctx)` (paginated GET with rate-limit
   awareness), and `parseRepo`.

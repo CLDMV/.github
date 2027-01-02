@@ -21,6 +21,110 @@ export function parseSemverBump(title) {
 	return { type: "patch", from: `${om}.${on}.${op}`, to: `${nm}.${nn}.${np}` };
 }
 
+/** Bump types, smallest first. */
+const BUMP_ORDER = ["patch", "minor", "major"];
+
+/** A full version, with an optional prerelease or build part. */
+const FULL_VERSION = /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/;
+
+/**
+ * Read the bump of a grouped Dependabot update from its commit messages (the
+ * title of a group has no versions, #820). Each message lists its packages in
+ * an `updated-dependencies:` block and names each one's versions in the text,
+ * once per directory. The update type in the block is missing for indirect
+ * packages, so the versions count too, and the highest one wins.
+ * @public
+ * @param {string[]} messages - The full message of every commit on the PR.
+ * @returns {{ type: "major"|"minor"|"patch", count: number } | null} The
+ *   highest bump and the number of packages, or null when any commit, package
+ *   or version can't be read.
+ */
+export function parseGroupedBump(messages) {
+	if (!Array.isArray(messages) || messages.length === 0) return null;
+	const packages = new Set();
+	const ranks = [];
+	/** Count an update; false when a version or its type can't be read. */
+	const count = (from, to) => {
+		const bump = FULL_VERSION.test(from) && FULL_VERSION.test(to) && parseSemverBump(`from ${from} to ${to}`);
+		if (bump) ranks.push(BUMP_ORDER.indexOf(bump.type));
+		return Boolean(bump);
+	};
+	for (const message of messages) {
+		const text = String(message ?? "").replace(/\r\n/g, "\n");
+		const block = text.match(/^---\nupdated-dependencies:\n([\s\S]*?)^\.\.\.$/m);
+		if (!block) return null;
+		const updates = readUpdates(text.slice(0, block.index));
+		if (!updates) return null;
+		const listed = new Set();
+		for (const entry of block[1].split(/^(?=- )/m)) {
+			const name = entry.match(/^- dependency-name: "?([^"\n]+)"?$/m)?.[1];
+			const version = entry.match(/^ {2}dependency-version: (.*)$/m)?.[1];
+			const froms = updates.filter((update) => update.name === name);
+			if (!name || !version || froms.length === 0) return null;
+			listed.add(name);
+			if (!froms.every(({ from, to }) => count(from, to))) return null;
+			// The listed version can differ from every one in the text.
+			if (!froms.some(({ to }) => to === version) && !froms.every(({ from }) => count(from, version))) return null;
+			const declared = entry.match(/^ {2}update-type: (.*)$/m)?.[1];
+			if (declared === undefined) continue;
+			const rank = BUMP_ORDER.indexOf(declared.replace(/^version-update:semver-/, ""));
+			if (rank < 0) return null;
+			ranks.push(rank);
+		}
+		if (!updates.every(({ name }) => listed.has(name))) return null;
+		for (const name of listed) packages.add(name);
+	}
+	return { type: BUMP_ORDER[Math.max(...ranks)], count: packages.size };
+}
+
+/**
+ * The updates named in the text of a group's commit message: its "Updates
+ * `name` from X to Y" lines and the rows of its Package/From/To table.
+ * @private
+ * @param {string} text
+ * @returns {Array<{ name: string, from: string, to: string }> | null} Null when
+ *   a line can't be read or a package is removed.
+ */
+function readUpdates(text) {
+	const updates = [];
+	for (const line of text.split("\n")) {
+		if (/^Removes `/.test(line)) return null;
+		const isRow = /^\|/.test(line) && !/^\| (Package|---) \|/.test(line);
+		if (!isRow && !/^Updates `/.test(line)) continue;
+		const match = isRow
+			? line.match(/^\| \[?([^\]|\s]+)(?:\]\([^)]*\))? \| `?([^`|\s]+)`? \| `?([^`|\s]+)`? \|$/)
+			: line.match(/^Updates `([^`]+)` from (\S+) to (\S+)$/);
+		if (!match) return null;
+		updates.push({ name: match[1], from: match[2], to: match[3] });
+	}
+	return updates;
+}
+
+/**
+ * The bump of a Dependabot PR: for a group from its commits, even when the
+ * title has versions, otherwise from the title.
+ * @public
+ * @param {string} title - PR title.
+ * @param {Array<object>} [commits] - `GET /pulls/{n}/commits` entries that passed the commit check.
+ * @returns {ReturnType<typeof parseSemverBump> | ReturnType<typeof parseGroupedBump>}
+ */
+export function readBump(title, commits = []) {
+	const messages = commits.map((commit) => String(commit?.commit?.message ?? ""));
+	const isGroup = /\bthe \S+ group\b/i.test(String(title ?? "")) || messages.some((text) => /^ {2}dependency-group: /m.test(text));
+	return isGroup ? parseGroupedBump(messages) : parseSemverBump(title);
+}
+
+/**
+ * A bump in words, for the approval and the run summary.
+ * @public
+ * @param {{ type: string, from?: string, to?: string, count?: number }} bump
+ * @returns {string} e.g. "minor bump from 1.0.0 to 1.1.0" or "minor group of 2 packages".
+ */
+export function describeBump({ type, from, to, count }) {
+	if (count === undefined) return `${type} bump from ${from} to ${to}`;
+	return `${type} group of ${count} ${count === 1 ? "package" : "packages"}`;
+}
+
 /**
  * Extract the required-status-check contexts from a `GET /rules/branches/<b>`
  * response (the effective rules from classic protection + rulesets). Tolerant

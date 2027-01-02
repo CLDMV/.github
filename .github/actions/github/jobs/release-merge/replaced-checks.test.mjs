@@ -231,7 +231,7 @@ console.log("the whole action:");
 	const runAction = ({ runs, runsToken = "" }) => {
 		const checks = [...cancelled(1), ...green(2)];
 		const stub = `
-			const pr = { number: 5, state: "open", title: "release: v1.2.3 - x", body: "b", labels: [], head: { ref: "next", sha: "${sha}" }, base: { ref: "master" } };
+			const pr = { number: 5, state: "open", title: "release: v1.2.3 - x", body: "b", labels: [], head: { ref: "next", sha: "${sha}", repo: { full_name: "o/r" } }, base: { ref: "master" } };
 			const checks = ${JSON.stringify(checks)};
 			const runs = ${JSON.stringify(runs)};
 			globalThis.fetch = async (url, init = {}) => {

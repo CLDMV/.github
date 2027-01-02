@@ -367,9 +367,6 @@ async function uploadAssets({ token, repo: ___repo, release_id: ___release_id, u
 		try {
 			debugLog(`Uploading asset: ${assetPath}`);
 
-			// Check if file exists
-			await fs.access(assetPath);
-
 			const fileName = path.basename(assetPath);
 			const mimeType = getMimeType(assetPath);
 			const fileContent = await fs.readFile(assetPath);
