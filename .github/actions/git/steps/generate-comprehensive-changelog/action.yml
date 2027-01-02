@@ -20,7 +20,7 @@ inputs:
     required: false
     default: "false"
   default-branch:
-    description: "Resolved release base branch. When set, the release-PR filter (used to exclude the long-running release PR from per-commit PR attribution) recognizes a head=next/hotfixes → base=<this> PR in addition to the master/main defaults."
+    description: "Resolved release base branch. The release-PR filter (used to exclude the long-running release PR from per-commit PR attribution) matches our own next/hotfixes PRs into master, main or this branch. Empty = master, main or the default branch GitHub reports on the PR."
     required: false
     default: ""
   github-token:

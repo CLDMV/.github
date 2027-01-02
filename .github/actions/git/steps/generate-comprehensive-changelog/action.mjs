@@ -6,6 +6,7 @@ import { getHumanContributors, isBotAuthor } from "../../../common/utilities/bot
 import { categorizeCommits } from "../get-commit-range/action.mjs";
 import { filterBotCommits, isDependencyUpdate } from "../../../common/utilities/bot-detection.mjs";
 import { api } from "../../../github/api/_api/core.mjs";
+import { branchesOf, isOwnReleasePr } from "../../../common/utilities/release-pr.mjs";
 import { contributorHandles, neutralizeMentionsOutsideCode, pinRelativeLinks } from "../../../github/utilities/release-notes.mjs";
 
 // Get inputs from environment.
@@ -411,8 +412,8 @@ function filterAlreadyAppliedByPatchId(commits, commitRange) {
  * release PR. GitHub's /commits/{sha}/pulls returns every PR a commit appears
  * in (introducing PR AND any release PR currently bundling it), in arbitrary
  * order. Picking prs[0] blindly misattributes ~half the commits to the release
- * PR; this helper filters release-style PRs (base=master, head ∈ {next,
- * hotfixes}) and prefers merged-then-oldest within what remains.
+ * PR; this helper filters our own release PRs (`next` / `hotfixes` into
+ * `master`, `main` or the default branch) and prefers merged-then-oldest within what remains.
  *
  * @param {string} sha - Commit SHA (any length GitHub accepts).
  * @param {string} owner
@@ -434,22 +435,15 @@ async function findAssociatedPullNumber(sha, owner, repo, token) {
 		// half the time and even causes the release PR to show up as a
 		// "group" inside its own changelog body.
 		//
-		// Filter out release-style PRs so only introducing PRs remain.
+		// Filter out our own release PRs so only introducing PRs remain.
 		// Within what's left, prefer merged over open (the introducing PR is
 		// almost always merged by the time we render), then prefer the
 		// lowest number (the oldest PR — the one that actually introduced
 		// the commit, in the stacked-PR case).
-		// Recognize the long-running release PR by base + head. Accept master/main
-		// plus the resolved release base (DEFAULT_BRANCH) when set, so repos whose
-		// default branch isn't master still exclude their own release PR here.
-		const releaseBase = (process.env.DEFAULT_BRANCH || "").trim();
-		const isReleasePR = (pr) => {
-			const base = pr?.base?.ref;
-			const head = pr?.head?.ref;
-			const baseIsDefault = base === "master" || base === "main" || (releaseBase && base === releaseBase);
-			return baseIsDefault && (head === "next" || head === "hotfixes");
-		};
-		const candidates = prs.filter((p) => !isReleasePR(p) && typeof p?.number === "number");
+		// DEFAULT_BRANCH, when set, is the default branch; otherwise the PR's own.
+		// master and main count besides it.
+		const known = { repository: `${owner}/${repo}`, defaultBranch: (process.env.DEFAULT_BRANCH || "").trim() };
+		const candidates = prs.filter((p) => !isOwnReleasePr(branchesOf(p, known)) && typeof p?.number === "number");
 		if (candidates.length === 0) return null;
 		candidates.sort((a, b) => {
 			const aMerged = !!a.merged_at;

@@ -19,7 +19,7 @@ import {
 	Action
 } from "./classifier.mjs";
 import { markStale, closeItem, unstale } from "./actor.mjs";
-import { RELEASE_BRANCHES } from "../../../common/utilities/release-pr.mjs";
+import { branchesOf, RELEASE_BRANCHES } from "../../../common/utilities/release-pr.mjs";
 
 /** How long before the label the notice, and activity the sweep missed, can be. */
 const LOOKBACK_MS = 60 * 1000;
@@ -40,13 +40,7 @@ async function findReleaseBranches(owner, repo, token) {
 			const { items, rateLimitedOut } = await paginate(path, { token, owner, repo, maxPages });
 			if (rateLimitedOut || items.length >= maxPages * 100) throw new Error("the list was cut short");
 			for (const pull of items) {
-				branches.set(pull.number, {
-					head: pull.head.ref,
-					headRepo: pull.head.repo?.full_name ?? null,
-					base: pull.base.ref,
-					baseRepo: pull.base.repo.full_name,
-					defaultBranch: pull.base.repo.default_branch
-				});
+				branches.set(pull.number, branchesOf(pull));
 			}
 		}
 		return branches;

@@ -29,8 +29,9 @@
 # re-plan rather than be overwritten. A replay conflict leaves the branch
 # untouched, fails the job, and opens an issue.
 #
-# The released lane and the release PR's head SHA are read from the PR
-# associated with the release commit.
+# The released lane and the release PR's head SHA are read from the merged PR
+# of ours into the released branch that is associated with the release commit
+# (github/steps/released-lane). When none can be told, the lane is hotfix.
 #
 # wait-for-tags gate (CLDMV/.github ONLY): a release of CLDMV/.github also
 # fires `update-major-version-tags`, which rolls the @vN tags that this
@@ -172,6 +173,32 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+            # Our lane script, from the commit this workflow runs from. Both lane
+            # steps come before the master checkout, which clears the folder, so
+            # it never shows up in that checkout's git status or commits.
+            - name: Check out the lane script
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: .cldmv-own
+                  sparse-checkout: .github/actions
+                  persist-credentials: false
+
+            # The lane decides next's fate: after a normal release next is reset,
+            # after a hotfix release master is merged into it so queued work stays.
+            # When the released PR can't be told, the lane is hotfix (#278). The
+            # PR's head SHA, number and merge time tell
+            # reset-branch-after-release what shipped (#360).
+            - name: Determine released lane
+              id: lane
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  RELEASE_SHA: ${{ github.sha }}
+                  RELEASED_BRANCH: ${{ github.ref_name }}
+              run: node .cldmv-own/.github/actions/github/steps/released-lane/action.mjs
+
             - name: Checkout master
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
               with:
@@ -179,68 +206,6 @@ jobs:
                   # No stored credential: the reset fallbacks authenticate their
                   # own git commands through the environment (gitAuthEnv).
                   persist-credentials: false
-
-            - name: Determine released lane
-              id: lane
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
-                  RELEASE_SHA: ${{ github.sha }}
-              run: |
-                  # Identify the released PR from the squash commit itself, via GitHub's
-                  # "list pull requests associated with a commit" API — NOT by parsing the
-                  # commit message. The release squash message is fully custom (subject =
-                  # the release PR title, body = the entire changelog): it carries no
-                  # trailing "(#N)", and the body references many issues/PRs (#123, …), so
-                  # the previous `grep '#[0-9]+' | tail -1` picked a changelog reference (an
-                  # issue number, e.g. #423) instead of the release PR. `gh pr view` on that
-                  # number failed, and EVERY normal release fell through to the fail-safe
-                  # merge below — leaving next un-reset and re-cutting the just-shipped work
-                  # as a phantom next-release (a bumped version with no real change).
-                  #
-                  # The lane decides next's fate: a NORMAL release (next → master) means
-                  # next's work just shipped, so next is RESET to master; a HOTFIX release
-                  # (hotfixes → master) leaves next's queued work unshipped, so master is
-                  # MERGED into next to preserve it. Guessing "other" (reset) when it was
-                  # really a hotfix is a SILENT DATA-LOSS bug — so this fails SAFE: the reset
-                  # path runs only when the head ref is POSITIVELY a non-hotfixes branch. An
-                  # unreadable / unknown head falls through to the hotfix/preserve (merge)
-                  # path, never the reset. The API error is surfaced, not swallowed (a hidden
-                  # failure here is exactly what mis-fired every hotfix reset before). (#278)
-                  #
-                  # The same PR also yields the release PR's head SHA (the tip the
-                  # release squash was built from), its number and merge time, which
-                  # reset-branch-after-release uses to tell what shipped from what
-                  # merged into the branch afterwards (#360).
-                  head=""; head_sha=""; pr_number=""; merged_at=""; err=""; pr_fields=""
-                  if ! pr_fields=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_SHA/pulls" \
-                              --jq '([.[] | select(.merged_at != null)] | sort_by(.merged_at) | last) // .[0] | select(. != null) | [.head.ref // "", .head.sha // "", (.number // "" | tostring), .merged_at // ""] | join("\u001f")' \
-                              2>"$RUNNER_TEMP/gh_err"); then
-                      err=$(cat "$RUNNER_TEMP/gh_err" 2>/dev/null || true)
-                      pr_fields=""
-                  fi
-                  # Fields are joined with the ASCII unit separator: a non-whitespace
-                  # IFS keeps an empty field in place (tabs would collapse).
-                  if [ -n "$pr_fields" ]; then
-                      IFS=$'\x1f' read -r head head_sha pr_number merged_at <<< "$pr_fields"
-                  fi
-                  {
-                      echo "head-sha=$head_sha"
-                      echo "pr-number=$pr_number"
-                      echo "merged-at=$merged_at"
-                  } >> "$GITHUB_OUTPUT"
-                  echo "released commit $RELEASE_SHA → PR #${pr_number:-?} head ref: ${head:-<unknown>} head sha: ${head_sha:-<unknown>}"
-                  [ -n "$err" ] && echo "⚠️ commit→PR lookup failed: $err"
-                  if [ "$head" = "hotfixes" ]; then
-                      echo "✅ hotfix lane → MERGE master into next (preserve queued work)"
-                      echo "lane=hotfix" >> "$GITHUB_OUTPUT"
-                  elif [ -n "$head" ]; then
-                      echo "✅ normal lane (head=$head) → reset next to master"
-                      echo "lane=other" >> "$GITHUB_OUTPUT"
-                  else
-                      echo "⚠️ lane indeterminate — failing SAFE: MERGE master into next (never reset)"
-                      echo "lane=hotfix" >> "$GITHUB_OUTPUT"
-                  fi
 
             - name: Guard — is this repo on v4? (do next/hotfixes exist?)
               id: guard

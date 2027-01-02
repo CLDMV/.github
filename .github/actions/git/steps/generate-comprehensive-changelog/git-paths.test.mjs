@@ -40,6 +40,35 @@ try {
 	}
 	eq(message.includes("is not present in this checkout"), true, "is refused");
 
+	console.log("the PR a commit is attributed to:");
+	const own = { full_name: "example-org/example-repo" };
+	const record = (number, head, base, from = own) => ({
+		number,
+		merged_at: "2026-01-01T00:00:00Z",
+		head: { ref: head, repo: from },
+		base: { ref: base, repo: { ...own, default_branch: "main" } }
+	});
+	const attributed = async (...pulls) => {
+		globalThis.fetch = async (url) => new Response(JSON.stringify(String(url).endsWith("/pulls") ? pulls : {}), { status: 200 });
+		const notes = await generateComprehensiveChangelog("v1.0.0..HEAD", null, "t");
+		return /direct \(#(\d+)\)/.exec(notes)?.[1] ?? "";
+	};
+	for (const branch of ["", "main"]) {
+		process.env.DEFAULT_BRANCH = branch;
+		const how = branch ? "default branch given" : "default branch from the PR";
+		eq(await attributed(record(3, "next", "main"), record(7, "feat/x", "next")), "7", `${how}: the release PR into main is passed over`);
+		eq(await attributed(record(3, "next", "trunk"), record(7, "feat/x", "next")), "3", `${how}: next into another branch counts`);
+		const fork = { full_name: "someone/example-repo" };
+		eq(await attributed(record(3, "next", "main", fork), record(7, "feat/x", "next")), "3", `${how}: a fork's next counts`);
+	}
+	process.env.DEFAULT_BRANCH = "dev";
+	eq(
+		await attributed(record(3, "next", "master"), record(7, "feat/x", "next")),
+		"7",
+		"dev is the default: next into master is passed over"
+	);
+	delete process.env.DEFAULT_BRANCH;
+
 	console.log("author lookup:");
 	const asked = [];
 	let items = [{ login: "found" }];

@@ -18,6 +18,7 @@
  */
 
 import { commitIdentity, tiedToAccount } from "../cla-check/identity.mjs";
+import { isOwnPull } from "../../../github/utilities/own-pulls.mjs";
 
 /** Marker the same-repo CLA check puts in its own request comment. */
 export const REQUEST_COMMENT_MARKER = "<!-- cla-bot-request -->";
@@ -57,7 +58,7 @@ export function parseVersionFromCLAHeader(text) {
  * @returns {boolean}
  */
 export function isForkPull(pr, repository) {
-	return pr?.head?.repo?.full_name !== repository;
+	return !isOwnPull(pr, repository);
 }
 
 /**
