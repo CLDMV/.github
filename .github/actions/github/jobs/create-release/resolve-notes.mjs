@@ -20,7 +20,8 @@
  *                       single-string limit and fails the step's execve with
  *                       E2BIG on long histories, #840)
  *   GITHUB_TOKEN        optional; lets GitHub's Markdown API tell code from prose (without it a line-based scanner runs)
- * Output: `body` (multiline), `body-file` (path of the resolved body)
+ * Output: `body` (multiline), `body-file` (path of the resolved body; empty
+ * when the body has no text, so the caller falls back to the generated one)
  */
 
 import { randomUUID } from "node:crypto";
@@ -62,8 +63,8 @@ const out = process.env.GITHUB_OUTPUT;
 // The resolved body is what the tag-message and release-body steps consume —
 // hand it over as a file path (secure random dir, exclusive 0600 open) so it
 // never rides a step input either (#840). The `body` output stays set for
-// consumers that read it directly.
-const bodyFile = writeChangelogFile(body);
+// consumers that read it directly. A body with no text gets no file.
+const bodyFile = body.trim() ? writeChangelogFile(body) : "";
 if (out) {
 	const delim = `EOF_${randomUUID()}`;
 	appendFileSync(out, `body<<${delim}\n${body}\n${delim}\nbody-file=${bodyFile}\nsource=${file ? file.path : "commit"}\n`);
