@@ -5,6 +5,8 @@
  */
 
 import { isOwnReleasePr } from "./release-pr.mjs";
+import { branchesOf } from "./release-pr.mjs";
+import { isReleasePr } from "../../github/jobs/release-merge/action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -32,6 +34,30 @@ for (const [what, facts] of [
 eq(isOwnReleasePr(undefined), false, "no branch facts");
 eq(isOwnReleasePr({ ...release, headRepo: release.baseRepo.toUpperCase() }), true, "repo names compare without regard to case");
 eq(isOwnReleasePr({ ...release, head: "rc" }, { heads: ["rc"], bases: [release.base] }), true, "other release branches can be given");
+
+console.log("\ntarget branches:");
+const unknown = { ...release, defaultBranch: undefined };
+for (const base of ["master", "main"]) eq(isOwnReleasePr({ ...unknown, base }), true, `next into ${base}, default branch unknown`);
+eq(isOwnReleasePr({ ...unknown, base: "dev" }), false, "next into dev");
+eq(isOwnReleasePr({ ...release, base: "master", defaultBranch: "dev" }), true, "next into master, where dev is the default");
+eq(isOwnReleasePr({ ...release, base: "dev", defaultBranch: "dev" }), true, "next into the default branch");
+eq(isOwnReleasePr({ ...release, base: "master" }, { bases: ["dev"] }), false, "given targets replace the usual ones");
+eq(isOwnReleasePr({ head: "next", base: "main" }), true, "branch names alone");
+
+console.log("\nbranchesOf:");
+const repo = "example-org/example";
+const pr = { head: { ref: "next", repo: { full_name: repo } }, base: { ref: "main", repo: { full_name: repo, default_branch: "main" } } };
+eq(isOwnReleasePr(branchesOf(pr)), true, "next into main, from a pull object");
+eq(branchesOf(pr, { defaultBranch: "trunk" }).defaultBranch, "trunk", "a given default branch wins");
+eq(branchesOf({ ...pr, base: { ref: "main" } }, { repository: repo }).baseRepo, repo, "the base repo falls back to the repository");
+const deleted = { ...pr, head: { ref: "next", repo: null } };
+eq(isOwnReleasePr(branchesOf(deleted)), false, "a deleted head repo");
+eq(isOwnReleasePr(branchesOf({ head: deleted.head, base: { ref: "main" } })), false, "a deleted head repo, base repo unknown");
+eq(isOwnReleasePr(branchesOf({ head: { ref: "next" }, base: { ref: "main" } })), true, "a pull object with branch names only");
+
+console.log("\nrelease-merge:");
+const lanes = { integrationBranches: new Set(["next", "hotfixes"]), releaseBaseBranches: new Set(["master", "main"]), repository: repo };
+eq(isReleasePr(pr, lanes), true, "next into main is a release PR");
 
 if (failures) {
 	console.error(`\n${failures} test(s) failed.`);

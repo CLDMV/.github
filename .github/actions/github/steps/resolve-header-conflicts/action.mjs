@@ -37,6 +37,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { api, paginate, parseRepo } from "../../api/_api/core.mjs";
+import { isOwnPull } from "../../utilities/own-pulls.mjs";
 import { getInput, getBooleanInput, setOutputs, appendSummary } from "../../../common/common/core.mjs";
 import { gitAuthEnv } from "../../../common/common/core.mjs";
 import { parseMergeTreeOutput, publishMergeCommit } from "../merge-master-into-branch/action.mjs";
@@ -227,7 +228,7 @@ export function planStampOnlyResolution(parsed, readConflicted) {
  */
 export function skipReason(pr, fullName) {
 	if (pr.draft) return "draft";
-	if (pr.head?.repo?.full_name !== fullName) return "head is in a fork";
+	if (!isOwnPull(pr, fullName)) return "head is in a fork";
 	const ref = pr.head?.ref || "";
 	const prefix = SKIPPED_BRANCH_PREFIXES.find((p) => ref.startsWith(p));
 	if (prefix) return `${prefix}* branches are rebased by their own bot`;

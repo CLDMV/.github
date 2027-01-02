@@ -601,8 +601,10 @@ jobs:
     # subject. The release bump reads every subject in the range, and a
     # subject like `agent add: …` is guessed as a feature (#527). Feature
     # branches are checked against their PR base; every other branch (dev,
-    # next, hotfixes, copilot/*, …) per push (#557, #560). The default branch,
-    # badges, gh-pages, dependabot/* and release PRs aren't checked. The job's
+    # next, hotfixes, copilot/*, …) per push (#557, #560). The default branch
+    # (except dev), badges, gh-pages, dependabot/* and release PRs aren't
+    # checked, and a commit already on dev, next, hotfixes or the default
+    # branch isn't judged again (#870). The job's
     # failure makes this reusable's result a failure, and the `docs_only` /
     # `no_node` outputs above report false, so the caller's Required PR Check
     # fails without any caller change.

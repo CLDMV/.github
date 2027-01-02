@@ -8,6 +8,7 @@
 
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../../github/api/_api/core.mjs";
+import { isOwnPull } from "../../../github/utilities/own-pulls.mjs";
 
 /**
  * Structural branches branch-retention must NEVER delete, regardless of the
@@ -47,6 +48,19 @@ function globMatch(name, pattern) {
 	return new RegExp(re + "$").test(name);
 }
 
+/**
+ * Why a branch must not be deleted: it is permanent, or it matches an exempt
+ * pattern. Null when nothing protects it.
+ * @param {string} branch
+ * @param {string[]} exemptPatterns
+ * @returns {{permanent: true}|{pattern: string}|null}
+ */
+function branchProtection(branch, exemptPatterns) {
+	if (PERMANENT_BRANCHES.has(branch)) return { permanent: true };
+	const pattern = exemptPatterns.find((p) => globMatch(branch, p));
+	return pattern === undefined ? null : { pattern };
+}
+
 /** Check whether a ref exists. */
 async function refExists({ token, owner, repo, ref }) {
 	try {
@@ -69,7 +83,10 @@ async function deleteBranch({ token, owner, repo, ref }) {
 	}
 }
 
-/** Enumerate closed-merged PRs whose head matches `pattern`; returns [{ref, merged_at}, ...] (most recent first). */
+/**
+ * Enumerate closed-merged PRs of ours whose head matches `pattern`; returns
+ * [{ref, merged_at}, ...] (most recent first), each branch once, at its latest merge.
+ */
 async function findHistoricalBranches({ token, owner, repo, pattern, maxPages = 5 }) {
 	const results = [];
 	let page = 1;
@@ -81,7 +98,7 @@ async function findHistoricalBranches({ token, owner, repo, pattern, maxPages = 
 		});
 		if (!Array.isArray(batch) || batch.length === 0) break;
 		for (const pr of batch) {
-			if (!pr.merged_at) continue;
+			if (!pr.merged_at || !isOwnPull(pr, `${owner}/${repo}`)) continue;
 			const ref = pr.head?.ref;
 			if (!ref) continue;
 			if (!globMatch(ref, pattern)) continue;
@@ -90,7 +107,7 @@ async function findHistoricalBranches({ token, owner, repo, pattern, maxPages = 
 		if (batch.length < 100) break;
 		page++;
 	}
-	// Dedupe (same branch can have multiple closed-merged PRs over its lifetime — though rare for release/*)
+	results.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
 	const seen = new Set();
 	const unique = [];
 	for (const r of results) {
@@ -99,8 +116,6 @@ async function findHistoricalBranches({ token, owner, repo, pattern, maxPages = 
 			unique.push(r);
 		}
 	}
-	// Sort by merged_at descending
-	unique.sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at));
 	return unique;
 }
 
@@ -131,21 +146,23 @@ try {
 	}
 	console.log(`🌿 Just-merged branch: ${branch}`);
 
-	// Hard guard — never delete a permanent structural branch, even if a misconfigured
-	// `exempt_patterns` omits it. This is the backstop that runs before any delete path.
-	if (PERMANENT_BRANCHES.has(branch)) {
+	if (!isOwnPull(pr, repository)) {
+		console.log(`⏭️ "${branch}" is a branch of another repo; nothing to clean up here.`);
+		appendSummary(`⏭️ \`${branch}\` is a branch of another repo; nothing to clean up here.`);
+		process.exit(0);
+	}
+
+	// Protected check: runs before any delete path.
+	const protection = branchProtection(branch, exemptPatterns);
+	if (protection?.permanent) {
 		console.log(`🛡️ "${branch}" is a permanent structural branch — never deleted (hard guard).`);
 		appendSummary(`🛡️ \`${branch}\` is a permanent branch; branch-retention never deletes it.`);
 		process.exit(0);
 	}
-
-	// Exempt check
-	for (const p of exemptPatterns) {
-		if (globMatch(branch, p)) {
-			console.log(`⏭️ Exempt (matches "${p}") — leaving alone.`);
-			appendSummary(`⏭️ Branch \`${branch}\` is exempt (\`${p}\`); not deleted.`);
-			process.exit(0);
-		}
+	if (protection) {
+		console.log(`⏭️ Exempt (matches "${protection.pattern}") — leaving alone.`);
+		appendSummary(`⏭️ Branch \`${branch}\` is exempt (\`${protection.pattern}\`); not deleted.`);
+		process.exit(0);
 	}
 
 	// Retention rule match
@@ -164,18 +181,20 @@ try {
 	const history = await findHistoricalBranches({ token, owner, repo, pattern: matchingRule.pattern });
 	console.log(`📜 Found ${history.length} historical merged branch(es) matching ${matchingRule.pattern}`);
 
+	// Protected branches are never pruned and take no keep_last place
+	const prunable = history.filter((h) => !branchProtection(h.ref, exemptPatterns));
+
 	// Filter to those that still exist
 	const stillExisting = [];
-	for (const h of history) {
+	for (const h of prunable) {
 		if (await refExists({ token, owner, repo, ref: h.ref })) {
 			stillExisting.push(h);
 		}
 	}
-	console.log(`📦 ${stillExisting.length} are still present as refs`);
+	console.log(`📦 ${stillExisting.length} of the ${prunable.length} unprotected one(s) are still present as refs`);
 
 	const keepCount = Number(matchingRule.keep_last || 5);
-	// Never prune a permanent structural branch, even if a retention rule's glob matched it.
-	const toDelete = stillExisting.slice(keepCount).filter((h) => !PERMANENT_BRANCHES.has(h.ref));
+	const toDelete = stillExisting.slice(keepCount);
 
 	const summaryLines = [`🔒 Kept \`${branch}\` (retention rule \`${matchingRule.pattern}\`, keep_last=${keepCount})`];
 	if (toDelete.length === 0) {

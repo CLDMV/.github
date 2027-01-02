@@ -296,6 +296,39 @@ console.log("\nlookups by head branch live in own-pulls.mjs:");
 	);
 }
 
+console.log("\nthe release openers check the release PR head:");
+for (const [file, branch] of [
+	["workflow-next-release.yml", "next"],
+	["workflow-hotfixes-release.yml", "hotfixes"]
+]) {
+	const all = steps(file);
+	const at = all.findIndex((s) => s.name === "Check the release PR head");
+	const step = all[at];
+	eq(
+		[
+			at > all.findIndex((s) => s.id === "resolve"),
+			step?.if,
+			step?.raw.includes("continue-on-error: true"),
+			step?.run.trim(),
+			step?.env.PR_NUMBER
+		],
+		[
+			true,
+			"steps.resolve.outputs.pr-number != ''",
+			true,
+			"node .cldmv-own/.github/actions/github/steps/check-release-head/action.mjs",
+			"${{ steps.resolve.outputs.pr-number }}"
+		],
+		`${file}: after the PR is resolved, skipped without one, never failing the job`
+	);
+	const res = runSteps(file, ["Check the release PR head"], {
+		pulls: [pull(1, { head: branch, base: "master" })],
+		tip: "a".repeat(40),
+		outputs: { "resolve": { "pr-number": "1" }, "app-token": { token: "tok" } }
+	});
+	eq([res.failed, /::warning::/.test(res.log)], ["", false], `${file}: the step runs, quiet when up to date`);
+}
+
 if (failures > 0) {
 	console.error(`\n❌ ${failures} check(s) failed`);
 	process.exit(1);

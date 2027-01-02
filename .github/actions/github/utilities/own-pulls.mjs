@@ -5,6 +5,7 @@
  * @module @cldmv/.github.github.utilities.own-pulls
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
 import { sameRepo } from "../../common/utilities/release-pr.mjs";
 import { api, paginate } from "../api/_api/core.mjs";
 
@@ -61,6 +62,56 @@ export async function branchTip(ctx, branch) {
 		if (error.status === 404) return null;
 		throw error;
 	}
+}
+
+/** Tries that add up to about a minute at the default wait. @public */
+export const HEAD_CHECK_TRIES = 7;
+
+/**
+ * Whether a pull request's head is the commit its branch is on. GitHub can drop
+ * a push event and leave the pull request on an old head while the branch has
+ * moved on. A missing branch counts as behind.
+ * @public
+ * @param {{token: string, owner: string, repo: string}} ctx
+ * @param {{number: number, head: {ref: string, sha: string}}} pull
+ * @param {{tries?: number, wait?: number}} [options] - `wait` is the
+ *   milliseconds between tries; the pull request is read again after each.
+ * @returns {Promise<{head: string, tip: string|null, behind: boolean}>}
+ * @throws When the API still fails on the last try.
+ */
+export async function headAgainstBranch(ctx, pull, { tries = HEAD_CHECK_TRIES, wait = 10_000 } = {}) {
+	let head = pull.head.sha;
+	for (let attempt = 1; ; attempt++) {
+		try {
+			if (attempt > 1) head = (await api("GET", `/pulls/${pull.number}`, null, ctx)).head.sha;
+			const tip = await branchTip(ctx, pull.head.ref);
+			const behind = head !== tip;
+			if (!behind || attempt >= tries) return { head, tip, behind };
+		} catch (error) {
+			if (attempt >= tries) throw error;
+		}
+		await sleep(wait);
+	}
+}
+
+/**
+ * The milliseconds between head checks: HEAD_CHECK_WAIT, else ten seconds.
+ * @public
+ */
+export function headCheckWait(value = process.env.HEAD_CHECK_WAIT) {
+	return value ? Number(value) : 10_000;
+}
+
+/** What to do about a pull request that stayed behind its branch. @public */
+export const BEHIND_ADVICE = "Push to the branch again, or close and reopen the pull request.";
+
+/**
+ * One sentence naming both commits of a pull request that is behind its branch.
+ * @public
+ */
+export function describeBehind(pull, { head, tip }) {
+	const now = tip ? `is at ${tip.slice(0, 9)}` : "no longer exists";
+	return `PR #${pull.number} is at ${head.slice(0, 9)}, but ${pull.head.ref} ${now}.`;
 }
 
 /**

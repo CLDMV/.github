@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readOutputs } from "../../utilities/fixtures/fake-pulls.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const W = fs.mkdtempSync(path.join(os.tmpdir(), "create-release-test-"));
@@ -208,6 +209,31 @@ try {
 	eq(/build-command:/.test(jobBlock), false, "the create-release job passes no build-command");
 	eq(/skip-frozen-lockfile:/.test(jobBlock), false, "the create-release job passes no skip-frozen-lockfile");
 	eq(/contents: read/.test(jobBlock), true, "the create-release job declares contents: read");
+
+	// ── The notes file is only handed on when it has text ────────────────────
+	const notesDir = path.join(W, "notes");
+	fs.mkdirSync(notesDir);
+	const resolveNotes = (generated) => {
+		const generatedFile = path.join(notesDir, "generated.md");
+		const outputFile = path.join(notesDir, "output");
+		fs.writeFileSync(generatedFile, generated);
+		fs.writeFileSync(outputFile, "");
+		runNode(path.join(here, "resolve-notes.mjs"), notesDir, {
+			VERSION: "1.2.3",
+			COMMIT_SHA: "HEAD",
+			TAG_NAME: "v1.2.3",
+			GENERATED_BODY_FILE: generatedFile,
+			GITHUB_WORKSPACE: notesDir,
+			GITHUB_OUTPUT: outputFile,
+			GITHUB_TOKEN: "",
+			RUNNER_TEMP: notesDir
+		});
+		return readOutputs(outputFile)["body-file"];
+	};
+	eq(resolveNotes("release: v1.2.3 - something\n"), "", "a body that is only the release subject gives no notes file");
+	eq(resolveNotes("release: v1.2.3 - something\n\n  \n\t\n"), "", "a body of whitespace gives no notes file");
+	const notesFile = resolveNotes("release: v1.2.3 - something\n\n- fixed a thing\n");
+	eq(notesFile && fs.readFileSync(notesFile, "utf8").trim(), "- fixed a thing", "a body with text is handed on as a file");
 } finally {
 	fs.rmSync(W, { recursive: true, force: true });
 }

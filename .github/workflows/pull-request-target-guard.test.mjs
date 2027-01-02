@@ -53,6 +53,12 @@ const UNGATED_JOB_ALLOWLIST = [];
  */
 const CHECKOUT_ALLOWLIST = [
 	{
+		match: ".github/workflows/workflow-next-reset.yml:sync-branches",
+		count: 2,
+		reason:
+			"checks out this repo's own scripts at job.workflow_repository / job.workflow_sha, the commit the workflow runs from, never a pull request ref"
+	},
+	{
 		match: ".github/workflows/workflow-feature-pr.yml:open-pr",
 		count: 2,
 		reason:

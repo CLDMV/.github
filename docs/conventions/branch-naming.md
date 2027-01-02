@@ -60,6 +60,8 @@ Branch retention is enforced by [`examples/individual-repo-workflows/automation/
 
 `next` and `hotfixes` are exempt because they're the persistent HEAD branches of the v4 release PRs — without exemption, a release merge would delete its own integration branch.
 
+Only branches of the repo itself are cleaned up. Exempt and permanent branches don't count towards a "keep last" cap, and a branch merged more than once counts by its latest merge.
+
 The workflow fires on **PR-close events whose base is in the `branches:` filter** — `master`, `main`, `next`, or `hotfixes`. Under v4, contributor PRs merge into `next` (features/fixes) or `hotfixes` (urgent patches), not directly into master, so `next`/`hotfixes` must be in the filter or retention never fires for the bulk of merges.
 
 ## Related

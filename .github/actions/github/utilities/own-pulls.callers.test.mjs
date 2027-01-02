@@ -59,7 +59,7 @@ console.log("\ncheck-release-changelog:");
 console.log("\npending-release-reminder:");
 {
 	const run = (pulls) => {
-		const sim = fake({ pulls });
+		const sim = fake({ pulls, tip: "a".repeat(40) });
 		const git = (...args) =>
 			execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], {
 				cwd: sim.dir,

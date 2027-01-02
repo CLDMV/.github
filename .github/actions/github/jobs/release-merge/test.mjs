@@ -8,6 +8,10 @@
  */
 
 import { isReleasePr, latestApprovalPresent, evaluateChecks, latestCheckRuns } from "./action.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { fake, pull } from "../../utilities/fixtures/fake-pulls.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -241,6 +245,50 @@ console.log("\nlatestCheckRuns — a rerun in a new check suite supersedes the o
 		2,
 		"different names are kept"
 	);
+}
+
+console.log("\nthe head against its branch, before the squash:");
+{
+	const ACTION = fileURLToPath(new URL("./action.mjs", import.meta.url));
+	const FAKE_HEAD = new URL("../../utilities/fixtures/fake-head.mjs", import.meta.url).href;
+	const GATED = "1".repeat(40);
+	const MOVED = "2".repeat(40);
+	const merge = (state) => {
+		const sim = fake({ pulls: [pull(5, { head: "next", base: "master", sha: GATED, title: "release: v1.2.3 - x" })], ...state });
+		const summary = path.join(sim.dir, "summary");
+		const res = sim.node(ACTION, {
+			INPUT_GITHUB_TOKEN: "tok",
+			INPUT_PR_NUMBER: "5",
+			INPUT_REQUIRE_APPROVAL: "false",
+			HEAD_CHECK_WAIT: "0",
+			NODE_OPTIONS: `--import ${FAKE_HEAD}`,
+			GITHUB_STEP_SUMMARY: summary
+		});
+		res.summary = fs.existsSync(summary) ? fs.readFileSync(summary, "utf8") : "";
+		res.reads = sim.calls().filter((c) => c.path.startsWith("/git/ref/")).length;
+		res.squashed = sim.calls().some((c) => c.method === "PUT" && c.path === "/pulls/5/merge");
+		sim.end();
+		return res;
+	};
+	const result = (res) => [res.code, res.squashed, res.outputs.merged];
+	const names = (text) => text.includes(GATED.slice(0, 9)) && text.includes(MOVED.slice(0, 9));
+
+	eq(result(merge({ tips: [GATED] })), [0, true, "true"], "same head: merged");
+	const behind = merge({ tips: [MOVED] });
+	eq([...result(behind), behind.reads], [1, false, "false", 6], "behind at every try: not merged, and the run fails");
+	const error = behind.log.split("\n").find((line) => line.startsWith("::error::")) || "";
+	eq([names(error), names(behind.summary)], [true, true], "the error and the summary name both commits");
+	eq(/push to .* again|close and reopen/i.test(error), true, "and say what to do");
+	const moved = merge({ tips: [MOVED], heads: [GATED, MOVED] });
+	eq(result(moved), [0, false, "false"], "the PR catches up with a new head: left for a later event");
+	eq(/head moved/.test(moved.log), true, "and says the head moved");
+	eq(result(merge({ tips: [MOVED, GATED] })), [0, true, "true"], "a branch read that settles on the gated head: merged");
+	const gone = merge({ tips: [null] });
+	eq(result(gone), [1, false, "false"], "a missing branch: not merged");
+	eq(/approved again/.test(error), true, "says the PR has to be approved again");
+	eq(result(merge({ tips: [500, GATED] })), [0, true, "true"], "one API error, then fine: merged");
+	const broken = merge({ tips: [500] });
+	eq([broken.code, broken.squashed, broken.reads], [1, false, 6], "errors on every try: nothing merged, and the run fails");
 }
 
 if (failures > 0) {

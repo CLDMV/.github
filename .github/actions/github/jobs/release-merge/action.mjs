@@ -15,6 +15,7 @@
  * so the body it reads for the commit message is never stale. Fires on the
  * approval and re-evaluates on each check-suite completion, so an approval given
  * before CI is green still merges once the last check goes green. See #303.
+ * A head that is behind its branch is never merged (#692).
  *
  * @module @cldmv/.github.github.jobs.release-merge
  */
@@ -22,7 +23,7 @@
 import { getInput, appendSummary, setOutputs } from "../../../common/common/core.mjs";
 import { isOwnReleasePr } from "../../../common/utilities/release-pr.mjs";
 import { api } from "../../api/_api/core.mjs";
-import { listOwnPulls } from "../../utilities/own-pulls.mjs";
+import { BEHIND_ADVICE, describeBehind, headAgainstBranch, headCheckWait, listOwnPulls } from "../../utilities/own-pulls.mjs";
 import { releaseTitleVersion, repinBranchLinks } from "../../utilities/release-notes.mjs";
 import { buildReleaseTitle, splitReleaseTitle } from "../../utilities/release-title.mjs";
 
@@ -377,6 +378,25 @@ async function main() {
 		// run fails instead of finishing green (CLDMV/.github#620).
 		console.log(`::error::Release PR #${prNumber} is approved but not merged: failing check(s) ${verdict.failed.join(", ")}`);
 		process.exitCode = 1;
+		return;
+	}
+
+	// A dropped push event leaves the PR on an old head: what the gates passed
+	// is then not what the branch holds, so the squash would leave commits out.
+	const found = await headAgainstBranch({ token, owner, repo }, pr, { tries: 6, wait: headCheckWait() });
+	if (found.behind) {
+		// An approval counts for one head only, so a new head needs a new one.
+		const again = "The pull request has to be approved again after that.";
+		const line = `Release PR #${prNumber} not merged. ${describeBehind(pr, found)} ${BEHIND_ADVICE} ${again}`;
+		appendSummary(`🛑 ${line}`);
+		setOutputs({ merged: "false", "pr-number": String(prNumber) });
+		console.log(`::error::${line}`);
+		process.exitCode = 1;
+		return;
+	}
+	if (found.head !== headSha) {
+		console.log(`ℹ️ PR #${prNumber} head moved since the gates ran; will re-evaluate on the next event.`);
+		setOutputs({ merged: "false", "pr-number": String(prNumber) });
 		return;
 	}
 

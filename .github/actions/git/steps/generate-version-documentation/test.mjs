@@ -1,7 +1,7 @@
 /**
- * Tests for the VERSION_TAGS.md documentation step: the pure target/decision
- * helpers, and the full action against a local bare remote with master, next
- * and hotfixes (commit lands on the integration tip, master untouched,
+ * Tests for the VERSION_TAGS.md documentation step: the full action against a
+ * local bare remote with master, next and hotfixes (commit lands on next's tip,
+ * also for a hotfix release, master and hotfixes untouched,
  * fast-forward only, no-op when unchanged, skip paths when the token, the GPG
  * key or the target branch are missing). When gpg is available a throwaway
  * key is generated in the test's own temp dirs and the pushed commit's `%G?`
@@ -15,7 +15,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { decideTarget, guardTarget, mergedPrHeadRefs, ALLOWED_TARGETS } from "./_impl.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const execFileP = (file, args, opts) =>
@@ -31,24 +30,6 @@ function ok(name, cond, detail = "") {
 		console.log(`  ❌ ${name}${detail ? `\n     ${detail}` : ""}`);
 	}
 }
-
-// ── Pure decisions ──────────────────────────────────────────────────────────
-
-ok("next is the default target", decideTarget({ prHeadRefs: [] }).target === "next");
-ok("a lookup failure falls back to next", decideTarget({ prHeadRefs: [] }).target === "next");
-ok(
-	"hotfixes when the release pull request came from hotfixes",
-	decideTarget({ prHeadRefs: ["feature/x", "hotfixes"] }).target === "hotfixes"
-);
-ok("next wins when only next PRs are associated", decideTarget({ prHeadRefs: ["next"] }).target === "next");
-ok("guardTarget allows only next/hotfixes", ALLOWED_TARGETS.size === 2 && guardTarget("next").ok && guardTarget("hotfixes").ok);
-ok("guardTarget refuses the default branch", !guardTarget("master").ok && !guardTarget("main").ok);
-ok("guardTarget refuses anything else", !guardTarget("release/v1").ok && !guardTarget("").ok);
-ok(
-	"mergedPrHeadRefs keeps only merged PRs with a head ref",
-	JSON.stringify(mergedPrHeadRefs([{ head: { ref: "next" }, merged: true }, { head: { ref: "hotfixes" } }, { merged: true }, "junk"])) ===
-		'["next"]'
-);
 
 // ── E2E against a local bare remote ────────────────────────────────────────
 
@@ -241,12 +222,29 @@ try {
 		ok("an unchanged file is a no-op", nextTip() === before);
 	}
 
-	// 3. Hotfix release: the associated PR's head is hotfixes → hotfixes gets the commit.
+	// 3. Hotfix release: the associated PR's head is hotfixes → next still gets the commit.
 	if (gpgAvailable) {
 		const nextBeforeHotfix = nextTip();
+		makeDocStale();
 		await runAction({ prHead: "hotfixes" });
-		ok("a hotfix release targets hotfixes", bareGit(["rev-parse", "refs/heads/hotfixes^"]) === baseTip);
-		ok("next is untouched by the hotfix run", nextTip() === nextBeforeHotfix);
+		ok("a hotfix release documents on next", bareGit(["rev-parse", "refs/heads/next^"]) === nextBeforeHotfix);
+		ok("hotfixes is untouched by a hotfix release", bareGit(["rev-parse", "refs/heads/hotfixes"]) === baseTip);
+
+		// The target is fixed, so nothing GitHub answers can move it.
+		const asked = path.join(root, "asked");
+		const recorder = path.join(root, "recorder.mjs");
+		fs.writeFileSync(
+			recorder,
+			`import fs from "node:fs";
+			globalThis.fetch = async (url) => {
+				fs.appendFileSync(${JSON.stringify(asked)}, String(url));
+				return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+			};\n`
+		);
+		const nextBeforeRecorded = nextTip();
+		makeDocStale();
+		await runAction({ env: { NODE_OPTIONS: `--import=file://${recorder}` } });
+		ok("the commit lands on next without asking GitHub", nextTip() !== nextBeforeRecorded && !fs.existsSync(asked));
 	}
 
 	// 4. Missing target branch → skip, no push.
