@@ -4,17 +4,17 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ## ✨ What's New
 
-### Latest: v4.61.4 (December 2026)
+### Latest: v4.61.5 (January 2027)
 
-- **Release notes credit authors with private commit emails again** — the contributors block reads GitHub's verification-backed author link first, so an author whose commit email is private no longer drops out of the changelog. The feature-PR body refresh also re-surfaces a branch's closing references on every push instead of regenerating the body without them.
-- [View full v4.61.4 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.4.md)
+- **Values reach git, npm, tar and gpg exactly as written** — tag names, versions, refs and paths are passed as separate arguments instead of being built into a command line, and the commit list is written to a folder of its own on every run. Nothing changes for callers.
+- [View full v4.61.5 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.5.md)
 
 ### Recent Releases
 
+- **v4.61.4** (December 2026) — release notes credit authors with private commit emails again, and a feature PR's refreshed body keeps the branch's closing references ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.4.md))
 - **v4.61.3** (December 2026) — release pages assemble again for the nested tag/release wrappers, as the one-level-short core import that broke the v4.61.2 publish is corrected ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.3.md))
 - **v4.61.2** (December 2026) — long histories can open their PRs again, and every changelog handoff goes through a securely created file instead of one environment variable ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.2.md))
 - **v4.61.1** (December 2026) — a new push gets its CI run sooner, and a release no longer stays blocked by a cancelled check ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.1.md))
-- **v4.61.0** (December 2026) — test on another OS with files built once on Linux, a stale sweep that closes less, and safer defaults ([Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.0.md))
 
 ## 📋 Quick Start
 
