@@ -13,6 +13,8 @@
 # release on master AND a `next → master` / `hotfixes → master` PR is still
 # open, file a deduped tracking issue and comment on the release PR. Dedup is
 # per-lane per-bucket (default: ISO week), so it won't re-file every day.
+# Whatever the age, it also files an issue when an open release PR is behind its
+# branch, one per branch tip.
 #
 # Thresholds / labels / dedup window are workflow_dispatch inputs (with the
 # §6.6 defaults), so a manual run can override them.
@@ -61,7 +63,9 @@ jobs:
                   repositories: ${{ github.repository }}
                   # Files the dedup tracking issue, reads the open PRs and
                   # comments on the release PR (pull-requests write, as a PR
-                  # comment needs it on top of issues write).
+                  # comment needs it on top of issues write). Contents read is
+                  # for the branch tip a release PR is compared with.
+                  permission_contents_read: "true"
                   permission_issues: "true"
                   permission_pull_requests: "true"
               env:

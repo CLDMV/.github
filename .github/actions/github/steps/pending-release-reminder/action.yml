@@ -1,5 +1,5 @@
 name: "Pending Release Reminder"
-description: "When a release has been sitting unmerged too long, file a deduped tracking issue and comment on the release PR. Implements §6.6 of the v4 design. Reads the last release date from `git log` (the workflow must check out master first)."
+description: "When a release has been sitting unmerged too long, file a deduped tracking issue and comment on the release PR. Also file one when a release PR is behind its branch. Implements §6.6 of the v4 design. Reads the last release date from `git log` (the workflow must check out master first)."
 
 inputs:
   next-threshold-days:
@@ -19,7 +19,7 @@ inputs:
     required: false
     default: "week"
   github-token:
-    description: "GitHub token with issues:write + pull-requests:write."
+    description: "GitHub token with issues:write + pull-requests:write + contents:read."
     required: false
     default: ${{ github.token }}
   default-branch:

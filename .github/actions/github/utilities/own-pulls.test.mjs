@@ -112,6 +112,44 @@ if (fs.existsSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "own-p
 	eq("missing", "present", "own-pulls.mjs exists");
 }
 
+console.log("\nthe release PR head against its branch (check-release-head):");
+{
+	const CHECK = fileURLToPath(new URL("../steps/check-release-head/action.mjs", import.meta.url));
+	const FAKE_HEAD = new URL("./fixtures/fake-head.mjs", import.meta.url).href;
+	const check = (state) => {
+		const sim = fake({ pulls: [pull(5, { head: "next", base: "master", sha: SHA })], ...state });
+		const summary = path.join(sim.dir, "summary");
+		const res = sim.node(CHECK, {
+			GH_TOKEN: "tok",
+			PR_NUMBER: "5",
+			HEAD_CHECK_WAIT: "0",
+			NODE_OPTIONS: `--import ${FAKE_HEAD}`,
+			GITHUB_STEP_SUMMARY: summary
+		});
+		res.summary = fs.existsSync(summary) ? fs.readFileSync(summary, "utf8") : "";
+		res.reads = sim.calls().filter((c) => c.path.startsWith("/git/ref/")).length;
+		sim.end();
+		return res;
+	};
+	const warned = (res) => /^::warning::/m.test(res.log);
+	const names = (text) => text.includes(SHA.slice(0, 9)) && text.includes(OTHER.slice(0, 9));
+
+	const same = check({ tips: [SHA] });
+	eq([same.code, warned(same), same.reads], [0, false, 1], "same commit: nothing to say");
+	const behind = check({ tips: [OTHER] });
+	eq([behind.code, warned(behind), behind.reads], [0, true, 7], "behind at every try: a warning, and no failure");
+	eq([names(behind.log), names(behind.summary)], [true, true], "the warning and the summary name both commits");
+	const caught = check({ tips: [OTHER], heads: [SHA, OTHER] });
+	eq([caught.code, warned(caught), caught.reads], [0, false, 2], "caught up on the second try: nothing to say");
+	const gone = check({ tips: [null] });
+	eq([gone.code, warned(gone), /no longer exists/.test(gone.log)], [0, true, true], "a missing branch counts as behind");
+	const flaky = check({ tips: [500, SHA] });
+	eq([flaky.code, warned(flaky), flaky.reads], [0, false, 2], "an API error is a used try: read again");
+	const broken = check({ tips: [500] });
+	eq([broken.code, warned(broken), broken.reads], [0, true, 7], "errors on every try: a warning, and no failure");
+	eq(/approved again/.test(behind.log), false, "the warning doesn't speak of approval");
+}
+
 if (failures > 0) {
 	console.error(`\n❌ ${failures} check(s) failed`);
 	process.exit(1);
