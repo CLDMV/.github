@@ -1,7 +1,8 @@
 /**
  * @fileoverview File a deduped tracking issue when a release has been sitting
- * unmerged too long. Implements §6.6 of the v4 design. Pure helpers are
- * exported for test.mjs; the side-effecting main is gated to script entry.
+ * unmerged too long, or when a release PR is behind its branch (#692).
+ * Implements §6.6 of the v4 design. Pure helpers are exported for test.mjs;
+ * the side-effecting main is gated to script entry.
  *
  * @module @cldmv/.github.github.steps.pending-release-reminder
  */
@@ -9,7 +10,7 @@
 import { execSync } from "node:child_process";
 import { api, parseRepo } from "../../api/_api/core.mjs";
 import { getInput, setOutputs } from "../../../common/common/core.mjs";
-import { findOpenPull } from "../../utilities/own-pulls.mjs";
+import { BEHIND_ADVICE, describeBehind, findOpenPull, headAgainstBranch, headCheckWait } from "../../utilities/own-pulls.mjs";
 
 /**
  * Whole days between two ISO timestamps (floored, never negative).
@@ -84,6 +85,11 @@ export function buildIssueBody({ branch, prNumber, ageDays, thresholdDays, key }
 	].join("\n");
 }
 
+/** One reminder per branch tip. @public */
+export function behindKey(branch, tip) {
+	return `release-behind-${branch}-${tip ? tip.slice(0, 9) : "missing"}`;
+}
+
 // ---- side-effecting main (gated to script entry) --------------------------
 
 function lastReleaseISO() {
@@ -136,6 +142,20 @@ async function fileReminder({ owner, repo, token, branch, pr, ageDays, threshold
 	return issue.number;
 }
 
+async function fileBehindReminder({ owner, repo, token, pr, found, labels }) {
+	const branch = pr.head.ref;
+	const key = behindKey(branch, found.tip);
+	if (await reminderIssueExists(owner, repo, key, token)) {
+		console.log(`🔁 ${branch}: reminder already filed for ${key} — skipping.`);
+		return false;
+	}
+	const title = `⏰ ${branch} release PR is behind its branch [${key}]`;
+	const body = `${describeBehind(pr, found)} It won't merge like this.\n\n${BEHIND_ADVICE}`;
+	const issue = await api("POST", `/issues`, { title, body, labels }, { token, owner, repo });
+	console.log(`📌 Filed reminder issue #${issue.number}: ${branch} release PR #${pr.number} is behind.`);
+	return true;
+}
+
 async function main() {
 	const token = process.env.GITHUB_TOKEN || getInput("github-token", { required: true });
 	const window = (getInput("dedup-window") || "week").toLowerCase();
@@ -152,25 +172,30 @@ async function main() {
 	console.log(`🎯 Release base branch: ${releaseBase}`);
 
 	const lastRelease = lastReleaseISO();
-	if (!lastRelease) {
-		console.log("ℹ️ No release commit found on master — nothing to age against.");
-		setOutputs({ "reminders-filed": "0" });
-		return;
-	}
 	const now = new Date();
-	const age = ageInDays(lastRelease, now.toISOString());
-	console.log(`📅 Last release: ${lastRelease} (${age} day(s) ago)`);
+	const age = lastRelease ? ageInDays(lastRelease, now.toISOString()) : 0;
+	if (lastRelease) console.log(`📅 Last release: ${lastRelease} (${age} day(s) ago)`);
+	else console.log("ℹ️ No release commit found on master — nothing to age against.");
 
 	let filed = 0;
 	for (const branch of ["next", "hotfixes"]) {
 		const threshold = thresholds[branch];
-		if (!shouldRemind(age, threshold)) {
-			console.log(`✅ ${branch}: ${age}d ≤ ${threshold}d threshold — no reminder.`);
-			continue;
-		}
 		const pr = await findOpenPull({ token, owner, repo }, { head: branch, base: releaseBase });
 		if (!pr) {
 			console.log(`✅ ${branch}: no open release PR — nothing pending.`);
+			continue;
+		}
+		// Whatever the age. A failed check doesn't stop the age reminders.
+		let found = null;
+		try {
+			found = await headAgainstBranch({ token, owner, repo }, pr, { wait: headCheckWait() });
+		} catch (error) {
+			console.log(`::warning::${branch}: could not check the release PR head: ${error.message}`);
+		}
+		if (found?.behind && (await fileBehindReminder({ owner, repo, token, pr, found, labels }))) filed++;
+		if (!lastRelease) continue;
+		if (!shouldRemind(age, threshold)) {
+			console.log(`✅ ${branch}: ${age}d ≤ ${threshold}d threshold — no reminder.`);
 			continue;
 		}
 		const key = dedupKey(branch, now, window);

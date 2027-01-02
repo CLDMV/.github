@@ -241,6 +241,7 @@ console.log("the whole action:");
 				const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 				if (p === "/pulls/5/merge") return json(200, { merged: true });
 				if (p === "/pulls/5") return json(200, pr);
+				if (p === "/git/ref/heads/next") return json(200, { object: { sha: "${sha}" } });
 				if (p.includes("/check-runs")) return json(200, { check_runs: checks });
 				if (p.startsWith("/actions/runs")) return runs ? json(200, { workflow_runs: runs }) : json(403, { message: "Resource not accessible by integration" });
 				if (p.endsWith("/status")) return json(200, { statuses: [] });
