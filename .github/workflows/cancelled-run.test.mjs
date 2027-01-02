@@ -15,6 +15,10 @@
 // The caller's Required PR Check keeps `always()` on purpose: GitHub doesn't
 // evaluate the `name:` of a job it ends that way, so the commit would keep a
 // cancelled check under the raw expression, which no later run replaces.
+//
+// A skipped job isn't given its matrix values either, and its `name:` is shown
+// as written. A job that can be skipped therefore has no expression in its
+// name; GitHub appends the matrix value to a plain name when the job runs.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -100,6 +104,54 @@ for (const [name, job, need] of reporters) {
 		ok(`${name}: runs when ${need} ended as ${result}`, runs(job, context(need, result), false));
 	ok(`${name}: doesn't run in a cancelled run`, !runs(job, context(need, "cancelled"), true));
 }
+
+// A job with an `if:` or `needs:` can be skipped.
+const expressionNames = {
+	"local-ci.yml:required-check": "the required check's name must not appear on a run that doesn't report it",
+	"ci.yml:required-check": "the required check's name must not appear on a run that doesn't report it",
+	"reusable-publishing.yml:pack-extras": "each matrix entry has several keys: GitHub would list all of them",
+	"reusable-publishing.yml:publish-extras": "each matrix entry has several keys: GitHub would list all of them"
+};
+const ymlIn = (dir) =>
+	fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) return ymlIn(full);
+		return /\.ya?ml$/.test(entry.name) ? [full] : [];
+	});
+
+console.log("a job that can be skipped has a readable name:");
+const templated = [];
+const shared = [];
+let scanned = 0;
+for (const full of [...ymlIn(here), ...ymlIn(path.join(here, "../../examples"))]) {
+	// The parser has no anchors or aliases, and neither changes a job's name.
+	const text = fs.readFileSync(full, "utf8").replace(/^( *[\w-]+:) +[&*][\w-]+ *$/gm, "$1");
+	const jobs = plain(parseYaml(text))?.jobs ?? {};
+	const named = new Map();
+	for (const [id, job] of Object.entries(jobs)) {
+		scanned++;
+		const name = job.name ?? id;
+		if (named.has(name)) shared.push(`${path.basename(full)}: ${named.get(name)} and ${id} are both ${name}`);
+		named.set(name, id);
+		if (("if" in job || "needs" in job) && String(job.name ?? "").includes("${{"))
+			templated.push({ key: `${path.basename(full)}:${id}`, name: job.name });
+	}
+}
+const unexpected = templated.filter(({ key }) => !(key in expressionNames));
+ok(
+	"no expression in the name",
+	scanned > 0 && unexpected.length === 0,
+	unexpected.map(({ key, name }) => `${key} ${name}`).join("\n     ")
+);
+// Release-merge keeps the newest check of each name, so a skipped job would
+// hide a running or failed one. The onboarding run isn't on a release commit.
+const sharedOnPurpose = "org-onboarding.yml: bootstrap and bootstrap-2 are both 🏗️ Bootstrap";
+ok("no two jobs of a workflow share a name", shared.join("\n") === sharedOnPurpose, shared.join("\n     "));
+for (const [key, reason] of Object.entries(expressionNames))
+	ok(
+		`${key} keeps its expression: ${reason}`,
+		templated.some((job) => job.key === key)
+	);
 
 if (failures > 0) {
 	console.error(`\n❌ ${failures} check(s) failed`);

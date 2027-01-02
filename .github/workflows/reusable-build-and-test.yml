@@ -311,7 +311,7 @@ jobs:
     # artifacts. Kept as its own job so the unsharded job's name and checks
     # don't change.
     build-and-test-shard:
-        name: "🏗️ Build & Test (${{ matrix.node-version }}, shard ${{ matrix.shard }}/${{ inputs.test_shards }})"
+        name: "🏗️ Build & Test Shard"
         if: inputs.run_build_and_test == true && inputs.test_shards > 1
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         needs: set-matrix
@@ -361,7 +361,7 @@ jobs:
     # pending until it has had one (#829). GitHub ends the job as `cancelled`
     # then, which keeps this workflow from passing.
     test-shards:
-        name: "🧩 Test Shards (${{ matrix.node-version }})"
+        name: "🧩 Test Shards"
         if: ${{ !cancelled() && inputs.run_build_and_test == true && inputs.test_shards > 1 }}
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}
         needs: [set-matrix, build-and-test-shard]

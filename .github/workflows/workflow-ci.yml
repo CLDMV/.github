@@ -138,7 +138,7 @@ on:
                 required: false
                 type: string
                 default: "[]"
-                description: "JSON list of browsers to run `browser_test_command` for, e.g. '[\"chromium\", \"firefox\", \"webkit\"]'. Each gets its own 🌐 Browser Tests (<browser>) job, all in parallel, with TEST_BROWSER set to its name for `browser_install_command`, the build and `browser_test_command`. They run wherever the Node matrix does, PRs included, whether or not coverage runs. On a run with browser coverage legs, a browser also in `browser_coverage_browsers` gets no test leg, since its coverage leg runs the suite. Default `[]` (off) keeps the single 🌐 Browser Tests job; only exactly `[]` or empty means off. Not JSON, not a list of names, an empty list like `[ ]`, or a name with characters other than letters, digits, `.`, `_` and `-` fails the run. Ignored when `browser_test_command` is empty."
+                description: "JSON list of browsers to run `browser_test_command` for, e.g. '[\"chromium\", \"firefox\", \"webkit\"]'. Each gets its own 🌐 Browser Test (<browser>) job, all in parallel, with TEST_BROWSER set to its name for `browser_install_command`, the build and `browser_test_command`. They run wherever the Node matrix does, PRs included, whether or not coverage runs. On a run with browser coverage legs, a browser also in `browser_coverage_browsers` gets no test leg, since its coverage leg runs the suite. Default `[]` (off) keeps the single 🌐 Browser Tests job; only exactly `[]` or empty means off. Not JSON, not a list of names, an empty list like `[ ]`, or a name with characters other than letters, digits, `.`, `_` and `-` fails the run. Ignored when `browser_test_command` is empty."
             extra_build_os:
                 required: false
                 type: string
@@ -989,7 +989,7 @@ jobs:
     # Browser test legs (#719): `browser-test`'s steps, one job per browser from
     # the plan. A failed leg fails this reusable's result, like a Node leg.
     browser-test-legs:
-        name: "🌐 Browser Tests (${{ matrix.browser }})"
+        name: "🌐 Browser Test"
         needs: [browser-test-plan]
         if: ${{ !cancelled() && needs.browser-test-plan.outputs.run == 'true' }}
         strategy:
@@ -1161,7 +1161,7 @@ jobs:
     # Builds with the src-preserving `coverage_build_command`, like
     # `browser-test`.
     browser-coverage:
-        name: "🌐 Browser Coverage (${{ matrix.browser }})"
+        name: "🌐 Browser Coverage"
         needs: [browser-coverage-plan]
         if: ${{ !cancelled() && needs.browser-coverage-plan.outputs.run == 'true' }}
         strategy:
@@ -1359,7 +1359,7 @@ jobs:
     # a failed or missing shard and applies the thresholds to the merged
     # coverage only; a shard never checks thresholds.
     coverage-shard:
-        name: "📊 Coverage Shard (${{ matrix.shard }}/${{ inputs.coverage_shards }})"
+        name: "📊 Coverage Shard"
         needs: [coverage-shards-plan]
         if: ${{ !cancelled() && needs.coverage-shards-plan.result == 'success' }}
         strategy:
@@ -1544,7 +1544,7 @@ jobs:
     # of this run, so it cancels with it. A failure fails this reusable's
     # result, which the caller's `✅ Required PR Check` mirrors.
     extra-os:
-        name: "🍎 Build & Test (${{ matrix.os }})"
+        name: "🍎 Build & Test"
         needs: [sync-gate, paths-gate, commit-gate]
         if: |
             !cancelled() &&
@@ -1720,7 +1720,7 @@ jobs:
     # and skipped when a wanted prebuild did not succeed. Every step has to work
     # on Windows, so shell steps use bash and relative paths.
     extra-test:
-        name: "🧪 Test (${{ matrix.os }})"
+        name: "🧪 Test"
         needs: [sync-gate, paths-gate, commit-gate, prebuild]
         if: |
             !cancelled() &&

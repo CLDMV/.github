@@ -136,7 +136,7 @@ jobs:
                   echo "Base branches: $json"
 
     resolve:
-        name: "🧷 Resolve header conflicts (${{ matrix.base }})"
+        name: "🧷 Resolve header conflicts"
         needs: plan
         if: needs.plan.outputs.bases != '[]' && needs.plan.outputs.bases != ''
         runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest')) }}

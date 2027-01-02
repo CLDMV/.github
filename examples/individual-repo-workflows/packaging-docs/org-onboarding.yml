@@ -379,7 +379,7 @@ jobs:
                   refuse_forks: "true"
 
     bootstrap:
-        name: "🏗️ ${{ matrix.repo }}"
+        name: "🏗️ Bootstrap"
         # `bootstrap-self` is the dogfood gate — if the baseline can't apply
         # cleanly to the source-of-truth repo, the matrix doesn't fire and
         # no other repos get the broken baseline.
@@ -445,7 +445,7 @@ jobs:
     # `concurrency` input still caps the whole run; `always()` so a failed
     # repo in batch 1 doesn't skip batch 2. Same steps as `bootstrap`.
     bootstrap-2:
-        name: "🏗️ ${{ matrix.repo }}"
+        name: "🏗️ Bootstrap"
         needs: [plan, bootstrap-self, bootstrap]
         if: always() && needs.plan.result == 'success' && needs.bootstrap-self.result == 'success' && needs.plan.outputs.count_2 != '0'
         runs-on: ubuntu-latest

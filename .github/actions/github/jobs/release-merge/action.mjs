@@ -168,8 +168,8 @@ export function evaluateChecks(checkRuns, statuses, { selfPattern = "", allowFai
  * workflows whose jobs share a name are two checks; neither replaces the other.
  *
  * A name alone can't find every replaced check: a matrix job cancelled before
- * it started keeps its unfilled name (`Test Shards (${{ matrix.node-version }})`),
- * which no rerun reports again (CLDMV/.github#832). So a `cancelled` check
+ * it started has no matrix value in its name (`Test Shards`, not
+ * `Test Shards (24)`), which no rerun reports again (CLDMV/.github#832). So a `cancelled` check
  * run also stops counting once the newest run of its workflow, for the same
  * event, branch and pull requests, ended in success and the check isn't from
  * that run's current attempt. A failed check is never dropped this way. The

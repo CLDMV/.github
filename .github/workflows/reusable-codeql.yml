@@ -112,7 +112,7 @@ jobs:
                   paths_ignore: ${{ inputs.docs_only_paths }}
 
     analyze:
-        name: "🔍 Analyze ${{ matrix.language }}"
+        name: "🔍 Analyze"
         needs: setup
         # Docs-only PRs into next/hotfixes skip analysis (see the setup job).
         if: ${{ needs.setup.outputs.docs_only != 'true' }}
