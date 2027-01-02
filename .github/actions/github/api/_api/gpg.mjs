@@ -33,9 +33,9 @@ export function parseSecretKeyId(listing) {
 function listedKeyId() {
 	try {
 		return parseSecretKeyId(runFile("gpg", ["--list-secret-keys", "--keyid-format", "LONG"]));
-	} catch {
-		// gpg could not list keys; callers treat that as no key.
-		return "";
+	} catch (error) {
+		// gpg can exit non-zero and still print the listing, so read what it wrote.
+		return parseSecretKeyId(String(error.stdout || ""));
 	}
 }
 
