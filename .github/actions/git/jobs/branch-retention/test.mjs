@@ -81,6 +81,34 @@ console.log("\nolder branches under a retention rule:");
 		[0, []],
 		"merged head in another repo: nothing is pruned"
 	);
+	eq(
+		run(newest, { rules: [{ pattern: "release/*", keep_last: 1 }], exempt: ["release/lts"], pulls: [merged(1, { head: "release/lts" })] }),
+		[0, []],
+		"an older exempt branch is kept"
+	);
+	eq(
+		run(newest, { rules, exempt: ["release/lts"], pulls: [merged(8, { head: "release/lts" }), release(7)] }),
+		[0, []],
+		"an exempt branch takes no keep_last place"
+	);
+	eq(
+		run(merged(9), {
+			rules: [{ pattern: "**", keep_last: 2 }],
+			pulls: [merged(8, { head: "next", base: "master" }), merged(7, { head: "fix/y" })]
+		}),
+		[0, []],
+		"a permanent branch takes no keep_last place"
+	);
+	eq(
+		run(merged(9), { rules: [{ pattern: "**", keep_last: 1 }], pulls: [merged(8, { head: "next", base: "master" })] }),
+		[0, []],
+		"an older permanent branch is kept"
+	);
+	eq(
+		run(newest, { rules, pulls: [merged(2, { head: "release/7.0.0" }), merged(8, { head: "release/7.0.0" }), release(5)] }),
+		[0, ["DELETE release/5.0.0"]],
+		"a branch merged twice counts by its latest merge"
+	);
 }
 
 if (failures > 0) {
