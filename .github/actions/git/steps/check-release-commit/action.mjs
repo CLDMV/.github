@@ -12,7 +12,7 @@
  */
 
 import { appendFileSync, readFileSync } from "fs";
-import { execFileSync } from "node:child_process";
+import { runFile } from "../../../common/common/core.mjs";
 import { classifyRange } from "./deps-only.mjs";
 
 // Get inputs from environment.
@@ -464,7 +464,7 @@ function readHeadVersion() {
 function findLastSubject(baseRef, commits) {
 	if (baseRef) {
 		try {
-			const out = execFileSync("git", ["log", "--first-parent", "--format=%H%x1f%P%x1f%s", `${baseRef}..HEAD`], { encoding: "utf8" });
+			const out = runFile("git", ["log", "--first-parent", "--format=%H%x1f%P%x1f%s", `${baseRef}..HEAD`]);
 			const entries = out
 				.split("\n")
 				.filter(Boolean)
@@ -474,7 +474,7 @@ function findLastSubject(baseRef, commits) {
 				});
 			const hash = pickLastCommit(entries);
 			if (!hash) return null;
-			return execFileSync("git", ["log", "-1", "--format=%s", hash], { encoding: "utf8" }).trim();
+			return runFile("git", ["log", "-1", "--format=%s", hash]);
 		} catch (err) {
 			console.log(`⚠️ first-parent walk failed (${err.message}) — using the commit list order`);
 		}

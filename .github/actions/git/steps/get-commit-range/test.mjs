@@ -151,6 +151,17 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 	result = range(plain.work);
 	eq(picked(result), [first, `${first}..HEAD`, "1", "true"], "the initial commit is the base");
 
+	console.log("no tags, two first commits:");
+	const joined = repoWithOrigin(root, "joined");
+	const oldest = joined.commit("chore: start", "2026-01-01T00:00:00Z");
+	joined.git("checkout", "-q", "--orphan", "other");
+	joined.commit("chore: other start", "2026-01-02T00:00:00Z");
+	joined.git("checkout", "-q", "master");
+	joined.git("merge", "-q", "--allow-unrelated-histories", "-m", "join", "other");
+	joined.git("push", "-q", "origin", "master");
+	result = range(joined.work);
+	eq(picked(result), [oldest, `${oldest}..HEAD`, "2", "true"], "the oldest one is the base");
+
 	console.log("orphaned tag:");
 	const orphan = repoWithOrigin(root, "orphan");
 	orphan.commit("chore: start", "2026-01-01T00:00:00Z");
@@ -169,6 +180,40 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 	orphan.git("tag", "v3.0.0");
 	result = range(orphan.work);
 	eq(picked(result), [squash, `${squash}..HEAD`, "1", "true"], "the fallback range is used");
+
+	console.log("a history over 1 MiB:");
+	const long = repoWithOrigin(root, "long");
+	long.commit("chore: start");
+	long.git("tag", "v1.0.0");
+	const paragraph = `${"A long line of commit text. ".repeat(40)}\n`.repeat(100);
+	for (let i = 1; i <= 12; i++) long.commit(`fix: change ${i}\n\n${paragraph}`);
+	long.git("push", "-q", "origin", "master", "--tags");
+	// The step prints the whole log too, more than the shared runner captures.
+	const output = path.join(root, "long-output");
+	fs.writeFileSync(output, "");
+	const run = spawnSync(process.execPath, [path.join(here, "action.mjs")], {
+		cwd: long.work,
+		stdio: "ignore",
+		env: { ...process.env, RUNNER_TEMP: temp, GITHUB_OUTPUT: output }
+	});
+	eq(run.status, 0, "the step succeeds");
+	result = { outputs: readOutputs(output) };
+	const written = JSON.parse(fs.readFileSync(result.outputs["commits-file"], "utf8"));
+	eq(fs.statSync(result.outputs["commits-file"]).size > 1024 * 1024, true, "the list is larger than 1 MiB");
+	eq([result.outputs["commit-count"], written.length], ["12", 12], "every commit is read");
+	eq(written[11].subject, "fix: change 1", "down to the oldest one");
+
+	console.log("nothing in the range:");
+	const same = long.git("rev-parse", "HEAD").trim();
+	result = range(long.work, { BASE_REF_OVERRIDE: same, HEAD_REF: same });
+	eq(JSON.parse(fs.readFileSync(result.outputs["commits-file"], "utf8")), [], "an empty list, and the step passes");
+
+	console.log("git can't read the range:");
+	for (const env of [{ BASE_REF_OVERRIDE: "v0.0.0-missing" }, { BASE_REF_OVERRIDE: "v1.0.0", HEAD_REF: "no-such-branch" }]) {
+		const failed = runAction("git/steps/get-commit-range/action.mjs", { root, cwd: long.work, env: { RUNNER_TEMP: temp, ...env } });
+		eq(failed.status === 0, false, `${Object.values(env).join(" / ")} fails the step`, failed.log);
+		eq(failed.outputs["has-commits"], undefined, "and reports no result");
+	}
 } finally {
 	fs.rmSync(root, { recursive: true, force: true });
 }
