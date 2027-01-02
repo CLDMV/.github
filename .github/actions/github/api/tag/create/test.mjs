@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync, chmodSync, mkdirSync } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createAndPushTag, run } from "./_impl.mjs";
+import { checks, declaredOutputs, repoWithOrigin, runAction, scratch } from "../../../../git/utilities/test-repo.mjs";
 
 const root = mkdtempSync(path.join(tmpdir(), "tag-create-test-"));
 const gnupg = path.join(root, "gnupg");
@@ -120,4 +121,65 @@ try {
 		// agent may not be running
 	}
 	rmSync(root, { recursive: true, force: true });
+}
+
+// The entry file, started as action.yml starts it.
+{
+	const entry = "github/api/tag/create/action.mjs";
+	const base = scratch("tag-create-entry-");
+	const { work, git, originGit, commit } = repoWithOrigin(base, "r");
+	const head = commit("release: v1.0.0");
+	git("push", "-q", "origin", "master");
+	const { eq, done } = checks();
+	const start = (inputs) =>
+		runAction(entry, {
+			root: base,
+			cwd: work,
+			stub: "globalThis.fetch = async (url) => { throw new Error(`unexpected request: ${url}`); };",
+			env: {
+				GITHUB_TOKEN: "t",
+				GITHUB_REPOSITORY: "example-org/example-repo",
+				RUNNER_TEMP: base,
+				CLDMV_BOT_GPG_PRIVATE_KEY: "",
+				GPG_PRIVATE_KEY: "",
+				INPUT_GPG_PRIVATE_KEY: "",
+				INPUT_GPG_ENABLED: "true",
+				INPUT_TAGGER_NAME: "Test Bot",
+				INPUT_TAGGER_EMAIL: "bot@example.com",
+				INPUT_PUSH: "false",
+				INPUT_REPO: "",
+				INPUT_MESSAGE: "",
+				"INPUT_MESSAGE-FILE": "",
+				INPUT_SHA: head,
+				...inputs
+			}
+		});
+	const messageOf = (tag) => git("tag", "-l", "--format=%(contents)", tag);
+	const names = Object.keys(declaredOutputs(entry)).sort();
+
+	try {
+		console.log("entry file:");
+		const inline = start({ INPUT_TAG: "v1.0.0", INPUT_MESSAGE: "inline notes" });
+		eq(inline.status, 0, "an inline message: the run succeeds", inline.log);
+		eq(messageOf("v1.0.0"), "inline notes", "the tag carries the inline message");
+		eq(Object.keys(inline.outputs).sort(), names, "it writes the outputs action.yml declares");
+		eq(inline.outputs.ref_sha, head, "ref_sha is the tagged commit");
+		eq(originGit("tag", "-l"), "", "with push off, the tag stays local");
+
+		const file = path.join(base, "message.md");
+		writeFileSync(file, "## Notes\n\nfrom a file\n");
+		const filed = start({ INPUT_TAG: "v1.0.1", INPUT_MESSAGE: "inline notes", "INPUT_MESSAGE-FILE": file });
+		eq(filed.status, 0, "a message file: the run succeeds", filed.log);
+		eq(messageOf("v1.0.1"), "## Notes\n\nfrom a file", "the tag carries the file, not the inline message");
+		eq(Object.keys(filed.outputs).sort(), names, "with a file it writes the declared outputs too");
+
+		const missing = start({ INPUT_TAG: "" });
+		eq(missing.status, 1, "no tag: the run fails", missing.log);
+		eq(/^::error::.*tag with an unexpected name: ""$/m.test(missing.log), true, "no tag: the error says so", missing.log);
+		eq(missing.outputs, {}, "no tag: no outputs");
+		eq(git("tag", "-l").split("\n"), ["v1.0.0", "v1.0.1"], "no tag: nothing is tagged");
+	} finally {
+		rmSync(base, { recursive: true, force: true });
+	}
+	done("tag/create entry file");
 }

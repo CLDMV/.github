@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseYaml } from "../../../workflows/yaml-subset.mjs";
 
 export const actions = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -77,6 +78,16 @@ export function runAction(rel, { root, cwd, env = {}, stub = "" }) {
 		env: { ...process.env, GITHUB_OUTPUT: output, ...env }
 	});
 	return { status: result.status, log: `${result.stdout}${result.stderr}`, outputs: readOutputs(output) };
+}
+
+/**
+ * The outputs the action.yml beside an action file declares, by name. A
+ * composite action's entry is the `value` it reads; a node action's is undefined.
+ */
+export function declaredOutputs(rel) {
+	const entry = (map, key) => map?.entries.find((pair) => pair.key === key)?.val;
+	const yaml = parseYaml(fs.readFileSync(path.join(actions, path.dirname(rel), "action.yml"), "utf8"));
+	return Object.fromEntries((entry(yaml, "outputs")?.entries ?? []).map(({ key, val }) => [key, entry(val, "value")?.value]));
 }
 
 /** A tiny assertion counter; `done()` exits non-zero when anything failed. */

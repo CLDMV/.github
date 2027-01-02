@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { declaredOutputs, runAction } from "../../utilities/test-repo.mjs";
 
 // Set the repository context before importing the action: the commits-API
 // author-link resolution (#847) targets GITHUB_REPOSITORY, which the module
@@ -478,6 +479,49 @@ function jsonNotFound() {
 		"the file output carries the section too"
 	);
 	process.env.RUNNER_TEMP = previousTemp;
+}
+
+// --- the entry file, started as action.yml's step starts it ---
+{
+	console.log("\nentry file — outputs of a run with a commits file:");
+	const entry = "git/steps/generate-comprehensive-changelog/action.mjs";
+	const commitsFile = path.join(scratch, "commits.json");
+	const commit = { subject: "fix: from the file", body: "", category: "fix", hash: "ddd4444" };
+	fs.writeFileSync(commitsFile, JSON.stringify([{ ...commit, author: "Alice", email: "alice@example.com" }]));
+	const result = runAction(entry, {
+		root: scratch,
+		cwd: ws,
+		stub: "globalThis.fetch = async (url) => { throw new Error(`unexpected request: ${url}`); };",
+		env: {
+			COMMITS_FILE: commitsFile,
+			COMMITS_INPUT: "",
+			COMMIT_RANGE_INPUT: "",
+			USE_SINGLE_COMMIT_MESSAGE: "false",
+			GROUP_BY_PR: "false",
+			DEFAULT_BRANCH: "",
+			NEW_VERSION: "",
+			CHANGELOG_DIR: "",
+			CHANGELOG_FILE: "",
+			CHANGELOG_LINK_REF: "",
+			BOT_NAME: "",
+			BOT_EMAIL: "",
+			GITHUB_TOKEN: "",
+			RUNNER_TEMP: scratch
+		}
+	});
+	const declared = declaredOutputs(entry);
+	const written = result.outputs;
+	eq(result.status, 0, "the run succeeds");
+	eq(Object.keys(written).sort(), Object.keys(declared).sort(), "it writes the outputs action.yml declares");
+	eq(
+		Object.entries(declared),
+		Object.keys(declared).map((name) => [name, `\${{ steps.changelog.outputs.${name} }}`]),
+		"each declared output reads the step output of its name"
+	);
+	ok(written["changelog-content"]?.includes("fix: from the file"), "changelog-content holds the commits of the file");
+	const file = written["changelog-file"];
+	eq(file && fs.existsSync(file) && fs.readFileSync(file, "utf8"), written["changelog-content"], "changelog-file holds the same body");
+	ok(written["co-authors"]?.includes("Co-authored-by: Alice <alice@example.com>"), "co-authors credits the commit author");
 }
 
 fs.rmSync(scratch, { recursive: true, force: true });
