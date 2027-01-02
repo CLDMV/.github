@@ -18,7 +18,8 @@ const range = (work, env = {}) => {
 	return result;
 };
 const picked = ({ outputs }) => [outputs["base-ref"], outputs["commit-range"], outputs["commit-count"], outputs["has-commits"]];
-const subjects = ({ outputs }) => JSON.parse(outputs.commits || "[]").map((c) => `${c.category}:${c.subject}`);
+const commitsIn = ({ outputs }) => JSON.parse(fs.readFileSync(outputs["commits-file"], "utf8"));
+const subjects = (result) => commitsIn(result).map((c) => `${c.category}:${c.subject}`);
 
 const here = path.join(actions, "git/steps/get-commit-range");
 
@@ -117,7 +118,7 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 	let result = range(work);
 	eq(picked(result), ["v1.10.0", "v1.10.0..HEAD", "2", "true"], "v1.10.0 is newer than v1.9.0; the rc tag is no version");
 	eq(subjects(result), ["fix:fix: last", "feature:feat: something"], "the commits are categorized");
-	const [, feature] = JSON.parse(result.outputs.commits);
+	const [, feature] = commitsIn(result);
 	eq(
 		[feature.body, feature.author, feature.email],
 		['feat: something\n\nA body with $dollars, "quotes" and %H.', "Test Person", "person@example.com"],
@@ -130,7 +131,11 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 	eq(path.dirname(path.dirname(file)), temp, "inside a folder of its own under RUNNER_TEMP");
 	const opened = fs.openSync(file, "r");
 	eq(fs.fstatSync(opened).mode & 0o777, 0o600, "readable by its owner only");
-	eq(fs.readFileSync(opened, "utf8"), result.outputs.commits, "the file holds the commits");
+	eq(
+		JSON.parse(fs.readFileSync(opened, "utf8")).map((c) => c.subject),
+		["fix: last", "feat: something"],
+		"the file holds the commits"
+	);
 	fs.closeSync(opened);
 	eq(range(work).outputs["commits-file"] !== file, true, "a second run gets another folder");
 

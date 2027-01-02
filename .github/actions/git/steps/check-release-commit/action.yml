@@ -44,11 +44,8 @@ outputs:
   deps-only:
     description: "'true' when every change in the range is a devDependencies-only package.json edit, a lockfile, or CI configuration (nothing a consumer installs or runs), and no explicit release: commit is present. Tooling holds such release PRs instead of offering them as releases."
     value: ${{ steps.check.outputs.deps-only }}
-  commits:
-    description: "JSON array of categorized commits"
-    value: ${{ steps.commit-range.outputs.commits }}
   commits-file:
-    description: "Path to JSON file containing the commits array (preferred over commits to avoid env-var size limits)"
+    description: "Path to a JSON file with the categorized commits"
     value: ${{ steps.commit-range.outputs.commits-file }}
 
 runs:

@@ -392,10 +392,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 		`has-commits=${finalHasCommits}`,
 		`base-ref=${baseRef}`,
 		`commit-count=${finalCommitCount}`,
-		// File path to the commits JSON (preferred over inline JSON to avoid env-var size limits)
-		`commits-file=${commitsFilePath}`,
-		// Single JSON array of all commits with categorization (kept for backward compat)
-		`commits=${JSON.stringify(categorizedCommits)}`
+		`commits-file=${commitsFilePath}`
 	];
 
 	outputs.forEach((output) => {

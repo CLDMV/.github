@@ -46,11 +46,8 @@ outputs:
   commit-count:
     description: "Number of commits in the range"
     value: ${{ steps.range.outputs.commit-count }}
-  commits:
-    description: "JSON array of commits with categorization metadata (hash, subject, author, date, category, type, scope, isBreaking)"
-    value: ${{ steps.range.outputs.commits }}
   commits-file:
-    description: "Path to JSON file containing the commits array (preferred over commits to avoid env-var size limits)"
+    description: "Path to a JSON file with the commits and their categorization (hash, subject, body, author, email, date, category, type, scope, isBreaking)"
     value: ${{ steps.range.outputs.commits-file }}
 
 runs:
