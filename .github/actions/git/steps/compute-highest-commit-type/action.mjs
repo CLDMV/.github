@@ -19,7 +19,8 @@ import { getInput, setOutputs } from "../../../common/common/core.mjs";
 export const TYPE_PRIORITY = ["feat", "fix", "perf", "revert", "refactor", "build", "ci", "deps", "chore", "test", "docs", "style"];
 
 /**
- * Map a (type, isBreaking) pair to an implied semver bump.
+ * Map a (type, isBreaking) pair to an implied semver bump. "none" means the
+ * type alone gives no reason for a release.
  *
  * @public
  * @param {string} type - Conventional type (e.g. "feat", "fix"). Empty string
@@ -29,7 +30,7 @@ export const TYPE_PRIORITY = ["feat", "fix", "perf", "revert", "refactor", "buil
  */
 export function bumpFor(type, isBreaking) {
 	if (isBreaking) return "major";
-	if (type === "feat") return "minor";
+	if (type === "feat" || type === "feature") return "minor";
 	if (type === "fix" || type === "perf" || type === "revert") return "patch";
 	return "none";
 }

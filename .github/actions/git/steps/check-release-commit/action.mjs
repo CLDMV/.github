@@ -14,6 +14,8 @@
 import { appendFileSync, readFileSync } from "fs";
 import { runFile } from "../../../common/common/core.mjs";
 import { classifyRange } from "./deps-only.mjs";
+import { bumpFor } from "../compute-highest-commit-type/action.mjs";
+import { CONVENTIONAL_TYPES } from "../../../common/steps/commit-subjects/action.mjs";
 
 // Get inputs from environment.
 // COMMITS_FILE is preferred over COMMITS to avoid shell "Argument list too long" errors
@@ -177,6 +179,20 @@ function explicitVersionError(explicitVersion, baseVersion) {
 	return `release: v${explicitVersion} is not above the released version ${baseVersion}; use a higher version or drop the release commit`;
 }
 
+/** The type a guessed category stands for. */
+const CATEGORY_TYPES = { feature: "feat", fix: "fix" };
+
+/**
+ * The bump one commit asks for. A commit without one of our types counts as the
+ * type its guessed category stands for.
+ * @param {{type?: string|null, category?: string, isBreaking?: boolean}} commit
+ * @returns {"major"|"minor"|"patch"|"none"}
+ */
+function commitBump(commit) {
+	const type = CONVENTIONAL_TYPES.includes(commit.type) ? commit.type : CATEGORY_TYPES[commit.category];
+	return bumpFor(type, commit.isBreaking || commit.category === "breaking");
+}
+
 /**
  * Analyze commits for version bump type
  * This calculates the HIGHEST version bump needed across all commits
@@ -210,10 +226,10 @@ function analyzeVersionBump(commits, { lastSubject = null } = {}) {
 		return !/^release(\([^)]*\))?!?:/.test(subject) && commit.category !== "merge";
 	});
 
-	// Check for breaking changes (HIGHEST priority - major bump)
-	const hasBreaking = nonReleaseCommits.some((commit) => commit.category === "breaking" || commit.isBreaking);
+	const bumps = nonReleaseCommits.map(commitBump);
 
-	if (hasBreaking) {
+	// Check for breaking changes (HIGHEST priority - major bump)
+	if (bumps.includes("major")) {
 		return {
 			versionBump: "major",
 			hasBreaking: true,
@@ -259,12 +275,7 @@ function analyzeVersionBump(commits, { lastSubject = null } = {}) {
 	}
 
 	// Check for features (SECOND priority - minor bump)
-	// Check both category (set by get-commit-range) and raw type as a fallback for feat/feature.
-	const hasFeatures = nonReleaseCommits.some(
-		(commit) => commit.category === "feature" || commit.type === "feat" || commit.type === "feature"
-	);
-
-	if (hasFeatures) {
+	if (bumps.includes("minor")) {
 		return {
 			versionBump: "minor",
 			hasBreaking: false,
@@ -272,29 +283,11 @@ function analyzeVersionBump(commits, { lastSubject = null } = {}) {
 		};
 	}
 
-	// Check for fixes, performance improvements, or reverts (THIRD priority - patch bump)
-	const hasFixes = nonReleaseCommits.some((commit) => commit.category === "fix");
-	const hasPerf = nonReleaseCommits.some((commit) => commit.type === "perf");
-	const hasRevert = nonReleaseCommits.some((commit) => commit.type === "revert");
-
-	if (hasFixes || hasPerf || hasRevert) {
-		const reasons = [];
-		if (hasFixes) reasons.push("bug fixes");
-		if (hasPerf) reasons.push("performance improvements");
-		if (hasRevert) reasons.push("reverts");
-
-		return {
-			versionBump: "patch",
-			hasBreaking: false,
-			reason: reasons.join(", ") + " detected"
-		};
-	}
-
-	// Default to patch for any other changes
+	// Every commit on next ships, so a release is at least a patch.
 	return {
 		versionBump: "patch",
 		hasBreaking: false,
-		reason: "Other changes detected"
+		reason: bumps.includes("patch") ? "Bug fixes, performance improvements or reverts detected" : "Other changes detected"
 	};
 }
 
@@ -341,7 +334,7 @@ function cleanSuffix(s) {
  *   2. Otherwise, pick the OLDEST commit matching the calculated bump:
  *        major → oldest breaking commit
  *        minor → oldest feat
- *        patch → oldest fix
+ *        patch → oldest fix, perf or revert
  *      "Oldest" = the commit that originally triggered the PR. Newer follow-up
  *      commits don't push the suffix around — readers expect the title to stay
  *      pinned to what the PR is fundamentally about.
@@ -364,14 +357,7 @@ function computeTitleSuffix(releaseAnalysis, actionableCommits, versionAnalysis)
 	}
 
 	const bump = versionAnalysis.versionBump;
-	let firstMatch;
-	if (bump === "major") {
-		firstMatch = actionableCommits.findLast((c) => c.isBreaking || c.category === "breaking");
-	} else if (bump === "minor") {
-		firstMatch = actionableCommits.findLast((c) => c.category === "feature");
-	} else if (bump === "patch") {
-		firstMatch = actionableCommits.findLast((c) => c.category === "fix");
-	}
+	let firstMatch = actionableCommits.findLast((c) => commitBump(c) === bump);
 	if (!firstMatch && actionableCommits.length > 0) firstMatch = actionableCommits[actionableCommits.length - 1];
 	if (!firstMatch) return "";
 
@@ -389,7 +375,7 @@ const TITLE_CANDIDATES_MAX_BYTES = 60000;
  *
  * Each commit contributes its subject with the conventional prefix stripped,
  * and with any leading version stripped too (the explicit `release:` form).
- * Commits that can drive the suffix (explicit release, breaking, feat, fix)
+ * Commits that can drive the suffix (explicit release, breaking, feat, fix, perf, revert)
  * come first, then the oldest commit (the fallback), then the rest, so the
  * byte cap only ever drops commits that could not have produced the title.
  *
@@ -399,12 +385,7 @@ const TITLE_CANDIDATES_MAX_BYTES = 60000;
  */
 function titleSuffixCandidates(commits, maxBytes = TITLE_CANDIDATES_MAX_BYTES) {
 	const list = commits || [];
-	const drives = (c) =>
-		/^release(\([^)]*\))?!?:/i.test(c.subject || "") ||
-		c.isBreaking ||
-		c.category === "breaking" ||
-		c.category === "feature" ||
-		c.category === "fix";
+	const drives = (c) => /^release(\([^)]*\))?!?:/i.test(c.subject || "") || commitBump(c) !== "none";
 	const ordered = [...list.filter(drives), ...list.slice(-1), ...list];
 	const out = [];
 	const seen = new Set();

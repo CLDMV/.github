@@ -110,7 +110,7 @@ hotfixes ───────────────────────�
 
 #### Setting the version with a `release:` commit
 
-The version normally comes from the commits: a breaking commit makes a major, a `feat` a minor, anything else a patch. To set it by hand, make the **last** commit on `next` (or `hotfixes`) a plain release commit:
+The version normally comes from the commits: a breaking commit makes a major, `feat` or `feature` a minor, and every other type (`fix`, `perf`, `revert`, `deps`, `build`, `refactor`, `test`, `docs`, `chore`, `ci`, `style`) a patch. To set it by hand, make the **last** commit on `next` (or `hotfixes`) a plain release commit:
 
 ```text
 release: v1.1.2
