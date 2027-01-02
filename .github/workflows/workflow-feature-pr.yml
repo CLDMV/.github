@@ -20,7 +20,9 @@
 # Same format the v4 release-PR machinery generates (Breaking Changes / Features
 # / Bug Fixes / Other Changes / Contributors), via the shared get-commit-range +
 # generate-comprehensive-changelog actions. Bot pushes and `chore: bump version`
-# head commits are skipped automatically.
+# head commits are skipped automatically, and so is a branch that is gone or
+# that a PR of ours into the same base already merged, at the pushed commit or
+# at the one the branch is on by now.
 #
 # This owns the job logic so callers stay thin — the `push` trigger and its
 # branch-prefix list live in the CALLER (GitHub requires the trigger local, and
@@ -143,6 +145,22 @@ jobs:
                   BOT_APP_CLIENT_ID: ${{ secrets.BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
+            # This repo's own scripts, from the commit this workflow runs from: a
+            # new action can't be referenced at @v4 yet
+            # (docs/conventions/new-internal-actions.md).
+            - name: Check out the lookup script
+              if: steps.target.outputs.target != ''
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: .cldmv-own
+                  sparse-checkout: .github/actions
+                  persist-credentials: false
+
+            # The full checkout below cleans the workspace, script folder
+            # included, so the lookup runs before it. The lookup only considers
+            # our own branches.
             - name: Check for existing PR
               id: existing
               if: steps.target.outputs.target != ''
@@ -151,25 +169,17 @@ jobs:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   HEAD_BRANCH: ${{ steps.target.outputs.branch }}
                   BASE_BRANCH: ${{ steps.target.outputs.target }}
-              run: |
-                  pr=$(gh pr list --repo "$GITHUB_REPOSITORY" \
-                       --head "$HEAD_BRANCH" \
-                       --base "$BASE_BRANCH" \
-                       --state open \
-                       --json number --jq '.[0].number // ""')
-                  echo "number=$pr" >> "$GITHUB_OUTPUT"
-                  if [ -n "$pr" ]; then
-                      echo "::notice::Existing PR #$pr will be refreshed."
-                  fi
+                  HEAD_SHA: ${{ github.sha }}
+              run: node .cldmv-own/.github/actions/github/steps/find-own-pull/action.mjs
 
             - name: Checkout (full history for git log)
-              if: steps.target.outputs.target != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.done != 'true'
               uses: CLDMV/.github/.github/actions/common/steps/checkout-code@v4
               with:
                   fetch-depth: 0
 
             - name: Fetch target branch ref
-              if: steps.target.outputs.target != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.done != 'true'
               shell: bash
               env:
                   BASE_BRANCH: ${{ steps.target.outputs.target }}
@@ -179,7 +189,7 @@ jobs:
 
             - name: Get categorized commits (base..head)
               id: commits
-              if: steps.target.outputs.target != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.done != 'true'
               uses: CLDMV/.github/.github/actions/git/steps/get-commit-range@v4
               with:
                   base-ref: origin/${{ steps.target.outputs.target }}
@@ -187,7 +197,7 @@ jobs:
 
             - name: Detect feature commits in range
               id: feat
-              if: steps.target.outputs.target != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.done != 'true'
               shell: bash
               env:
                   COMMITS_FILE: ${{ steps.commits.outputs.commits-file }}
@@ -207,7 +217,7 @@ jobs:
 
             - name: Generate categorized changelog body
               id: changelog
-              if: steps.target.outputs.target != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.done != 'true'
               uses: CLDMV/.github/.github/actions/git/steps/generate-comprehensive-changelog@v4
               with:
                   commits-file: ${{ steps.commits.outputs.commits-file }}
@@ -218,7 +228,7 @@ jobs:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
             - name: Save body to file
-              if: steps.target.outputs.target != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.done != 'true'
               shell: bash
               env:
                   # The changelog action wrote the body to a file in
@@ -245,7 +255,7 @@ jobs:
                   fi
 
             - name: Create PR (first push)
-              if: steps.target.outputs.target != '' && steps.existing.outputs.number == ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.open == '' && steps.existing.outputs.done != 'true'
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -284,11 +294,11 @@ jobs:
                   } >> "$GITHUB_STEP_SUMMARY"
 
             - name: Refresh existing PR body
-              if: steps.target.outputs.target != '' && steps.existing.outputs.number != ''
+              if: steps.target.outputs.target != '' && steps.existing.outputs.open != ''
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
-                  PR_NUMBER: ${{ steps.existing.outputs.number }}
+                  PR_NUMBER: ${{ steps.existing.outputs.open }}
                   FLOW_LABEL: ${{ steps.target.outputs.flow_label }}
                   HAS_FEATURE: ${{ steps.feat.outputs.has_feature }}
               run: |

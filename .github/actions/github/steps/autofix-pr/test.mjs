@@ -48,7 +48,7 @@ async function withStub(routes, fn) {
 		calls.push({ method: opts.method || "GET", path, body: opts.body ? JSON.parse(opts.body) : null });
 		for (const [key, res] of Object.entries(routes)) {
 			const [method, prefix] = key.split(" ");
-			if (opts.method === method && path.startsWith(prefix)) {
+			if ((opts.method || "GET") === method && path.startsWith(prefix)) {
 				const status = res.status || 200;
 				// A 204 has no body by definition; the Response constructor
 				// rejects a body alongside it.
@@ -89,7 +89,10 @@ const BASE = { state: "dirty", integrationBranch: "next", token: TOKEN, reposito
 
 // 2. dirty, PR already open → nothing written.
 {
-	const { result, calls } = await withStub({ "GET /pulls": { body: [{ number: 7 }] } }, () => run(BASE));
+	const { result, calls } = await withStub(
+		{ "GET /pulls": { body: [{ number: 7, head: { ref: "style/autofix", repo: { full_name: "o/r" } }, base: { ref: "next" } }] } },
+		() => run(BASE)
+	);
 	ok("dirty + existing: no new PR", result.action === "none" && result.prNumber === 7);
 	ok("dirty + existing: no write call", !calls.some((c) => c.method === "POST" || c.method === "PATCH" || c.method === "DELETE"));
 }
@@ -97,7 +100,11 @@ const BASE = { state: "dirty", integrationBranch: "next", token: TOKEN, reposito
 // 3. clean, PR open → closed and the branch deleted.
 {
 	const { result, calls } = await withStub(
-		{ "GET /pulls": { body: [{ number: 7 }] }, "PATCH /pulls/7": { body: {} }, "DELETE /git/refs": { status: 204, body: null } },
+		{
+			"GET /pulls": { body: [{ number: 7, head: { ref: "style/autofix", repo: { full_name: "o/r" } }, base: { ref: "next" } }] },
+			"PATCH /pulls/7": { body: {} },
+			"DELETE /git/refs": { status: 204, body: null }
+		},
 		() => run({ ...BASE, state: "clean" })
 	);
 	ok("clean + existing: closes the PR and deletes the branch", result.action === "close");

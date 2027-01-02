@@ -30,6 +30,8 @@ for (const [what, facts] of [
 	eq(isOwnReleasePr({ ...release, ...facts }), false, what);
 }
 eq(isOwnReleasePr(undefined), false, "no branch facts");
+eq(isOwnReleasePr({ ...release, headRepo: release.baseRepo.toUpperCase() }), true, "repo names compare without regard to case");
+eq(isOwnReleasePr({ ...release, head: "rc" }, { heads: ["rc"], bases: [release.base] }), true, "other release branches can be given");
 
 if (failures) {
 	console.error(`\n${failures} test(s) failed.`);

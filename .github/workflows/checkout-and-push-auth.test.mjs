@@ -98,6 +98,11 @@ function stepPersist(step) {
 // acceptable. An entry that stops matching fails the run.
 const REPEATED_CHECKOUT_ALLOWLIST = [
 	{
+		match: /^workflow-(feature-pr\.yml:open-pr|(next|hotfixes)-release\.yml:plan)$/,
+		reason:
+			"besides the caller's repository, checks this repo's scripts out into .cldmv-own to run the pull-request lookup (a sparse checkout with no stored credential)"
+	},
+	{
 		match: /^reusable-publishing\.yml:publish-npm$/,
 		reason:
 			"the npm publish composite (npm/jobs/publish-npm) checks out the workspace itself; collapsing it with the job-level checkout that feeds version and config detection means reworking that composite"
