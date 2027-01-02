@@ -595,9 +595,10 @@ function extractPullRequestNumber(text) {
  * @param {number|null} pullNumber - Pull request number.
  * @param {string} token - GitHub API token.
  * @param {string} repository - Repository in owner/repo format.
+ * @param {{name?: string, email?: string}} [knownBot] - Caller's signing-bot identity, excluded.
  * @returns {Promise<Set<string>>} Set of @mention strings.
  */
-async function getContributorMentionsFromPullRequest(pullNumber, token, repository) {
+async function getContributorMentionsFromPullRequest(pullNumber, token, repository, knownBot) {
 	const mentions = new Set();
 
 	if (!pullNumber || !token || !repository) {
@@ -619,7 +620,7 @@ async function getContributorMentionsFromPullRequest(pullNumber, token, reposito
 
 			for (const prCommit of prCommits) {
 				const login = prCommit?.author?.login;
-				if (!login) {
+				if (!login || isBotAuthor(prCommit.commit?.author?.name, prCommit.commit?.author?.email, knownBot)) {
 					continue;
 				}
 
@@ -765,14 +766,16 @@ function getExistingDetailsMentionsFromCommits(commits) {
  * Convert co-author commit trailers into GitHub @mentions.
  * @param {Array} commits - Commit objects.
  * @param {string} token - GitHub token for optional user lookup.
+ * @param {{name?: string, email?: string}} [knownBot] - Caller's signing-bot identity, excluded.
  * @returns {Promise<Set<string>>} Set of @mention strings.
  */
-async function getCoAuthorMentionsFromCommits(commits, token) {
+async function getCoAuthorMentionsFromCommits(commits, token, knownBot) {
 	const mentions = new Set();
 
 	for (const commit of commits) {
 		const coAuthors = extractCoAuthorIdentitiesFromBody(commit?.body || "");
 		for (const coAuthor of coAuthors) {
+			if (isBotAuthor(coAuthor.author, coAuthor.email, knownBot)) continue;
 			const linkedAuthor = await convertAuthorToGitHubLink(coAuthor.author, coAuthor.email, token);
 			const mention = toGitHubMention(linkedAuthor, coAuthor.author);
 
@@ -815,13 +818,13 @@ async function buildContributorMentionsDetails(commits, token, enablePullRequest
 	}
 	const uniqueMentions = new Set();
 	let prMentions = new Set();
-	const coAuthorMentions = await getCoAuthorMentionsFromCommits(commits, token);
+	const coAuthorMentions = await getCoAuthorMentionsFromCommits(commits, token, knownBot);
 	const existingDetailsMentions = getExistingDetailsMentionsFromCommits(commits);
 
 	if (enablePullRequestLookup) {
 		const releaseCommitWithPr = commits.find((commit) => commit?.subject && /\(#\d+\)/.test(commit.subject));
 		const pullNumber = releaseCommitWithPr ? extractPullRequestNumber(releaseCommitWithPr.subject) : null;
-		prMentions = await getContributorMentionsFromPullRequest(pullNumber, token, GITHUB_REPOSITORY);
+		prMentions = await getContributorMentionsFromPullRequest(pullNumber, token, GITHUB_REPOSITORY, knownBot);
 	}
 
 	for (const mention of prMentions) {
@@ -1538,6 +1541,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	async function main() {
 		let commits = null;
 		let commitRange = null;
+
+		if (!KNOWN_BOT) {
+			console.log("::notice::Commits by a signing bot may be listed as a contributor because bot-name isn't set.");
+		}
 
 		// Try to parse commits from input
 		if (COMMITS_INPUT) {
