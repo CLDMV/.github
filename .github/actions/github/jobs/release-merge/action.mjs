@@ -20,6 +20,7 @@
  */
 
 import { getInput, appendSummary, setOutputs } from "../../../common/common/core.mjs";
+import { isOwnReleasePr } from "../../../common/utilities/release-pr.mjs";
 import { api } from "../../api/_api/core.mjs";
 import { listOwnPulls } from "../../utilities/own-pulls.mjs";
 import { releaseTitleVersion, repinBranchLinks } from "../../utilities/release-notes.mjs";
@@ -37,15 +38,18 @@ function csvSet(input, fallback) {
 
 /**
  * Whether a PR is THE release PR: an integration branch (`next`/`hotfixes`)
- * merging into a release base branch (`master`/`main`).
+ * merging into a release base branch (`master`/`main`). With `repository`, the
+ * head must also be in that repo.
  * @param {object} pr - PR object (needs head.ref / base.ref).
- * @param {{integrationBranches: Set<string>, releaseBaseBranches: Set<string>}} opts
+ * @param {{integrationBranches: Set<string>, releaseBaseBranches: Set<string>, repository?: string}} opts
  * @returns {boolean}
  */
-export function isReleasePr(pr, { integrationBranches, releaseBaseBranches }) {
-	const head = pr?.head?.ref;
-	const base = pr?.base?.ref;
-	return !!head && !!base && integrationBranches.has(head) && releaseBaseBranches.has(base);
+export function isReleasePr(pr, { integrationBranches, releaseBaseBranches, repository }) {
+	const headRepo = repository && pr?.head?.repo?.full_name;
+	return isOwnReleasePr(
+		{ head: pr?.head?.ref, headRepo, base: pr?.base?.ref, baseRepo: repository },
+		{ heads: [...integrationBranches], bases: [...releaseBaseBranches] }
+	);
 }
 
 /**
@@ -309,7 +313,7 @@ async function main() {
 	// current title/body (for the commit message), head SHA, and merge state.
 	const pr = await api("GET", `/pulls/${prNumber}`, null, { token, owner, repo });
 
-	if (!isReleasePr(pr, { integrationBranches, releaseBaseBranches })) {
+	if (!isReleasePr(pr, { integrationBranches, releaseBaseBranches, repository: `${owner}/${repo}` })) {
 		console.log(`ℹ️ PR #${prNumber} (${pr.head?.ref} → ${pr.base?.ref}) is not a release PR; skipping.`);
 		setOutputs({ merged: "false", "pr-number": String(prNumber) });
 		return;

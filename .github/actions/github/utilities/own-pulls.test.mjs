@@ -66,6 +66,19 @@ eq(
 	"the newest closed, unmerged PR of ours is the one to reopen"
 );
 
+console.log("\na later push merged while the run was waiting:");
+{
+	const later = (state) => {
+		const { outputs } = find(state);
+		return [outputs.open, outputs.merged, outputs.done];
+	};
+	const mergedLater = pull(3, { ...merged, sha: OTHER });
+	eq(later({ pulls: [mergedLater], tip: OTHER }), ["", "3", "true"], "merged at the commit the branch is on now");
+	eq(later({ pulls: [mergedLater], tip: null }), ["", "", "true"], "the branch is gone");
+	eq(later({ pulls: [mergedLater], tip: "3".repeat(40) }), ["", "", "false"], "the branch has moved on since the merge");
+	eq(later({ pulls: [pull(4)], tip: null }), ["4", "", "false"], "an open PR keeps the run going");
+}
+
 console.log("\nthe request:");
 {
 	const { calls } = find({ pulls: [] }, { HEAD_BRANCH: "fix/a&b#c" });

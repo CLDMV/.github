@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @fileoverview The actions that look up a pull request by head branch, run
- * against a fake GitHub that also lists a fork's PR with the same branch name.
+ * against a fake GitHub.
  * Run: `node own-pulls.callers.test.mjs`.
  */
 
@@ -19,7 +19,7 @@ const eq = (actual, expected, label) => {
 };
 const script = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const writes = (calls) => calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`);
-const fork = { from: "someone/example" };
+const other = { from: "someone/example" };
 
 console.log("api/pull-requests:");
 {
@@ -39,13 +39,13 @@ console.log("api/pull-requests:");
 		sim.end();
 		return out;
 	};
-	eq(run([pull(2, { ...release, ...fork })]), ["999", ["POST /pulls"]], "with none of ours, one is created");
-	eq(run([pull(2, { ...release, ...fork }), pull(1, release)]), ["1", ["PATCH /pulls/1"]], "ours is the one updated");
+	eq(run([pull(2, { ...release, ...other })]), ["999", ["POST /pulls"]], "with none of ours, one is created");
+	eq(run([pull(2, { ...release, ...other }), pull(1, release)]), ["1", ["PATCH /pulls/1"]], "ours is the one updated");
 }
 
 console.log("\ncheck-release-changelog:");
 {
-	const sim = fake({ pulls: [pull(2, { head: "next", base: "master", title: "release: v9.9.9", ...fork })] });
+	const sim = fake({ pulls: [pull(2, { head: "next", base: "master", title: "release: v9.9.9", ...other })] });
 	const res = sim.node(script("../steps/check-release-changelog/action.mjs"), {
 		INPUT_BRANCH: "next",
 		INPUT_BASE: "master",
@@ -77,8 +77,8 @@ console.log("\npending-release-reminder:");
 		return out;
 	};
 	const release = { head: "next", base: "master" };
-	eq(run([pull(2, { ...release, ...fork })]), ["0", []], "with none of ours, no reminder");
-	eq(run([pull(2, { ...release, ...fork }), pull(1, release)]), ["1", ["POST /issues", "POST /issues/1/comments"]], "ours gets it");
+	eq(run([pull(2, { ...release, ...other })]), ["0", []], "with none of ours, no reminder");
+	eq(run([pull(2, { ...release, ...other }), pull(1, release)]), ["1", ["POST /issues", "POST /issues/1/comments"]], "ours gets it");
 }
 
 console.log("\nrelease-merge, finding the release PR:");
@@ -94,12 +94,19 @@ console.log("\nrelease-merge, finding the release PR:");
 		return res.outputs["pr-number"];
 	};
 	const release = { head: "next", base: "master" };
-	const theirs = pull(9, { ...release, ...fork });
+	const unrelated = pull(9, { ...release, ...other });
 	const head = { INPUT_HEAD_BRANCH: "next" };
-	eq(resolved([theirs], head), "", "by head branch: with none of ours, nothing is picked");
-	eq(resolved([theirs, pull(1, release)], head), "1", "by head branch: ours is picked");
-	eq(resolved([theirs]), "", "by scan: with none of ours, nothing is picked");
-	eq(resolved([theirs, pull(1, release)]), "1", "by scan: ours is picked");
+	eq(resolved([unrelated], { INPUT_PR_NUMBER: "9", INPUT_REQUIRE_APPROVAL: "false" }), "9", "by number: the number is reported");
+	{
+		const sim = fake({ pulls: [unrelated] });
+		const res = sim.node(script("../jobs/release-merge/action.mjs"), { INPUT_GITHUB_TOKEN: "tok", INPUT_PR_NUMBER: "9" });
+		eq([/not a release PR/.test(res.log), writes(sim.calls())], [true, []], "by number: a PR that isn't ours is not a release PR");
+		sim.end();
+	}
+	eq(resolved([unrelated], head), "", "by head branch: with none of ours, nothing is picked");
+	eq(resolved([unrelated, pull(1, release)], head), "1", "by head branch: ours is picked");
+	eq(resolved([unrelated]), "", "by scan: with none of ours, nothing is picked");
+	eq(resolved([unrelated, pull(1, release)]), "1", "by scan: ours is picked");
 	eq(resolved([pull(4, { head: "hotfixes", base: "master" }), pull(1, release)]), "4", "by scan: the newest of ours comes first");
 	eq(resolved([pull(1, release), pull(4, { head: "next", base: "main" })]), "1", "by scan: master comes before main");
 }

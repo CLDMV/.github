@@ -5,10 +5,19 @@
  * @module @cldmv/.github.github.utilities.own-pulls
  */
 
-import { paginate } from "../api/_api/core.mjs";
+import { sameRepo } from "../../common/utilities/release-pr.mjs";
+import { api, paginate } from "../api/_api/core.mjs";
 
 const PER_PAGE = 100;
 const MAX_PAGES = 50;
+
+/**
+ * Whether a pull request's head is in `repository` (`owner/repo`).
+ * @public
+ */
+export function isOwnPull(pull, repository) {
+	return Boolean(pull?.head?.repo) && sameRepo(pull.head.repo.full_name, repository);
+}
 
 /**
  * Every pull request of ours with this head branch, newest first.
@@ -29,10 +38,7 @@ export async function listOwnPulls({ token, owner, repo }, { head, base = "", st
 	const ctx = { token, owner, repo, perPage: PER_PAGE, maxPages: MAX_PAGES, rateLimitFloor: 0 };
 	const { items } = await paginate(`/pulls?${query}`, ctx);
 	if (items.length >= PER_PAGE * MAX_PAGES) throw new Error(`The pull requests with head ${head} were cut short at ${items.length}`);
-	const ours = `${owner}/${repo}`.toLowerCase();
-	return items.filter(
-		(pull) => pull.head?.repo?.full_name?.toLowerCase() === ours && pull.head.ref === head && (!base || pull.base?.ref === base)
-	);
+	return items.filter((pull) => isOwnPull(pull, `${owner}/${repo}`) && pull.head.ref === head && (!base || pull.base?.ref === base));
 }
 
 /**
@@ -44,15 +50,29 @@ export async function findOpenPull(ctx, { head, base = "" }) {
 }
 
 /**
+ * The commit a branch of ours is on now, or null when the branch is gone.
+ * @public
+ */
+export async function branchTip(ctx, branch) {
+	try {
+		const ref = await api("GET", `/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, null, ctx);
+		return ref?.object?.sha || "";
+	} catch (error) {
+		if (error.status === 404) return null;
+		throw error;
+	}
+}
+
+/**
  * Our closed pull requests from `head` (into `base`).
  * @public
  * @returns {Promise<{merged: object|null, unmerged: object|null}>} `merged` is
- *   the one merged with exactly `sha` as its head; `unmerged` is the newest one
+ *   the one merged with exactly one of `shas` as its head; `unmerged` is the newest one
  *   closed without merging.
  */
-export async function findClosedPulls(ctx, { head, base = "", sha = "" }) {
+export async function findClosedPulls(ctx, { head, base = "", shas = [] }) {
 	const closed = await listOwnPulls(ctx, { head, base, state: "closed" });
-	const merged = closed.find((pull) => pull.merged_at && sha && pull.head.sha === sha) || null;
+	const merged = closed.find((pull) => pull.merged_at && shas.includes(pull.head.sha)) || null;
 	const unmerged = closed.filter((pull) => !pull.merged_at).sort((a, b) => b.number - a.number)[0] || null;
 	return { merged, unmerged };
 }

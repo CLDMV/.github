@@ -1,6 +1,7 @@
 /**
  * Test preload: a fake GitHub for the pull-request lookups. Used with
- * `node --import`. FAKE_GITHUB names a JSON file { pulls, fail, reviews };
+ * `node --import`. FAKE_GITHUB names a JSON file { pulls, tip, fail }, with
+ * `tip` the commit every branch is on (null: no branch exists);
  * every request is appended to FAKE_CALLS as one JSON line.
  *
  * The list is deliberately looser than GitHub's: `head=owner:branch` matches on
@@ -30,6 +31,9 @@ globalThis.fetch = async (url, init = {}) => {
 			(pull) => pull.state === wanted && (!branch || pull.head.ref === branch) && (!base || pull.base.ref === base)
 		);
 		return json(200, matches.slice(start, start + size));
+	}
+	if (path.startsWith("/git/ref/")) {
+		return state.tip === null ? json(404, { message: "Not Found" }) : json(200, { object: { sha: state.tip || "" } });
 	}
 	const one = /^\/pulls\/(\d+)$/.exec(path);
 	if (one) return json(200, state.pulls.find((pull) => pull.number === Number(one[1])) || {});

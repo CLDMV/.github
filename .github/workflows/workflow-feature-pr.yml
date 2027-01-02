@@ -20,8 +20,9 @@
 # Same format the v4 release-PR machinery generates (Breaking Changes / Features
 # / Bug Fixes / Other Changes / Contributors), via the shared get-commit-range +
 # generate-comprehensive-changelog actions. Bot pushes and `chore: bump version`
-# head commits are skipped automatically, and so is a head commit that a merged
-# PR of ours into the same base already has.
+# head commits are skipped automatically, and so is a branch that is gone or
+# that a PR of ours into the same base already merged, at the pushed commit or
+# at the one the branch is on by now.
 #
 # This owns the job logic so callers stay thin — the `push` trigger and its
 # branch-prefix list live in the CALLER (GitHub requires the trigger local, and

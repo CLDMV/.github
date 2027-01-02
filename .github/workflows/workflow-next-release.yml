@@ -191,12 +191,13 @@ jobs:
               shell: bash
               env:
                   BASE: ${{ steps.base.outputs.default-branch }}
+                  DONE: ${{ steps.lookup.outputs.done }}
                   MERGED: ${{ steps.lookup.outputs.merged }}
               run: |
                   git fetch origin "$BASE" --quiet
                   count=$(git rev-list --count "origin/$BASE..HEAD")
                   echo "📊 commits on next not yet on $BASE: $count"
-                  if [ -n "$MERGED" ]; then
+                  if [ "$DONE" = true ]; then
                       echo "has-changes=false" >> "$GITHUB_OUTPUT"
                       echo "ℹ️ PR #$MERGED already merged this next head — nothing to release."
                   elif [ "$count" -gt 0 ]; then

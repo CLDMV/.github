@@ -86,8 +86,8 @@ if (args[1] === "list") {
  * Run the named steps of a workflow as the runner would, with `.cldmv-own`
  * standing for this repo's checkout. Returns the outputs and what `gh` wrote.
  */
-function runSteps(file, names, { pulls, fail, prepare, outputs = {}, context = {} }) {
-	const sim = fake({ pulls, fail });
+function runSteps(file, names, { pulls, tip, fail, prepare, outputs = {}, context = {} }) {
+	const sim = fake({ pulls, tip, fail });
 	const work = path.join(sim.dir, "work");
 	const bin = path.join(sim.dir, "bin");
 	const ghLog = path.join(sim.dir, "gh.log");
@@ -150,6 +150,8 @@ console.log("feature-pr:");
 	eq([did(done), done.failed], [[], ""], "merged at the pushed commit: no PR is created");
 	eq(/::notice::.*#3\b/.test(done.log), true, "and a notice names it");
 	eq(did(run([pull(3, { state: "closed", merged: true })])), ["create --repo"], "merged at an older commit: created");
+	const older = run([pull(3, { state: "closed", merged: true, sha: "2".repeat(40) })], { tip: "2".repeat(40) });
+	eq([did(older), older.failed], [[], ""], "a later push was merged meanwhile: no PR is created");
 	const broken = run([], { fail: 500 });
 	eq([broken.failed, did(broken)], ["Check for existing PR", []], "a failed lookup stops the job");
 
@@ -187,6 +189,7 @@ for (const [file, branch] of [
 		return git(work, "rev-parse", "HEAD");
 	};
 	const release = { head: branch, base: "master" };
+	const other = { from: "someone/example" };
 	const run = (pulls, extra = {}) =>
 		runSteps(file, names, { pulls, prepare, outputs: { "base": { "default-branch": "master" }, "app-token": { token: "tok" } }, ...extra });
 	const plan = (res) => [res.outputs.detect?.["has-changes"], res.outputs.resolve?.["pr-number"] ?? null];
@@ -210,14 +213,15 @@ for (const [file, branch] of [
 
 	eq(plan(run([])), ["true", ""], "no PR: one will be created");
 	eq(plan(run([pull(1, release)])), ["true", "1"], "our open release PR is refreshed");
-	eq(plan(run([pull(2, { ...release, ...fork })])), ["true", ""], "with none of ours, a release PR is to be created");
-	eq(plan(run([pull(2, { ...release, ...fork }), pull(1, release)])), ["true", "1"], "ours is picked");
+	eq(plan(run([pull(2, { ...release, ...other })])), ["true", ""], "with none of ours, a release PR is to be created");
+	eq(plan(run([pull(2, { ...release, ...other }), pull(1, release)])), ["true", "1"], "ours is picked");
 	eq(plan(runMerged()), ["false", null], "HEAD already merged by a PR of ours: nothing to release");
+	eq(plan(runMerged([pull(4, release)])), ["true", "4"], "an open release PR is still refreshed");
 	eq(plan(run([pull(3, { ...release, state: "closed", merged: true })])), ["true", ""], "an earlier release doesn't count");
 	const broken = run([], { fail: 500 });
 	eq([broken.failed !== "", broken.outputs.resolve?.["pr-number"] ?? null], [true, null], "a failed lookup stops the job");
 
-	const closed = run([pull(5, { ...release, state: "closed" }), pull(8, { ...release, state: "closed", ...fork })]);
+	const closed = run([pull(5, { ...release, state: "closed" }), pull(8, { ...release, state: "closed", ...other })]);
 	if (branch === "next") {
 		eq([plan(closed)[1], closed.gh], ["5", ["reopen 5"]], "our closed, unmerged release PR is reopened");
 	} else {
@@ -259,8 +263,7 @@ console.log("\nlookups by head branch live in own-pulls.mjs:");
 	const MODULE = ".github/actions/github/utilities/own-pulls.mjs";
 	// Still their own query; each entry says why.
 	const ALLOWED = {
-		".github/actions/github/jobs/stale-sweep/action.mjs": "lists every head repo on purpose and hands each one to isOwnReleasePr to judge",
-		".github/actions/github/steps/autofix-pr/action.mjs": "its tests answer the query with records that carry no head"
+		".github/actions/github/jobs/stale-sweep/action.mjs": "lists every head repo on purpose and hands each one to isOwnReleasePr to judge"
 	};
 	/** Whether a file's text asks for pull requests by head branch. */
 	const looksUp = (text) => {
