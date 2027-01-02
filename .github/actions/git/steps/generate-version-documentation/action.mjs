@@ -1,7 +1,8 @@
 /**
  * @fileoverview Create or update VERSION_TAGS.md documenting the current major
- * version tag mappings, committed bot-signed on top of the integration branch
- * tip (next, or hotfixes for a hotfix release) and pushed as a fast-forward.
+ * version tag mappings, committed bot-signed on top of next's tip and pushed as
+ * a fast-forward. Always next, also after a hotfix release: an extra commit on
+ * hotfixes would open another hotfix release and block the branch resets.
  * Never touches the default branch, and never fails the release: every skip
  * path warns and exits 0. Node entrypoint for the
  * generate-version-documentation action.
@@ -13,10 +14,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getInput, gitAuthEnv } from "../../../common/common/core.mjs";
-import { api, parseRepo } from "../../../github/api/_api/core.mjs";
 import { importGpgIfNeeded, configureGitIdentity } from "../../../github/api/_api/gpg.mjs";
 import { isPushableSignature } from "../../../github/steps/redirect-hotfix-pr/action.mjs";
-import { decideTarget, guardTarget, mergedPrHeadRefs } from "./_impl.mjs";
+
+/** The branch the documentation commit goes to, for every release. */
+const TARGET = "next";
 
 /** Compare two version-ish strings the way `sort -V` would. */
 const versionCompare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -90,29 +92,6 @@ function renderVersionTagsDoc() {
 }
 
 /**
- * Decide the target branch from the merged pull requests associated with the
- * release commit. A lookup failure falls back to the default target.
- * @param {object} args
- * @param {string} args.token
- * @param {string} args.owner
- * @param {string} args.repo
- * @param {string} args.sha - The release commit.
- * @returns {Promise<{target: string, reason: string}>}
- */
-async function resolveTarget({ token, owner, repo, sha }) {
-	let prHeadRefs = [];
-	try {
-		const pulls = await api("GET", `/commits/${sha}/pulls`, null, { token, owner, repo });
-		prHeadRefs = mergedPrHeadRefs(pulls);
-	} catch (e) {
-		console.log(
-			`::warning::Could not look up the release pull request (${e.message.split("\n")[0]}) — falling back to the default documentation target`
-		);
-	}
-	return decideTarget({ prHeadRefs });
-}
-
-/**
  * Run the documentation update. Every skip path logs a warning and returns
  * normally — a documentation update never fails the release.
  * @param {object} args
@@ -122,22 +101,10 @@ async function resolveTarget({ token, owner, repo, sha }) {
  * @param {string} args.taggerEmail
  * @param {string} args.gpgPrivateKey
  * @param {string} args.gpgPassphrase
- * @param {string} args.repository - owner/repo.
- * @param {string} args.sha - The release commit the run is on.
  * @param {string} [args.cwd] - The checkout to work in.
  * @returns {Promise<string>} What happened: skipped | committed | noop.
  */
-export async function run({
-	createDocumentation,
-	token,
-	taggerName,
-	taggerEmail,
-	gpgPrivateKey,
-	gpgPassphrase,
-	repository,
-	sha,
-	cwd = process.cwd()
-}) {
+export async function run({ createDocumentation, token, taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, cwd = process.cwd() }) {
 	const skip = (reason) => {
 		console.log(`::warning::Skipping VERSION_TAGS.md documentation: ${reason}`);
 		return "skipped";
@@ -151,12 +118,11 @@ export async function run({
 
 	if (!taggerName || !taggerEmail)
 		return skip("no bot identity is configured — the documentation commit is never made under the runner's identity");
-	const { owner, repo } = parseRepo(repository);
 	const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
 	const authEnv = { ...process.env, ...gitAuthEnv(process.env, serverUrl, token) };
 
 	try {
-		return await work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, sha, cwd, authEnv, skip });
+		return await work({ taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, cwd, authEnv, skip });
 	} catch (e) {
 		// A documentation update never fails the release: an unexpected
 		// failure (a dirty tree, a signing or commit error, anything else)
@@ -166,11 +132,9 @@ export async function run({
 }
 
 /** The actual work, split out so run() can guarantee the never-fail wrap. */
-async function work({ token, owner, repo, taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, sha, cwd, authEnv, skip }) {
-	const { target, reason: targetReason } = await resolveTarget({ token, owner, repo, sha });
-	const guard = guardTarget(target);
-	if (!guard.ok) return skip(guard.reason);
-	console.log(`📌 Documentation target: ${target} (${targetReason})`);
+async function work({ taggerName, taggerEmail, gpgPrivateKey, gpgPassphrase, cwd, authEnv, skip }) {
+	const target = TARGET;
+	console.log(`📌 Documentation target: ${target}`);
 
 	// Fetch the target branch with the credential in the command environment —
 	// never in a URL, an argv or .git/config. Returns a skip result when the
@@ -281,9 +245,7 @@ if (isMain) {
 			taggerName: getInput("tagger-name"),
 			taggerEmail: getInput("tagger-email"),
 			gpgPrivateKey: getInput("gpg_private_key"),
-			gpgPassphrase: getInput("gpg_passphrase"),
-			repository: process.env.GITHUB_REPOSITORY || "",
-			sha: process.env.GITHUB_SHA || ""
+			gpgPassphrase: getInput("gpg_passphrase")
 		});
 		const { setOutputs } = await import("../../../common/common/core.mjs");
 		setOutputs({ result });
