@@ -6,7 +6,9 @@ Shared GitHub Actions workflows for the CLDMV organization.
 
 ### Latest: v4.61.5 (January 2027)
 
-- **Values reach git, npm, tar and gpg exactly as written** — tag names, versions, refs and paths are passed as separate arguments instead of being built into a command line, and the commit list is written to a folder of its own on every run. Nothing changes for callers.
+- **One pull request per branch, and it's the right one** — `feature-pr` no longer touches a fork's pull request with the same branch name, and opens no second one when the branch was merged right after its push.
+- **Grouped Dependabot updates merge on their own** when every package in the group is a patch or minor update. One major, or a version that can't be read, and the pull request waits for a person.
+- **Commit lists of any size are read** — and a run fails when git can't read one, instead of passing as if there was nothing to release. Values also reach git, npm, tar and gpg exactly as written.
 - [View full v4.61.5 Changelog](https://github.com/CLDMV/.github/blob/master/docs/changelogs/v4.61.5.md)
 
 ### Recent Releases
