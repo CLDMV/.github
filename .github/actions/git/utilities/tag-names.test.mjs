@@ -4,7 +4,8 @@
 // throwaway repositories with a local bare origin.
 // Run: node .github/actions/git/utilities/tag-names.test.mjs
 import fs from "node:fs";
-import { checks, repoWithOrigin, runAction, scratch } from "./test-repo.mjs";
+import path from "node:path";
+import { actions, checks, repoWithOrigin, runAction, scratch } from "./test-repo.mjs";
 import { getTagInfo, tagExists } from "./git-utils.mjs";
 import { run as updateTag } from "../../github/api/tag/update/_impl.mjs";
 
@@ -18,7 +19,25 @@ globalThis.fetch = async () => {
 	throw new Error("no network in this test");
 };
 
+/** Argument lists that write an annotated or signed tag without the shared builder. */
+const handBuilt = (source) =>
+	[...source.matchAll(/\[\s*["'`]tag["'`][^\]]*\]/g)]
+		.map((match) => match[0])
+		.filter((list) => /["'`](?:-[asumF]|--(?:annotate|sign|message|file|local-user)\b[^"'`]*)["'`]/.test(list));
+
 try {
+	console.log("one builder for annotated and signed tags:");
+	eq(handBuilt('git(["tag", "-a", "-F", file, tag, sha])').length, 1, "a hand-built list is found");
+	eq(handBuilt('git(["tag", "-f", tag, sha]); gitCommand(["tag", "-d", "--", tag])'), [], "a lightweight tag or delete is not one");
+	for (const file of [
+		"github/api/tag/create/_impl.mjs",
+		"github/api/tag/update/_impl.mjs",
+		"github/steps/fix-orphaned-releases/action.mjs"
+	]) {
+		const source = fs.readFileSync(path.join(actions, file), "utf8");
+		eq([/\bannotatedTagArgs\(\{/.test(source), handBuilt(source)], [true, []], `${file} builds them with annotatedTagArgs`);
+	}
+
 	let index = 0;
 	for (const name of NAMES) {
 		console.log(`tag ${name}:`);
