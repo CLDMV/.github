@@ -156,7 +156,7 @@ A successful run looks like this in the Actions log:
 🎉 Updated 2 floating tags
 ```
 
-With `create_documentation: true`, a `VERSION_TAGS.md` is committed bot-signed to `next` (or `hotfixes` for a hotfix release) with a table of all floating tags. It reaches your default branch with the following release. The documentation step is opt-in (default `false`), and it is skipped with a warning when the target integration branch doesn't exist.
+With `create_documentation: true` in the publish workflow, and no `update-major-version-tags.yml` in the repo, a `VERSION_TAGS.md` is committed bot-signed to `next`, also after a hotfix release, with a table of all floating tags. It reaches your default branch with the next normal release. The documentation step is opt-in (default `false`), and it is skipped with a warning when `next` doesn't exist.
 
 ---
 
