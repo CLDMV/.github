@@ -108,8 +108,14 @@ try {
 			const fixed = runAction("github/steps/fix-orphaned-releases/action.mjs", {
 				root,
 				cwd: work,
-				env: { GITHUB_REPOSITORY: "o/r", INPUT_GITHUB_TOKEN: "t", INPUT_GPG_ENABLED: String(annotate), INPUT_GPG_PRIVATE_KEY: "" },
-				stub: `globalThis.fetch = async () => new Response(${JSON.stringify(JSON.stringify([release]))}, { status: 200 });`
+				env: {
+					GITHUB_REPOSITORY: "o/r",
+					INPUT_GITHUB_TOKEN: "t",
+					INPUT_GPG_ENABLED: String(annotate),
+					INPUT_GPG_PRIVATE_KEY: "",
+					TEST_RELEASES: JSON.stringify([release])
+				},
+				stub: "globalThis.fetch = async () => new Response(process.env.TEST_RELEASES, { status: 200 });"
 			});
 			const ref = `refs/tags/${name}`;
 			let written = [];

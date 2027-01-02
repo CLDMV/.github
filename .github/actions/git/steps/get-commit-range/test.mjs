@@ -128,8 +128,10 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 	const file = result.outputs["commits-file"];
 	eq(path.basename(file), "gh-commits.json", "the commits file keeps its name");
 	eq(path.dirname(path.dirname(file)), temp, "inside a folder of its own under RUNNER_TEMP");
-	eq(fs.statSync(file).mode & 0o777, 0o600, "readable by its owner only");
-	eq(fs.readFileSync(file, "utf8"), result.outputs.commits, "the file holds the commits");
+	const opened = fs.openSync(file, "r");
+	eq(fs.fstatSync(opened).mode & 0o777, 0o600, "readable by its owner only");
+	eq(fs.readFileSync(opened, "utf8"), result.outputs.commits, "the file holds the commits");
+	fs.closeSync(opened);
 	eq(range(work).outputs["commits-file"] !== file, true, "a second run gets another folder");
 
 	console.log("exclude-version:");
