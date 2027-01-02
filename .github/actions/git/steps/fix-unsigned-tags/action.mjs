@@ -165,7 +165,7 @@ async function fixUnsignedTag(tagObj) {
 		}
 
 		// Get the commit this tag points to
-		const commitSha = tagObj.commitSha || gitCommand(`git rev-list -n 1 ${tagName}`, true);
+		const commitSha = tagObj.commitSha || gitCommand(["rev-list", "-n", "1", `refs/tags/${tagName}`], true);
 		if (!commitSha) {
 			console.error(`❌ Could not find commit for tag ${tagName}`);
 			return null;

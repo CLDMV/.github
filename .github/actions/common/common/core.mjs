@@ -13,14 +13,29 @@
  * debugLog('Processing started', { tag: 'v1.0.0' });
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 
-export const sh = (cmd) =>
-	execSync(cmd, { stdio: ["ignore", "pipe", "inherit"], env: process.env })
-		.toString()
-		.trim();
+/**
+ * Run a program with an argument list, without a shell, so every argument
+ * reaches it exactly as given. Throws if the program exits non-zero.
+ * @public
+ * @param {string} file - Program to run (looked up on `PATH`).
+ * @param {string[]} [args=[]] - Its arguments.
+ * @param {object} [options] - Options.
+ * @param {Record<string, string>} [options.env=process.env] - Environment.
+ * @param {import("node:child_process").StdioOptions} [options.stdio] - Defaults to capturing stdout, with stderr on the parent's.
+ * @param {string} [options.cwd] - Working directory.
+ * @returns {string} Trimmed stdout, or "" when stdout is not captured.
+ *
+ * @example
+ * const head = runFile("git", ["rev-parse", "HEAD"]);
+ */
+export function runFile(file, args = [], { env = process.env, stdio = ["ignore", "pipe", "inherit"], cwd } = {}) {
+	const out = execFileSync(file, args, { env, stdio, cwd });
+	return out == null ? "" : out.toString().trim();
+}
 
 /**
  * Refuse a command Windows would cut short. `execSync` hands it to `cmd.exe`

@@ -15,26 +15,27 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { sh, debugLog } from "../../common/common/core.mjs";
+import { runFile, debugLog } from "../../common/common/core.mjs";
 
 /**
  * Execute a git command safely with proper error handling
  * @public
- * @param {string} command - Git command to execute
+ * @param {string[]} args - Arguments for `git`, one per element.
  * @param {boolean} silent - Whether to suppress output on error
  * @returns {string} Command output
  *
  * @example
  * // Execute git command with error handling
- * const tags = gitCommand('git tag -l');
+ * const tags = gitCommand(['tag', '-l']);
  *
  * @example
  * // Silent execution (no error output)
- * const result = gitCommand('git rev-parse HEAD', true);
+ * const result = gitCommand(['rev-parse', 'HEAD'], true);
  */
-export function gitCommand(command, silent = false) {
+export function gitCommand(args, silent = false) {
+	const command = `git ${args.join(" ")}`;
 	try {
-		const result = sh(command);
+		const result = runFile("git", args);
 		debugLog(`Git command executed: ${command}`, { result: result.substring(0, 100) + (result.length > 100 ? "..." : "") });
 		return result;
 	} catch (error) {
@@ -54,6 +55,39 @@ export function gitCommand(command, silent = false) {
 	}
 }
 
+/** Whether a git command exits zero, with its output discarded. */
+function gitSucceeds(args, cwd) {
+	try {
+		runFile("git", args, { cwd, stdio: "ignore" });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Check whether a git ref exists.
+ * @public
+ * @param {string} ref - Fully-qualified ref (e.g. refs/remotes/origin/main).
+ * @returns {boolean} True if the ref resolves.
+ */
+export function refExists(ref) {
+	return gitSucceeds(["show-ref", "--verify", "--quiet", "--", ref]);
+}
+
+/**
+ * Whether `commit` is an ancestor of (or equal to) `ref`. False when git
+ * cannot answer, for example when either one is missing.
+ * @public
+ * @param {string} commit - Commit to look for.
+ * @param {string} ref - Commit, branch or tag to look in.
+ * @param {string} [cwd] - Repository directory (defaults to the current one).
+ * @returns {boolean} True when `commit` is reachable from `ref`.
+ */
+export function isAncestor(commit, ref, cwd = process.cwd()) {
+	return gitSucceeds(["merge-base", "--is-ancestor", "--end-of-options", commit, ref], cwd);
+}
+
 /**
  * Check if a tag exists locally
  * @public
@@ -67,7 +101,7 @@ export function gitCommand(command, silent = false) {
  * }
  */
 export function tagExists(tagName) {
-	const result = gitCommand(`git tag -l ${tagName}`, true);
+	const result = gitCommand(["tag", "-l", "--", tagName], true);
 	return result.trim() === tagName;
 }
 
@@ -109,8 +143,8 @@ export function getTagInfo(tagName, botPatterns = ["CLDMV Bot", "cldmv-bot", "gi
 	}
 
 	try {
-		const objectType = gitCommand(`git cat-file -t ${tagName}`, true);
-		const commit = gitCommand(`git rev-list -n 1 ${tagName}`, true);
+		const objectType = gitCommand(["cat-file", "-t", `refs/tags/${tagName}`], true);
+		const commit = gitCommand(["rev-list", "-n", "1", `refs/tags/${tagName}`], true);
 
 		const info = {
 			name: tagName,
@@ -127,7 +161,7 @@ export function getTagInfo(tagName, botPatterns = ["CLDMV Bot", "cldmv-bot", "gi
 		};
 
 		if (info.isAnnotated) {
-			const tagContent = gitCommand(`git cat-file -p ${tagName}`, true);
+			const tagContent = gitCommand(["cat-file", "-p", `refs/tags/${tagName}`], true);
 			const taggerMatch = tagContent.match(/^tagger (.+) (\d{10,}) ([+-]\d{4})$/m);
 
 			if (taggerMatch) {
@@ -160,7 +194,7 @@ export function getTagInfo(tagName, botPatterns = ["CLDMV Bot", "cldmv-bot", "gi
 			info.message = message.trim();
 		} else {
 			// For lightweight tags, get commit author info
-			const authorInfo = gitCommand(`git log -1 --format="%an <%ae>" ${commit}`, true);
+			const authorInfo = gitCommand(["log", "-1", "--format=%an <%ae>", commit], true);
 			const authorObj = parseNameEmail(authorInfo);
 			info.author = authorObj;
 			info.signerName = authorObj.name;
@@ -230,7 +264,7 @@ export function tagMessageText(message, fallback = "") {
  * @returns {string[]} Arguments for `git` (pass to execFileSync, no shell).
  */
 export function annotatedTagArgs({ tagName, target, messageFile, sign = false, force = true }) {
-	return ["tag", ...(force ? ["-f"] : []), "-a", ...(sign ? ["-s"] : []), "--cleanup=verbatim", "-F", messageFile, tagName, target];
+	return ["tag", ...(force ? ["-f"] : []), "-a", ...(sign ? ["-s"] : []), "--cleanup=verbatim", "-F", messageFile, "--", tagName, target];
 }
 
 /**
@@ -251,8 +285,8 @@ export function annotatedTagArgs({ tagName, target, messageFile, sign = false, f
 export function readTagMessage(tagName, cwd = process.cwd()) {
 	try {
 		const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-		if (git("cat-file", "-t", tagName).trim() !== "tag") return tagName;
-		const raw = git("cat-file", "-p", tagName);
+		if (git("cat-file", "-t", `refs/tags/${tagName}`).trim() !== "tag") return tagName;
+		const raw = git("cat-file", "-p", `refs/tags/${tagName}`);
 		const headerEnd = raw.indexOf("\n\n");
 		if (headerEnd === -1) return tagName;
 		let body = raw.slice(headerEnd + 2);

@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
-import { getInput, setOutput } from "../../../common/common/core.mjs";
+import { getInput, setOutput, runFile } from "../../../common/common/core.mjs";
 import { resolvePackageManager } from "../../utilities/detect-package-manager/resolve.mjs";
 import { enableCorepack } from "../../utilities/corepack/enable.mjs";
 
@@ -46,7 +46,7 @@ try {
 
 	console.log("📋 Package contents:");
 	try {
-		execSync(`tar -tzf "${packageFile}"`, { stdio: "inherit" });
+		runFile("tar", ["-tzf", packageFile], { stdio: "inherit" });
 	} catch {
 		// Listing is best-effort only.
 	}

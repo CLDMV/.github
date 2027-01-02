@@ -7,7 +7,7 @@
 
 import { writeFileSync } from "fs";
 import { execSync } from "node:child_process";
-import { gitCommand, hasTagSignature } from "../../utilities/git-utils.mjs";
+import { gitCommand, hasTagSignature, isAncestor } from "../../utilities/git-utils.mjs";
 import { gitAuthEnv } from "../../../common/common/core.mjs";
 
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
@@ -85,26 +85,25 @@ function getTagMetadata(tag) {
 
 	try {
 		// Get object type
-		metadata.objectType = gitCommand(`git cat-file -t ${tag}`, true);
+		metadata.objectType = gitCommand(["cat-file", "-t", `refs/tags/${tag}`], true);
 
 		// Get commit SHA
-		metadata.commitSha = gitCommand(`git rev-list -n 1 ${tag}`, true);
+		metadata.commitSha = gitCommand(["rev-list", "-n", "1", `refs/tags/${tag}`], true);
 
 		// Get commit date
 		if (metadata.commitSha) {
-			metadata.commitDate = gitCommand(`git log -1 --format=%ct ${metadata.commitSha}`, true);
+			metadata.commitDate = gitCommand(["log", "-1", "--format=%ct", metadata.commitSha], true);
 		}
 
 		// Check if commit is in current branch (orphaned check)
 		if (metadata.commitSha) {
-			const inHistory = gitCommand(`git merge-base --is-ancestor ${metadata.commitSha} HEAD && echo "yes" || echo "no"`, true);
-			metadata.isOrphaned = inHistory === "no";
+			metadata.isOrphaned = !isAncestor(metadata.commitSha, "HEAD");
 		}
 
 		if (metadata.objectType === "tag") {
 			// Annotated tag
 			metadata.isAnnotated = true;
-			const tagContent = gitCommand(`git cat-file -p ${tag}`, true);
+			const tagContent = gitCommand(["cat-file", "-p", `refs/tags/${tag}`], true);
 
 			// Parse tagger info
 			const taggerMatch = tagContent.match(/^tagger (.+) (\d{10,}) ([+-]\d{4})$/m);
@@ -126,7 +125,7 @@ function getTagMetadata(tag) {
 
 			// For lightweight tags, check commit author as "tagger"
 			if (metadata.commitSha) {
-				const authorInfo = gitCommand(`git log -1 --format="%an <%ae>" ${metadata.commitSha}`, true);
+				const authorInfo = gitCommand(["log", "-1", "--format=%an <%ae>", metadata.commitSha], true);
 				metadata.tagger = authorInfo;
 
 				// Check if commit was created by bot
@@ -210,7 +209,7 @@ execSync("git fetch --tags --force", {
 });
 
 // Get all tags
-const allTagsOutput = gitCommand("git tag -l", true);
+const allTagsOutput = gitCommand(["tag", "-l"], true);
 if (!allTagsOutput) {
 	console.log("ℹ️ No tags found in repository");
 	const output = {

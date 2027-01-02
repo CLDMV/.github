@@ -4,15 +4,13 @@
  * @module @cldmv/.github.git.steps.check-version-tags
  */
 
-import { execSync } from "node:child_process";
-import { setOutput } from "../../../common/common/core.mjs";
+import { setOutput, runFile } from "../../../common/common/core.mjs";
 
 try {
 	const sha = process.env.GITHUB_SHA;
 	console.log(`🔍 Checking for version tags pointing to commit ${sha}`);
 
-	const versionTags = execSync(`git tag --points-at ${sha}`, { stdio: ["ignore", "pipe", "inherit"] })
-		.toString()
+	const versionTags = runFile("git", ["tag", "--points-at", sha])
 		.split("\n")
 		.map((tag) => tag.trim())
 		.filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));

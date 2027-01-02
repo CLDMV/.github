@@ -59,11 +59,10 @@ runs:
     - name: Calculate commit range and categorize commits
       id: range
       shell: bash
+      env:
+        HEAD_REF: ${{ inputs.head-ref }}
+        BASE_REF_OVERRIDE: ${{ inputs.base-ref }}
+        EXCLUDE_VERSION: ${{ inputs.exclude-version }}
+        DEBUG: ${{ inputs.debug }}
       run: |
-        export HEAD_REF="${{ inputs.head-ref }}"
-        export BASE_REF_OVERRIDE="${{ inputs.base-ref }}"
-        export EXCLUDE_VERSION="${{ inputs.exclude-version }}"
-        export DEBUG="${{ inputs.debug }}"
-
-        # Run the Node.js script
         node "${{ github.action_path }}/action.mjs"

@@ -358,7 +358,7 @@ function filterMergeCommits(commits, commitRange) {
 		// (sliced to 7 chars). Using `%H` (full 40-char) here would silently
 		// no-op the filter: mergeSet.has(c.hash) is always false when one
 		// side is 40 chars and the other 7.
-		const out = gitCommand(`git log --merges --format=%h ${commitRange}`, true);
+		const out = gitCommand(["log", "--merges", "--format=%h", "--end-of-options", commitRange], true);
 		const mergeSet = new Set(
 			String(out)
 				.split("\n")
@@ -386,7 +386,7 @@ function filterAlreadyAppliedByPatchId(commits, commitRange) {
 	if (!match) return commits;
 	const [, baseRef, headRef] = match;
 	try {
-		const out = gitCommand(`git cherry "${baseRef}" "${headRef}"`, true);
+		const out = gitCommand(["cherry", "--end-of-options", baseRef, headRef], true);
 		const alreadyApplied = new Set();
 		for (const line of String(out).split("\n")) {
 			const m = line.match(/^-\s+([0-9a-f]{7,40})/);
@@ -999,16 +999,14 @@ async function fetchCommitAuthorLogin(sha, token) {
 }
 
 /**
- * Look up GitHub username from email address using GitHub API
- * @param {string} email - Email address to look up
- * @param {string} token - GitHub API token
+ * Look up GitHub username from email address using GitHub API.
+ * The one caller, convertAuthorToGitHubLink, only calls this with a non-empty
+ * email and a token.
+ * @param {string} email - Email address to look up (non-empty)
+ * @param {string} token - GitHub API token (non-empty)
  * @returns {Promise<string|null>} GitHub username or null if not found
  */
 async function lookupGitHubUsernameByEmail(email, token) {
-	if (!email || !token) {
-		return null;
-	}
-
 	try {
 		// Use GitHub search API to find users by email
 		// Note: This only works for public emails or emails in commits
@@ -1117,7 +1115,7 @@ function assertRangeResolvable(range) {
 	const m = range.match(/^(.+?)\.{2,3}(.+)$/);
 	if (!m) return;
 	for (const endpoint of [m[1], m[2]]) {
-		const resolved = gitCommand(`git rev-parse --verify --quiet "${endpoint}^{commit}"`, true);
+		const resolved = gitCommand(["rev-parse", "--verify", "--quiet", "--end-of-options", `${endpoint}^{commit}`], true);
 		if (!resolved) {
 			throw new Error(
 				`Commit range endpoint '${endpoint}' (from range '${range}') is not present in this checkout — ` +
@@ -1241,7 +1239,7 @@ async function generateComprehensiveChangelog(
 		console.log(`📝 No commits in range but single commit message requested - using current commit`);
 
 		try {
-			const currentCommitInfo = gitCommand(`git log -1 --pretty=format:"%s|%b"`, true);
+			const currentCommitInfo = gitCommand(["log", "-1", "--pretty=format:%s|%b"], true);
 			if (currentCommitInfo) {
 				const [subject, body] = currentCommitInfo.split("|");
 				const cleanedBody = stripContributorDetailsSections(stripCoAuthorTrailers(removeDuplicatedLeadingSubject(subject, body)));
@@ -1270,12 +1268,12 @@ async function generateComprehensiveChangelog(
 	if (!commitRange && !commits) {
 		// Try to find the last release tag
 		try {
-			lastTag = gitCommand("git describe --tags --abbrev=0", true);
+			lastTag = gitCommand(["describe", "--tags", "--abbrev=0"], true);
 			console.log(`Last tag: ${lastTag}`);
 			range = `${lastTag}..HEAD`;
 		} catch (_) {
 			console.log("No previous tags found, using initial commit");
-			const initialCommit = gitCommand("git rev-list --max-parents=0 HEAD", true);
+			const initialCommit = gitCommand(["rev-list", "--max-parents=0", "HEAD"], true);
 			range = `${initialCommit}..HEAD`;
 		}
 	} else {

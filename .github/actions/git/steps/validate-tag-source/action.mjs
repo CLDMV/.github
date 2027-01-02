@@ -6,27 +6,8 @@
  */
 
 import { execSync } from "node:child_process";
-import { setOutputs, gitAuthEnv } from "../../../common/common/core.mjs";
-
-/** Check whether a git ref exists. */
-function refExists(ref) {
-	try {
-		execSync(`git show-ref --verify --quiet ${ref}`, { stdio: "ignore" });
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/** Check whether `commit` is an ancestor of (i.e. reachable from) `branch`. */
-function reachableFrom(commit, branch) {
-	try {
-		execSync(`git merge-base --is-ancestor ${commit} ${branch}`, { stdio: "ignore" });
-		return true;
-	} catch {
-		return false;
-	}
-}
+import { setOutputs, gitAuthEnv, runFile } from "../../../common/common/core.mjs";
+import { isAncestor, refExists } from "../../utilities/git-utils.mjs";
 
 try {
 	const ref = process.env.GITHUB_REF || "";
@@ -41,7 +22,7 @@ try {
 	const tagName = ref.slice("refs/tags/".length);
 	console.log(`🏷️ Validating tag: ${tagName}`);
 
-	const tagCommit = execSync(`git rev-list -n 1 "${tagName}"`).toString().trim();
+	const tagCommit = runFile("git", ["rev-list", "-n", "1", `refs/tags/${tagName}`]);
 	console.log(`📍 Tag points to commit: ${tagCommit}`);
 
 	try {
@@ -64,11 +45,11 @@ try {
 	}
 
 	let reachable = false;
-	if (refExists("refs/remotes/origin/main") && reachableFrom(tagCommit, "origin/main")) {
+	if (refExists("refs/remotes/origin/main") && isAncestor(tagCommit, "origin/main")) {
 		reachable = true;
 		console.log("✅ Tag commit is reachable from main branch");
 	}
-	if (refExists("refs/remotes/origin/master") && reachableFrom(tagCommit, "origin/master")) {
+	if (refExists("refs/remotes/origin/master") && isAncestor(tagCommit, "origin/master")) {
 		reachable = true;
 		console.log("✅ Tag commit is reachable from master branch");
 	}
