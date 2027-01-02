@@ -8,6 +8,7 @@
 
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../../github/api/_api/core.mjs";
+import { isOwnPull } from "../../../github/utilities/own-pulls.mjs";
 
 /**
  * Structural branches branch-retention must NEVER delete, regardless of the
@@ -69,7 +70,7 @@ async function deleteBranch({ token, owner, repo, ref }) {
 	}
 }
 
-/** Enumerate closed-merged PRs whose head matches `pattern`; returns [{ref, merged_at}, ...] (most recent first). */
+/** Enumerate closed-merged PRs of ours whose head matches `pattern`; returns [{ref, merged_at}, ...] (most recent first). */
 async function findHistoricalBranches({ token, owner, repo, pattern, maxPages = 5 }) {
 	const results = [];
 	let page = 1;
@@ -81,7 +82,7 @@ async function findHistoricalBranches({ token, owner, repo, pattern, maxPages = 
 		});
 		if (!Array.isArray(batch) || batch.length === 0) break;
 		for (const pr of batch) {
-			if (!pr.merged_at) continue;
+			if (!pr.merged_at || !isOwnPull(pr, `${owner}/${repo}`)) continue;
 			const ref = pr.head?.ref;
 			if (!ref) continue;
 			if (!globMatch(ref, pattern)) continue;
@@ -130,6 +131,12 @@ try {
 		process.exit(0);
 	}
 	console.log(`🌿 Just-merged branch: ${branch}`);
+
+	if (!isOwnPull(pr, repository)) {
+		console.log(`⏭️ "${branch}" is a branch of another repo; nothing to clean up here.`);
+		appendSummary(`⏭️ \`${branch}\` is a branch of another repo; nothing to clean up here.`);
+		process.exit(0);
+	}
 
 	// Hard guard — never delete a permanent structural branch, even if a misconfigured
 	// `exempt_patterns` omits it. This is the backstop that runs before any delete path.
