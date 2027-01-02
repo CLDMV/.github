@@ -11,11 +11,14 @@ import { spawnSync } from "node:child_process";
 import { setOutputs } from "../../../common/common/core.mjs";
 import {
 	errorLines,
+	higherReleases,
 	isAuthError,
 	isMissingTagError,
 	isNetworkError,
 	isVersionAlreadyPublishedError,
 	npmErrorLine,
+	parseVersion,
+	publishSettings,
 	splitPublishCommand
 } from "./_impl.mjs";
 
@@ -86,6 +89,92 @@ if (command.problem) {
 	process.exit(1);
 }
 
+// Read from npm with the publish's own environment, token included: GitHub
+// Packages refuses reads without one.
+function npmRead(args) {
+	return spawnSync("npm", args, { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 });
+}
+
+// What npm said when a read failed; null when it worked.
+function readProblem(read) {
+	if (read.signal) return `npm view was stopped by ${read.signal}`;
+	if (read.error) return read.error.message;
+	return read.status === 0 ? null : errorLines(read.stderr).trim();
+}
+
+// `npm view --json` as a list: one match comes back bare, several as an array.
+// A package the registry doesn't have lists nothing. `problem` is set when the
+// registry couldn't be read.
+function viewList(args) {
+	const read = npmRead(["view", ...args, "--json"]);
+	const problem = readProblem(read);
+	if (problem !== null) return /\bE404\b/.test(problem) ? { list: [] } : { list: [], problem };
+	try {
+		return { list: [JSON.parse(read.stdout.trim() || "[]")].flat() };
+	} catch (error) {
+		return { list: [], problem: `npm view did not answer with JSON: ${error.message}` };
+	}
+}
+
+function warnUnchecked(problem) {
+	console.log(`::warning::Could not read ${registryName} to check whether ${packageVersion} needs a dist-tag: ${npmErrorLine(problem)}`);
+}
+
+// npm 11 refuses to make a prerelease, or a version lower than a published
+// release, "latest" without being told to. npm 10 and older do it, so for them
+// the same decision is made here. Returns npm's major version when the publish
+// has to be stopped, else null.
+function olderNpmNeedingTag() {
+	if (command.argv[0] !== "npm" || !command.argv.includes("publish")) return null;
+	let manifest;
+	try {
+		manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+	} catch {
+		return null; // npm reports an unreadable package.json itself
+	}
+	const target = parseVersion(manifest?.version);
+	if (!target || !manifest.name) return null;
+	const settings = publishSettings(command.argv, manifest.publishConfig);
+	if (settings.tag || settings.force) return null;
+
+	const major = Number((npmRead(["--version"]).stdout ?? "").match(/^(\d+)\./)?.[1]);
+	if (!(major < 11)) return null;
+	// `config list` shows only what was set, so a tag of "latest" counts too.
+	if (/^(?:tag = |force = true)/m.test(npmRead(["config", "list"]).stdout ?? "")) return null;
+
+	const published = viewList([manifest.name, "versions", ...settings.registry]);
+	// Already there: the publish reports that, and moves no tag.
+	if (published.list.some((other) => parseVersion(other)?.version === target.version)) return null;
+	if (target.prerelease) return major;
+	if (published.problem !== undefined) {
+		warnUnchecked(published.problem);
+		return null;
+	}
+	if (higherReleases(published.list, target.version).length === 0) return null;
+
+	// A deprecated version doesn't count, and the version list doesn't say which are.
+	const higher = viewList([`${manifest.name}@>${target.version}`, "version", "deprecated", ...settings.registry]);
+	if (higher.problem !== undefined) {
+		warnUnchecked(higher.problem);
+		return null;
+	}
+	return higher.list.some((entry) => !entry?.deprecated) ? major : null;
+}
+
+// The publish can't go on without a dist-tag, whether npm said so or the check
+// before the publish did.
+function failMissingTag() {
+	console.log("❌ npm needs a dist-tag for this version");
+	setOutputs({
+		published: "false",
+		"error-type": "missing-tag",
+		"error-message": `npm won't publish ${packageVersion} as "latest" on its own: it's a prerelease, or lower than a version that is already published`,
+		"suggested-fix": 'Set publishConfig.tag in package.json (for example "next"), or add --tag to a custom publish command',
+		"is-registry-available": "unknown"
+	});
+	process.exit(1);
+}
+
 if (dryRun) {
 	console.log("🧪 DRY RUN MODE: Validating publish setup without executing");
 	console.log(`📝 Would execute command: ${publishCmd}`);
@@ -101,6 +190,12 @@ if (dryRun) {
 	console.log(`💡 In real run, would execute: ${publishCmd} (targeting ${registryUrl})`);
 	setOutputs({ published: "true", "error-type": "", "error-message": "", "suggested-fix": "", "is-registry-available": "true" });
 	process.exit(0);
+}
+
+const olderNpm = olderNpmNeedingTag();
+if (olderNpm !== null) {
+	console.log(`🛑 npm ${olderNpm} would publish ${packageVersion} as "latest". Nothing was published.`);
+	failMissingTag();
 }
 
 // Execute the publish command (no shell), capturing stdout and stderr. npm
@@ -125,12 +220,7 @@ if (isVersionAlreadyPublishedError(output)) {
 	console.log(`📊 Version conflict detected: ${packageVersion} was previously published`);
 
 	// The version may have been published then unpublished — check availability.
-	// With the publish's own token: GitHub Packages refuses reads without one.
-	const view = spawnSync("npm", ["view", `${packageName}@${packageVersion}`, "version"], {
-		encoding: "utf8",
-		env,
-		maxBuffer: 64 * 1024 * 1024
-	});
+	const view = npmRead(["view", `${packageName}@${packageVersion}`, "version"]);
 	const registryAvailable = view.status === 0 && !view.error;
 
 	if (registryAvailable) {
@@ -147,9 +237,7 @@ if (isVersionAlreadyPublishedError(output)) {
 	}
 
 	// Any reason npm gives other than "not found" means the read itself failed.
-	let viewError = errorLines(view.stderr).trim();
-	if (view.signal) viewError = `npm view was stopped by ${view.signal}`;
-	if (view.error) viewError = view.error.message;
+	const viewError = readProblem(view);
 	if (viewError && !/\bE404\b/.test(viewError)) {
 		console.log(`❌ Could not read ${registryName} to confirm version ${packageVersion}`);
 		console.log(viewError);
@@ -174,15 +262,7 @@ if (isVersionAlreadyPublishedError(output)) {
 	});
 	process.exit(1);
 } else if (isMissingTagError(output)) {
-	console.log("❌ npm needs a dist-tag for this version");
-	setOutputs({
-		published: "false",
-		"error-type": "missing-tag",
-		"error-message": `npm won't publish ${packageVersion} as "latest" on its own: it's a prerelease, or lower than a version that is already published`,
-		"suggested-fix": 'Set publishConfig.tag in package.json (for example "next"), or add --tag to a custom publish command',
-		"is-registry-available": "unknown"
-	});
-	process.exit(1);
+	failMissingTag();
 } else if (isAuthError(output)) {
 	console.log("❌ Authentication/authorization error");
 	setOutputs({

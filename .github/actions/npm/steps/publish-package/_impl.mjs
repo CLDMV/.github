@@ -1,14 +1,15 @@
 /**
  * @fileoverview Pure, side-effect-free helpers for the publish-package action,
  * factored out so the fragile publish-error classification can be unit-tested
- * (see test.mjs) without running a real publish. Depends only on node:crypto
- * and the publish-command builder.
+ * (see test.mjs) without running a real publish. Depends only on node:crypto,
+ * the publish-command builder and the release-commit version comparison.
  * @module @cldmv/.github.npm.steps.publish-package._impl
  */
 
 import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { publishCommandShellProblem } from "../../utilities/publish-command/build.mjs";
+import { compareVersions } from "../../../git/steps/check-release-commit/action.mjs";
 
 /**
  * Whether a failed `npm publish` output means the EXACT version is already
@@ -137,4 +138,61 @@ export function npmErrorLine(text) {
 	return (
 		lines.find((line) => /^npm error code /.test(line)) ?? lines.find((line) => /^npm error/.test(line)) ?? lines[0] ?? "no error output"
 	);
+}
+
+/**
+ * A package version split into its release part and whether it's a prerelease.
+ * Build metadata is dropped, as the registry does.
+ *
+ * @public
+ * @param {unknown} text - A version, such as "1.2.3-rc.1+build".
+ * @returns {{version: string, prerelease: boolean}|null} null when it isn't a version.
+ */
+export function parseVersion(text) {
+	const match = /^\s*v?(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(String(text ?? ""));
+	return match ? { version: `${match[1]}${match[2] ?? ""}`, prerelease: Boolean(match[2]) } : null;
+}
+
+/**
+ * What an npm publish command and the package's publishConfig say about the
+ * dist-tag, `--force` and the registry. A flag in the command wins over
+ * publishConfig, as in npm.
+ *
+ * @public
+ * @param {string[]} argv - The publish command's words.
+ * @param {Record<string, unknown>} [publishConfig] - From package.json.
+ * @returns {{tag: boolean, force: boolean, registry: string[]}} `registry`
+ *   holds the flags that point a read at the registry the publish uses.
+ */
+export function publishSettings(argv, publishConfig) {
+	const isRegistryKey = (key) => /^(?:@[^:=]+:)?registry$/.test(key);
+	const registry = new Map();
+	for (const [key, value] of Object.entries(publishConfig ?? {})) {
+		if (isRegistryKey(key)) registry.set(key, value);
+	}
+	argv.forEach((word, at) => {
+		const [, key = "", value] = /^--([^=]+)(?:=(.*))?$/.exec(word) ?? [];
+		if (isRegistryKey(key)) registry.set(key, value ?? argv[at + 1]);
+	});
+	return {
+		tag: argv.some((word) => /^--tag(?:=|$)/.test(word)) || Boolean(publishConfig?.tag),
+		force: argv.some((word) => word === "-f" || word === "--force" || word === "--force=true"),
+		registry: [...registry].map(([key, value]) => `--${key}=${value}`)
+	};
+}
+
+/**
+ * The published versions that are releases above this one: the only ones that
+ * can keep it from becoming "latest".
+ *
+ * @public
+ * @param {string[]} published - Every version the registry lists.
+ * @param {string} version - The version about to be published, a release.
+ * @returns {string[]}
+ */
+export function higherReleases(published, version) {
+	return published.filter((other) => {
+		const parsed = parseVersion(other);
+		return parsed !== null && !parsed.prerelease && compareVersions(parsed.version, version) > 0;
+	});
 }
