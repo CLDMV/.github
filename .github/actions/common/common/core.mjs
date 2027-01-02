@@ -19,7 +19,9 @@ import { randomUUID } from "node:crypto";
 
 /**
  * Run a program with an argument list, without a shell, so every argument
- * reaches it exactly as given. Throws if the program exits non-zero.
+ * reaches it exactly as given. Throws if the program exits non-zero. Its
+ * output can be any size: Node's default stops at 1 MiB, which a long git log
+ * passes (#855).
  * @public
  * @param {string} file - Program to run (looked up on `PATH`).
  * @param {string[]} [args=[]] - Its arguments.
@@ -33,7 +35,7 @@ import { randomUUID } from "node:crypto";
  * const head = runFile("git", ["rev-parse", "HEAD"]);
  */
 export function runFile(file, args = [], { env = process.env, stdio = ["ignore", "pipe", "inherit"], cwd } = {}) {
-	const out = execFileSync(file, args, { env, stdio, cwd });
+	const out = execFileSync(file, args, { env, stdio, cwd, maxBuffer: Infinity });
 	return out == null ? "" : out.toString().trim();
 }
 

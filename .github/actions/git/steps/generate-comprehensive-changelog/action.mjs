@@ -1099,10 +1099,10 @@ async function convertAuthorToGitHubLink(author, email, token, sha) {
 /**
  * Fail loud when a commit-range endpoint isn't present in this checkout.
  *
- * A range whose base or head sha is missing locally makes categorizeCommits
- * (through gitCommand's silent mode) return zero commits, which then ships an
- * empty but "successful" changelog. That happens when an upstream step feeds a
- * sha created via the GitHub API but never fetched into this job's local .git
+ * Git can't read a range whose base or head sha is missing locally. Checking
+ * here names the missing one before any changelog is written. One goes missing
+ * when an upstream step feeds a sha created via the GitHub API but never
+ * fetched into this job's local .git
  * (see github/steps/get-pr-commit-range). A range that resolves but simply
  * matches no commits is legitimate and passes. Only proper `base..head` ranges
  * with both endpoints present are checked; anything else (a bare ref, a

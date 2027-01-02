@@ -26,7 +26,8 @@ function mergeBaseWithDefaultBranch() {
  * Categorize commits based on conventional commit patterns and content
  * @param {string} commitRange - Git commit range to analyze
  * @param {string|null} allCommits - Optional pre-existing commit data (for testing)
- * @returns {Array} Array of commit objects with categorization
+ * @returns {Array} Array of commit objects with categorization, empty when the range has none
+ * @throws {Error} When git can't read the range.
  */
 export function categorizeCommits(commitRange, allCommits = null) {
 	try {
@@ -36,16 +37,13 @@ export function categorizeCommits(commitRange, allCommits = null) {
 			// PARENTS:%P (space-separated parent SHAs) drives structural
 			// merge-commit detection below — placed AFTER DATE so it doesn't
 			// shift the hash/subject/body/author index parsing.
-			allCommits = gitCommand(
-				[
-					"log",
-					"--pretty=format:COMMIT_START%n%H%n%s%n%B%nAUTHOR:%an%nEMAIL:%ae%nDATE:%ad%nPARENTS:%P%nCOMMIT_END",
-					"--date=iso",
-					"--end-of-options",
-					commitRange
-				],
-				true
-			);
+			allCommits = gitCommand([
+				"log",
+				"--pretty=format:COMMIT_START%n%H%n%s%n%B%nAUTHOR:%an%nEMAIL:%ae%nDATE:%ad%nPARENTS:%P%nCOMMIT_END",
+				"--date=iso",
+				"--end-of-options",
+				commitRange
+			]);
 
 			if (!allCommits) {
 				return [];
@@ -216,8 +214,8 @@ export function categorizeCommits(commitRange, allCommits = null) {
 
 		return commits;
 	} catch (error) {
-		console.log(`🔍 DEBUG: Commit categorization failed: ${error.message}`);
-		return [];
+		// An empty list would read as "nothing to release" and pass (#855).
+		throw new Error(`Could not read the commits in ${commitRange}: ${error.message}`, { cause: error });
 	}
 }
 
@@ -301,7 +299,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	let commitRange;
 	if (!baseRef) {
 		console.log("⚠️ No base ref found, using initial commit");
-		const initialCommit = gitCommand(["rev-list", "--max-parents=0", "HEAD"], true);
+		// Joined histories have several first commits; the oldest is listed last.
+		const initialCommit = gitCommand(["rev-list", "--max-parents=0", "HEAD"], true).split("\n").at(-1);
 		baseRef = initialCommit;
 		commitRange = `${baseRef}..${HEAD_REF}`;
 	} else {
@@ -312,8 +311,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	console.log(`🔍 DEBUG: Base ref: ${baseRef}`);
 	console.log(`🔍 DEBUG: Head ref: ${HEAD_REF}`);
 
-	// Check if there are commits in the range
-	const commitCount = parseInt(gitCommand(["rev-list", "--count", "--end-of-options", commitRange], true) || "0");
+	// Check if there are commits in the range. One that git can't read fails the
+	// step: it must not pass for an empty one and take the fallback below.
+	const commitCount = parseInt(gitCommand(["rev-list", "--count", "--end-of-options", commitRange]));
 	let hasCommits = commitCount > 0;
 
 	if (hasCommits) {
@@ -372,7 +372,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	}
 
 	// Recalculate commit count after potential fallback
-	const finalCommitCount = parseInt(gitCommand(["rev-list", "--count", "--end-of-options", commitRange], true) || "0");
+	const finalCommitCount = parseInt(gitCommand(["rev-list", "--count", "--end-of-options", commitRange]));
 	const finalHasCommits = finalCommitCount > 0;
 
 	console.log(`🔍 DEBUG: Final commit count: ${finalCommitCount}`);
@@ -393,10 +393,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 		`has-commits=${finalHasCommits}`,
 		`base-ref=${baseRef}`,
 		`commit-count=${finalCommitCount}`,
-		// File path to the commits JSON (preferred over inline JSON to avoid env-var size limits)
-		`commits-file=${commitsFilePath}`,
-		// Single JSON array of all commits with categorization (kept for backward compat)
-		`commits=${JSON.stringify(categorizedCommits)}`
+		`commits-file=${commitsFilePath}`
 	];
 
 	outputs.forEach((output) => {
