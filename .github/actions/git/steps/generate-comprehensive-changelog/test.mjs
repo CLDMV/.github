@@ -9,9 +9,11 @@
  * inputs from escaping GITHUB_WORKSPACE. Run: `node test.mjs`.
  */
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Set the repository context before importing the action: the commits-API
 // author-link resolution (#847) targets GITHUB_REPOSITORY, which the module
@@ -478,6 +480,144 @@ function jsonNotFound() {
 		"the file output carries the section too"
 	);
 	process.env.RUNNER_TEMP = previousTemp;
+}
+
+// --- the signing bot: every caller names it, and a run without a name says so ---
+const repoRoot = fileURLToPath(new URL("../../../../../", import.meta.url));
+
+{
+	console.log("\nbot identity — every caller of the changelog action passes it:");
+	const dirs = [".github/actions", ".github/workflows"];
+	const files = dirs.flatMap((dir) =>
+		fs
+			.readdirSync(path.join(repoRoot, dir), { recursive: true })
+			.filter((name) => name.endsWith(".yml"))
+			.map((name) => path.join(dir, name))
+	);
+	let callers = 0;
+	for (const file of files) {
+		const lines = fs.readFileSync(path.join(repoRoot, file), "utf8").split("\n");
+		for (const [index, line] of lines.entries()) {
+			if (!/^\s*(- )?uses:.*\/generate-comprehensive-changelog(@|\s*$)/.test(line)) continue;
+			callers++;
+			const indent = line.search(/\S/);
+			const step = [];
+			for (const next of lines.slice(index + 1)) {
+				if (next.trim() && next.search(/\S/) < indent) break;
+				step.push(next);
+			}
+			for (const input of ["bot-name", "bot-email"]) {
+				ok(
+					step.some((entry) => new RegExp(`^\\s*${input}: (?!["']{2}\\s*$)\\S`).test(entry)),
+					`${file}:${index + 1} passes ${input}`
+				);
+			}
+		}
+	}
+	ok(callers >= 4, "the callers were found");
+
+	for (const name of ["local-feature-pr", "local-next-release", "local-hotfixes-release"]) {
+		const text = fs.readFileSync(path.join(repoRoot, ".github/workflows", `${name}.yml`), "utf8");
+		ok(/^\s*BOT_NAME: \$\{\{ secrets\.CLDMV_BOT_NAME \}\}$/m.test(text), `${name}.yml passes BOT_NAME`);
+		ok(/^\s*BOT_EMAIL: \$\{\{ secrets\.CLDMV_BOT_EMAIL \}\}$/m.test(text), `${name}.yml passes BOT_EMAIL`);
+	}
+}
+
+// Run the entry file on one bot commit, the way create-release does, with the
+// API answered by a preloaded fetch.
+function runEntry(bot) {
+	const dir = fs.mkdtempSync(path.join(scratch, "entry-"));
+	const preload = path.join(dir, "fetch.mjs");
+	fs.writeFileSync(
+		preload,
+		`globalThis.fetch = async (url) => {
+	const found = String(url).endsWith("/repos/example-org/example-repo/commits/b07b07b");
+	return new Response(JSON.stringify(found ? { author: { login: "signing-login" } } : {}), { status: found ? 200 : 404 });
+};
+`
+	);
+	const output = path.join(dir, "output");
+	const commits = [
+		{ subject: "fix: signed by the bot", body: "Details.", author: "Signing Bot", email: "bot@private.example.com", hash: "b07b07b" }
+	];
+	const run = spawnSync(
+		process.execPath,
+		["--import", pathToFileURL(preload).href, path.join(repoRoot, ".github/actions/git/steps/generate-comprehensive-changelog/action.mjs")],
+		{
+			cwd: dir,
+			encoding: "utf8",
+			env: {
+				PATH: process.env.PATH,
+				RUNNER_TEMP: dir,
+				GITHUB_OUTPUT: output,
+				GITHUB_REPOSITORY: "example-org/example-repo",
+				GITHUB_TOKEN: "token-1",
+				USE_SINGLE_COMMIT_MESSAGE: "true",
+				COMMITS_INPUT: JSON.stringify(commits),
+				...bot
+			}
+		}
+	);
+	eq(run.status, 0, "the entry file exits cleanly");
+	return { log: run.stdout, output: fs.readFileSync(output, "utf8") };
+}
+
+{
+	console.log("\nbot identity — one bot commit with a private email:");
+	const notice = /^::notice::.*bot-name isn't set/gm;
+
+	const unnamed = runEntry({ BOT_NAME: "", BOT_EMAIL: "" });
+	ok(unnamed.output.includes("- @signing-login"), "without bot-name the bot is listed");
+	eq((unnamed.log.match(notice) || []).length, 1, "without bot-name one notice is shown");
+
+	const named = runEntry({ BOT_NAME: "Signing Bot", BOT_EMAIL: "bot@private.example.com" });
+	ok(!named.output.includes("@signing-login"), "with bot-name the bot is not listed");
+	ok(!named.output.includes("Co-authored-by:"), "with bot-name the bot gets no trailer");
+	eq((named.log.match(notice) || []).length, 0, "with bot-name there is no notice");
+
+	const emailOnly = runEntry({ BOT_EMAIL: "bot@private.example.com" });
+	eq((emailOnly.log.match(notice) || []).length, 0, "with only bot-email there is no notice");
+
+	const realFetch = globalThis.fetch;
+	const signer = { name: "Signing Bot", email: "bot@private.example.com" };
+	const person = { name: "Alice", email: "alice@example.com" };
+	globalThis.fetch = async (url) => {
+		const address = String(url);
+		let answer = {};
+		if (address.includes("/pulls/7/commits")) {
+			answer = [
+				{ author: { login: "signing-login" }, commit: { author: signer } },
+				{ author: { login: "alice-login" }, commit: { author: person } }
+			];
+		} else if (address.includes("/search/users")) {
+			answer = { items: [{ login: address.includes("bot%40") ? "signing-login" : "alice-login" }] };
+		}
+		return new Response(JSON.stringify(answer), { status: 200 });
+	};
+	try {
+		const inPull = [{ subject: "release: v1.0.0 (#7)", body: "", author: "github-actions[bot]", email: "" }];
+		const trailer = "Co-authored-by: Signing Bot <bot@private.example.com>\nCo-authored-by: Alice <alice@example.com>";
+		const inTrailer = [{ subject: "fix: together", body: trailer, author: "github-actions[bot]", email: "" }];
+		for (const [commits, place] of [
+			[inPull, "its commit is in the release's pull request"],
+			[inTrailer, "a co-author line names it"]
+		]) {
+			const without = await buildContributorMentionsDetails(commits, "token-1", true);
+			ok(without.includes("- @signing-login"), `without bot-name the bot is listed when ${place}`);
+			const withName = await buildContributorMentionsDetails(commits, "token-1", true, signer);
+			ok(!withName.includes("@signing-login"), `with bot-name the bot is not listed when ${place}`);
+			ok(withName.includes("- @alice-login"), "and the person beside it still is");
+		}
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+
+	const captured = [];
+	const origLog = console.log;
+	console.log = (...args) => captured.push(args.join(" "));
+	await generateComprehensiveChangelog(null, [{ subject: "chore: tidy", body: "", author: "Bob", email: "bob@example.com" }], null);
+	console.log = origLog;
+	ok(!captured.some((line) => line.startsWith("::notice::")), "the exported function shows no notice");
 }
 
 fs.rmSync(scratch, { recursive: true, force: true });

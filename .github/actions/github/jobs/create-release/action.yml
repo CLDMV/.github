@@ -131,6 +131,9 @@ runs:
         # Use file path to avoid "Argument list too long" when passing large commit JSON as env var
         commits-file: ${{ steps.get-commits.outputs.commits-file }}
         use-single-commit-message: "true"
+        # The tagger is the signing bot: keep it out of the contributor list.
+        bot-name: ${{ inputs.tagger_name }}
+        bot-email: ${{ inputs.tagger_email }}
 
     # Release body: the committed per-version changelog file at the release
     # commit when there is one (docs/changelog[s]/v<major>/v<version>.md), else
