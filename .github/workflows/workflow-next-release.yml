@@ -138,8 +138,8 @@ jobs:
                   client_id: ${{ secrets.BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
                   repositories: ${{ github.repository }}
-                  # The Plan job checks out and reads, and runs gh pr list /
-                  # gh pr reopen against the release lane. Reopening a closed
+                  # The Plan job checks out and reads, looks up the release PRs
+                  # and runs gh pr reopen against the release lane. Reopening a closed
                   # release PR needs pull-requests write.
                   permission_contents_read: "true"
                   permission_pull_requests: "true"
@@ -164,16 +164,42 @@ jobs:
                   configured: ${{ inputs.default_branch }}
                   github-token: ${{ steps.app-token.outputs.token }}
 
+            # This repo's own scripts, from the commit this workflow runs from: a
+            # new action can't be referenced at @v4 yet
+            # (docs/conventions/new-internal-actions.md).
+            - name: Check out the lookup script
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: .cldmv-own
+                  sparse-checkout: .github/actions
+                  persist-credentials: false
+
+            - name: Look up the release PRs
+              id: lookup
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  HEAD_BRANCH: next
+                  BASE_BRANCH: ${{ steps.base.outputs.default-branch }}
+              run: |
+                  HEAD_SHA=$(git rev-parse HEAD) node .cldmv-own/.github/actions/github/steps/find-own-pull/action.mjs
+
             - name: Detect base..next changes
               id: detect
               shell: bash
               env:
                   BASE: ${{ steps.base.outputs.default-branch }}
+                  MERGED: ${{ steps.lookup.outputs.merged }}
               run: |
                   git fetch origin "$BASE" --quiet
                   count=$(git rev-list --count "origin/$BASE..HEAD")
                   echo "📊 commits on next not yet on $BASE: $count"
-                  if [ "$count" -gt 0 ]; then
+                  if [ -n "$MERGED" ]; then
+                      echo "has-changes=false" >> "$GITHUB_OUTPUT"
+                      echo "ℹ️ PR #$MERGED already merged this next head — nothing to release."
+                  elif [ "$count" -gt 0 ]; then
                       echo "has-changes=true" >> "$GITHUB_OUTPUT"
                   else
                       echo "has-changes=false" >> "$GITHUB_OUTPUT"
@@ -186,13 +212,13 @@ jobs:
               shell: bash
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
-                  BASE: ${{ steps.base.outputs.default-branch }}
+                  OPEN_PR: ${{ steps.lookup.outputs.open }}
+                  CLOSED_PR: ${{ steps.lookup.outputs.reopenable }}
               run: |
                   # The persistent release PR is the open PR with head=next,
                   # base=$BASE. There is at most one (concurrency-serialized).
-                  pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head next --base "$BASE" \
-                       --state open --json number --jq '.[0].number // ""')
-                  if [ -z "$pr" ]; then
+                  pr="$OPEN_PR"
+                  if [ -z "$pr" ] && [ -n "$CLOSED_PR" ]; then
                       # No OPEN release PR. When next is reset to equal base — an
                       # erroneous reset, the very bug #279 fixes — this PR's head
                       # becomes == base (nothing left to compare) and it closes as if
@@ -201,16 +227,11 @@ jobs:
                       # the most recent closed-but-UNMERGED next→base PR to preserve
                       # its number and history instead of orphaning it; create a fresh
                       # one only when none exists. (#278)
-                      closed=$(gh pr list --repo "$GITHUB_REPOSITORY" --head next --base "$BASE" \
-                               --state closed --json number,mergedAt \
-                               --jq 'map(select(.mergedAt == null)) | sort_by(.number) | last | .number // ""')
-                      if [ -n "$closed" ]; then
-                          if gh pr reopen "$closed" --repo "$GITHUB_REPOSITORY"; then
-                              pr="$closed"
-                              echo "♻️ reopened spuriously-closed release PR #$closed"
-                          else
-                              echo "⚠️ could not reopen #$closed — will create a fresh release PR"
-                          fi
+                      if gh pr reopen "$CLOSED_PR" --repo "$GITHUB_REPOSITORY"; then
+                          pr="$CLOSED_PR"
+                          echo "♻️ reopened spuriously-closed release PR #$CLOSED_PR"
+                      else
+                          echo "⚠️ could not reopen #$CLOSED_PR — will create a fresh release PR"
                       fi
                   fi
                   echo "pr-number=$pr" >> "$GITHUB_OUTPUT"

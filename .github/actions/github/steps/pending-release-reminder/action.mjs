@@ -9,6 +9,7 @@
 import { execSync } from "node:child_process";
 import { api, parseRepo } from "../../api/_api/core.mjs";
 import { getInput, setOutputs } from "../../../common/common/core.mjs";
+import { findOpenPull } from "../../utilities/own-pulls.mjs";
 
 /**
  * Whole days between two ISO timestamps (floored, never negative).
@@ -115,15 +116,6 @@ async function resolveReleaseBase(owner, repo, token) {
 	}
 }
 
-async function findReleasePR(owner, repo, head, token, base) {
-	const prs = await api("GET", `/pulls?state=open&base=${base}&head=${owner}:${head}&per_page=5`, null, {
-		token,
-		owner,
-		repo
-	});
-	return Array.isArray(prs) && prs.length ? prs[0] : null;
-}
-
 async function reminderIssueExists(owner, repo, key, token) {
 	// /issues returns PRs too — filter to real issues whose title carries the key.
 	const issues = await api("GET", `/issues?state=open&per_page=100`, null, { token, owner, repo });
@@ -176,7 +168,7 @@ async function main() {
 			console.log(`✅ ${branch}: ${age}d ≤ ${threshold}d threshold — no reminder.`);
 			continue;
 		}
-		const pr = await findReleasePR(owner, repo, branch, token, releaseBase);
+		const pr = await findOpenPull({ token, owner, repo }, { head: branch, base: releaseBase });
 		if (!pr) {
 			console.log(`✅ ${branch}: no open release PR — nothing pending.`);
 			continue;

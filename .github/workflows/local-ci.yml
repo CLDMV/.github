@@ -317,9 +317,12 @@ jobs:
                   #     `app-id` as required and `client-id` as undefined, but the
                   #     upstream action.yml (https://github.com/actions/create-github-app-token/blob/v3/action.yml)
                   #     marks `app-id` deprecated and uses `client-id` as canonical.
+                  #   job.workflow_repository / job.workflow_sha: documented job
+                  #     context properties that actionlint 1.7.12 doesn't know yet.
                   out=$(/tmp/actionlint -no-color \
                       -ignore 'SC2002' \
                       -ignore 'actions/create-github-app-token@v3' \
+                      -ignore 'property "workflow_(repository|sha)" is not defined in object type \{check_run_id' \
                       2>&1)
                   rc=$?
                   echo "$out"

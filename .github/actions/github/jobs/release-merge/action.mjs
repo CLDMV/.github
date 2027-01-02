@@ -21,6 +21,7 @@
 
 import { getInput, appendSummary, setOutputs } from "../../../common/common/core.mjs";
 import { api } from "../../api/_api/core.mjs";
+import { listOwnPulls } from "../../utilities/own-pulls.mjs";
 import { releaseTitleVersion, repinBranchLinks } from "../../utilities/release-notes.mjs";
 import { buildReleaseTitle, splitReleaseTitle } from "../../utilities/release-title.mjs";
 
@@ -260,15 +261,17 @@ async function resolveReleasePr({ prNumberInput, headBranchInput, integrationBra
 	if (prNumberInput && /^\d+$/.test(prNumberInput)) return Number(prNumberInput);
 	// 2. Head branch (workflow_run / check_suite) → its open PR into a release base.
 	if (headBranchInput && integrationBranches.has(headBranchInput)) {
-		const prs = await api("GET", `/pulls?head=${owner}:${headBranchInput}&state=open`, null, { token, owner, repo });
-		const match = (prs || []).find((p) => releaseBaseBranches.has(p.base?.ref));
+		const prs = await listOwnPulls({ token, owner, repo }, { head: headBranchInput });
+		const match = prs.find((p) => releaseBaseBranches.has(p.base?.ref));
 		if (match) return match.number;
 	}
 	// 3. Fallback (workflow_dispatch / neither field): the single open release PR
 	//    — an integration branch open against a release base.
+	const open = [];
+	for (const head of integrationBranches) open.push(...(await listOwnPulls({ token, owner, repo }, { head })));
+	open.sort((a, b) => b.number - a.number);
 	for (const base of releaseBaseBranches) {
-		const prs = await api("GET", `/pulls?base=${base}&state=open`, null, { token, owner, repo });
-		const match = (prs || []).find((p) => integrationBranches.has(p.head?.ref));
+		const match = open.find((p) => p.base?.ref === base);
 		if (match) return match.number;
 	}
 	return null;
