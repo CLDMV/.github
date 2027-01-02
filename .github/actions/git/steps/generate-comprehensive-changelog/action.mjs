@@ -6,6 +6,7 @@ import { getHumanContributors, isBotAuthor } from "../../../common/utilities/bot
 import { categorizeCommits } from "../get-commit-range/action.mjs";
 import { filterBotCommits, isDependencyUpdate } from "../../../common/utilities/bot-detection.mjs";
 import { api } from "../../../github/api/_api/core.mjs";
+import { readIssueRefs } from "../../../github/steps/close-resolved-issues/action.mjs";
 import { branchesOf, isOwnReleasePr } from "../../../common/utilities/release-pr.mjs";
 import { contributorHandles, neutralizeMentionsOutsideCode, pinRelativeLinks } from "../../../github/utilities/release-notes.mjs";
 
@@ -1120,83 +1121,61 @@ function assertRangeResolvable(range) {
 	}
 }
 
-// Closing keywords + issue-reference forms, mirroring the closing-keyword regex
-// in github/steps/close-resolved-issues (`ISSUE_REF` + `CLOSE_KW_RE` — the
-// enforcement side of the same rule): fix/fixes/fixed, close/closes/closed,
-// resolve/resolves/resolved, case-insensitive, each followed by `#N`,
-// `[#N](url)`, `owner/repo#N`, `[owner/repo#N](url)` or an issue URL. Bare
-// `Refs #N` / `For #N` / `Part of #N` never match — no keyword. The
-// markdown-link label wins over its URL, so `[#N](<other-repo url>)` reads as a
-// same-repo ref, exactly as extractCloseKeywords reads it. Unlike the
-// enforcement side this keeps cross-repo refs and preserves the keyword as
-// written, because the section it feeds is display text, not an issue close.
-// Groups: 1 = keyword; 2/3/4 = owner/repo/number of a `#N`-style ref;
-// 5/6/7 = owner/repo/number of an issue URL.
-const CLOSING_REF_RE =
-	/\b(fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+\[?(?:(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b|https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\b)/gi;
-
 /**
- * One closing-keyword issue reference (`Resolves #80`, `fixes
- * other-owner/other-repo#81`, …) found in a commit message.
+ * One reference to an issue of this repo (`Resolves #80`, `Refs #81`) found in a
+ * commit message.
  * @typedef {object} ClosingRef
  * @property {string} keyword - The keyword exactly as written in the commit.
- * @property {string|null} owner - Repository owner; null for a bare same-repo `#N` ref.
- * @property {string|null} repo - Repository name; null for a bare same-repo `#N` ref.
+ * @property {null} owner - Always null: other repos' references are left out.
+ * @property {null} repo - Always null, as `owner`.
  * @property {number} number - Issue number.
  */
 
 /**
- * Extract every closing-keyword issue reference from a list of commit messages
- * (each the FULL message — subject + body), keeping first-seen order and
- * deduplicating identical keyword+ref pairs (case-insensitively; a qualified
- * ref naming `repository` collapses to its bare `#N` form, so `Fixes #5` and
- * `Fixes owner/repo#5` don't list the same issue twice). This is the
- * display-side counterpart of close-resolved-issues' extractCloseKeywords: the
- * PR-body refresh used to discard a hand-added closing keyword, so the
- * generator re-surfaces the keyword from its durable home — the commit
- * message — on every refresh (#849).
+ * This repo's issue references in a list of commit messages, closing keywords or
+ * `Refs` as `closes` says, in first-seen order. Identical keyword+number pairs
+ * are listed once (case-insensitively).
  * @param {string[]} messages - Commit messages (subject + body).
- * @param {{owner?: string, repo?: string}} [repository] - The PR's own repo, for same-repo normalization.
+ * @param {{owner?: string, repo?: string}} repository - The PR's own repo.
+ * @param {boolean} closes - True for closing keywords, false for `Refs`.
  * @returns {ClosingRef[]}
  */
-function extractClosingRefs(messages, repository = {}) {
-	const found = [];
-	const seen = new Set();
-	const self = repository?.owner && repository?.repo ? `${repository.owner}/${repository.repo}`.toLowerCase() : "";
-	const re = new RegExp(CLOSING_REF_RE.source, CLOSING_REF_RE.flags);
+function collectRefs(messages, repository, closes) {
+	const found = new Map();
 	for (const message of Array.isArray(messages) ? messages : []) {
-		if (typeof message !== "string" || !message) continue;
-		let match;
-		while ((match = re.exec(message)) !== null) {
-			const keyword = match[1];
-			const refOwner = match[2] !== undefined ? match[2] : match[5];
-			const refRepo = match[3] !== undefined ? match[3] : match[6];
-			const refNumber = Number(match[4] !== undefined ? match[4] : match[7]);
-			const isSelf = Boolean(refOwner) && self && `${refOwner}/${refRepo}`.toLowerCase() === self;
-			const owner = isSelf || !refOwner ? null : refOwner;
-			const repo = isSelf || !refOwner ? null : refRepo;
-			const key = `${keyword.toLowerCase()}|${owner ? `${owner}/${repo}`.toLowerCase() : ""}|${refNumber}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			found.push({ keyword, owner, repo, number: refNumber });
+		for (const ref of readIssueRefs(message, repository)) {
+			if (ref.owner !== null || ref.closes !== closes) continue;
+			const key = `${ref.keyword.toLowerCase()}|${ref.number}`;
+			if (!found.has(key)) found.set(key, { keyword: ref.keyword, owner: null, repo: null, number: ref.number });
 		}
 	}
-	return found;
+	return [...found.values()];
 }
 
 /**
- * Render the closing-references section appended to the end of a regenerated
- * PR body: one `- <keyword> #N` line per pair, cross-repo refs rendered as
- * `owner/repo#N`. Same-repo refs arrive already normalized to the bare `#N`
- * form by extractClosingRefs's dedupe. Empty when no reference was found, so
- * bodies without any closing keyword keep their exact previous shape.
+ * The closing-keyword references of {@link collectRefs}. The PR-body refresh
+ * used to discard a hand-added closing keyword, so the generator re-surfaces it
+ * from its durable home — the commit message — on every refresh (#849).
+ * @param {string[]} messages - Commit messages (subject + body).
+ * @param {{owner?: string, repo?: string}} [repository] - The PR's own repo.
+ * @returns {ClosingRef[]}
+ */
+function extractClosingRefs(messages, repository = {}) {
+	return collectRefs(messages, repository, true);
+}
+
+/**
+ * Render a references section appended to the end of a regenerated PR body: one
+ * `- <keyword> #N` line per reference. Empty when there is none, so bodies
+ * without references keep their shape.
  * @param {ClosingRef[]} refs
+ * @param {string} [heading] - Section heading.
  * @returns {string} The section (with a trailing newline), or "" when empty.
  */
-function renderClosingRefsSection(refs) {
+function renderClosingRefsSection(refs, heading = "Resolves") {
 	if (!Array.isArray(refs) || refs.length === 0) return "";
 	const lines = refs.map(({ keyword, owner, repo, number }) => `- ${keyword} ${owner && repo ? `${owner}/${repo}#` : "#"}${number}`);
-	return `### 🔗 Resolves\n${lines.join("\n")}\n`;
+	return `### 🔗 ${heading}\n${lines.join("\n")}\n`;
 }
 
 /**
@@ -1325,22 +1304,6 @@ async function generateComprehensiveChangelog(
 	// categorized changelog regardless of the useSingleCommitMessage flag, because users
 	// need to see all the changes (fixes, features, etc.) in the PR/release notes.
 
-	// Strip the release flow's own bot-trail (version bumps, `release:` commits,
-	// merge commits) and other bot noise — but KEEP dependency updates.
-	// filterBotCommits keeps a commit when it is human-authored OR a
-	// Dependabot/Renovate dependency bump (isDependencyUpdate); everything else
-	// flagged by isBotCommit (bot author, or an automation subject like
-	// 'chore: bump version' / 'release:' / 'merge …') is dropped. Dependency
-	// updates are real changelog content — a release is often named after one,
-	// so dropping them (the prior behaviour) left them missing from the notes
-	// while the title still mentioned the bump. The PR title communicates the
-	// version; the section bodies describe the human + dependency changes.
-	// KNOWN_BOT additionally drops the caller's own signing-bot commits (e.g.
-	// "style: apply automated lint/format fixes") that carry no "[bot]" marker
-	// and no subject the static isAutomatedCommit patterns recognize — without
-	// it, those commits would show up as ordinary "Other Changes" bullets.
-	commits = filterBotCommits(commits, KNOWN_BOT);
-
 	// Drop merge commits — they're structural artifacts of the v4
 	// merge-commit-only policy on next/hotfixes, not real change-bearing
 	// commits. The contributor's original commits already describe the
@@ -1356,6 +1319,30 @@ async function generateComprehensiveChangelog(
 	// release-to-master changelog (where master has no equivalent patches
 	// for commits in master..next, so the dedup is a no-op there).
 	commits = filterAlreadyAppliedByPatchId(commits, range);
+
+	// Issue references are read here: a bot commit keeps its reference although
+	// it isn't listed as a change, a merge commit or one already on the base doesn't.
+	// The bot's `release:` commit carries a whole changelog, whose issues that release closed.
+	const isShippedRelease = (c) => c.type === "release" && isBotAuthor(c.author, c.email, KNOWN_BOT);
+	const refMessages = commits
+		.filter((c) => c.category !== "merge" && !isShippedRelease(c))
+		.map((c) => `${c?.subject || ""}\n${c?.body || ""}`);
+
+	// Strip the release flow's own bot-trail (version bumps, `release:` commits,
+	// merge commits) and other bot noise — but KEEP dependency updates.
+	// filterBotCommits keeps a commit when it is human-authored OR a
+	// Dependabot/Renovate dependency bump (isDependencyUpdate); everything else
+	// flagged by isBotCommit (bot author, or an automation subject like
+	// 'chore: bump version' / 'release:' / 'merge …') is dropped. Dependency
+	// updates are real changelog content — a release is often named after one,
+	// so dropping them (the prior behaviour) left them missing from the notes
+	// while the title still mentioned the bump. The PR title communicates the
+	// version; the section bodies describe the human + dependency changes.
+	// KNOWN_BOT additionally drops the caller's own signing-bot commits (e.g.
+	// "style: apply automated lint/format fixes") that carry no "[bot]" marker
+	// and no subject the static isAutomatedCommit patterns recognize — without
+	// it, those commits would show up as ordinary "Other Changes" bullets.
+	commits = filterBotCommits(commits, KNOWN_BOT);
 
 	// Annotate each commit's subject with its associated PR reference
 	// `(#N)` whenever possible. Rebase-merged commits already carry the
@@ -1485,21 +1472,17 @@ async function generateComprehensiveChangelog(
 		changelog += contributorDetails + "\n";
 	}
 
-	// The regenerated body's final section: the closing-keyword references
-	// found in the range's commit messages (#849). The PR-body refresh wipes a
-	// hand-added closing keyword, so every refresh re-surfaces it from its
-	// durable home — the commit messages — instead of discarding it. Both
-	// outputs below (the `changelog-content` output and the `changelog-file`
-	// file write) come from this one returned string, so this single append
-	// covers both.
-	const closingSection = renderClosingRefsSection(
-		extractClosingRefs(
-			commits.map((c) => `${c?.subject || ""}\n${c?.body || ""}`),
-			{ owner: augOwner, repo: augRepo }
-		)
-	);
-	if (closingSection) {
-		changelog += (changelog.endsWith("\n\n") ? "" : changelog.endsWith("\n") ? "\n" : "\n\n") + closingSection;
+	// The regenerated body's final sections: the issue references found in the
+	// range's commit messages (#849). The PR-body refresh wipes a hand-added
+	// keyword, so every refresh re-surfaces it from its durable home. Both
+	// outputs (`changelog-content` and `changelog-file`) come from this one
+	// returned string. A closed issue is not also listed as referenced.
+	const repository = { owner: augOwner, repo: augRepo };
+	const closing = extractClosingRefs(refMessages, repository);
+	const closed = new Set(closing.map((ref) => ref.number));
+	const referenced = collectRefs(refMessages, repository, false).filter((ref) => !closed.has(ref.number));
+	for (const section of [renderClosingRefsSection(closing), renderClosingRefsSection(referenced, "References")]) {
+		if (section) changelog += (changelog.endsWith("\n\n") ? "" : changelog.endsWith("\n") ? "\n" : "\n\n") + section;
 	}
 
 	return await neutralizeNotes(changelog, token);

@@ -51,10 +51,9 @@ const RESOLVES_MARKER_RE = /<!--\s*gh-broker:resolves:\s*([\d,\s#]+?)\s*-->/gi;
 // ref, 3 = its number; 4/5/6 = owner/repo/number of an issue URL.
 const ISSUE_REF = String.raw`\[?(?:(?:([\w.-]+)\/([\w.-]+))?#(\d+)\b|https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)\b)`;
 // A keyword, whitespace, then one reference. Every keyword takes exactly one
-// reference: no colon after the keyword and no comma-separated list.
-const keywordRe = (keywords) => new RegExp(String.raw`\b(?:${keywords})\s+${ISSUE_REF}`, "gi");
-const CLOSE_KW_RE = keywordRe("fix(?:es|ed)?|close[sd]?|resolve[sd]?");
-const REFS_KW_RE = keywordRe("refs?");
+// reference: no colon after the keyword and no comma-separated list. Group 1 is
+// the keyword, group 2 is set when it is a closing one.
+const KEYWORD_REF_RE = new RegExp(String.raw`\b((fix(?:es|ed)?|close[sd]?|resolve[sd]?)|refs?)\s+${ISSUE_REF}`, "gi");
 
 /**
  * Extract every `(#N)` PR reference from a commit subject. Conservative —
@@ -107,26 +106,34 @@ export function extractResolvesMarkers(text) {
 }
 
 /**
- * Every issue number `pattern` (a {@link keywordRe}) names in `text`. Qualified
- * refs and URLs only count when they name the repo passed in `owner`/`repo`
- * (case-insensitive); without a repo they're ignored, since they may point
- * anywhere.
+ * Every issue reference in `text`, in order: `Refs` and closing keywords alike.
+ * `owner`/`repo` of a result are null when the reference is to the repo passed
+ * in (a bare `#N`, or a qualified ref or URL naming it, case-insensitive), and
+ * name the repo otherwise. Without a repo passed in, only a bare `#N` is null.
+ * @public
  */
-function extractKeywordRefs(pattern, text, { owner, repo }) {
-	const found = new Set();
-	if (typeof text !== "string" || !text) return found;
+export function readIssueRefs(text, { owner, repo } = {}) {
+	if (typeof text !== "string") return [];
 	const self = owner && repo ? `${owner}/${repo}`.toLowerCase() : null;
-	let m;
-	const re = new RegExp(pattern.source, pattern.flags);
-	while ((m = re.exec(text)) !== null) {
-		const [, refOwner, refRepo, refNum, urlOwner, urlRepo, urlNum] = m;
-		if (refNum !== undefined) {
-			if (refOwner === undefined || `${refOwner}/${refRepo}`.toLowerCase() === self) found.add(Number(refNum));
-		} else if (`${urlOwner}/${urlRepo}`.toLowerCase() === self) {
-			found.add(Number(urlNum));
-		}
-	}
-	return found;
+	return Array.from(text.matchAll(KEYWORD_REF_RE), (match) => {
+		const [, keyword, closing, refOwner, refRepo, refNum, urlOwner, urlRepo, urlNum] = match;
+		const named = refOwner ?? urlOwner;
+		const namedRepo = refRepo ?? urlRepo;
+		const own = named === undefined || `${named}/${namedRepo}`.toLowerCase() === self;
+		return {
+			keyword,
+			number: Number(refNum ?? urlNum),
+			closes: closing !== undefined,
+			owner: own ? null : named,
+			repo: own ? null : namedRepo
+		};
+	});
+}
+
+/** The numbers of this repo's issues that `text` names with a closing or a `Refs` keyword. */
+function ownIssueNumbers(text, repository, closes) {
+	const refs = readIssueRefs(text, repository).filter((ref) => ref.owner === null && ref.closes === closes);
+	return new Set(refs.map((ref) => ref.number));
 }
 
 /**
@@ -134,12 +141,12 @@ function extractKeywordRefs(pattern, text, { owner, repo }) {
  * `(fix(es|ed)?|close[sd]?|resolve[sd]?) <ref>` keyword regex — the same forms
  * GitHub's own native auto-close recognizes. `<ref>` is `#N`, `[#N](url)`,
  * `owner/repo#N`, `[owner/repo#N](url)` or
- * `https://github.com/owner/repo/issues/N`. See {@link extractKeywordRefs} for
- * how qualified refs and URLs are matched against `owner`/`repo`.
+ * `https://github.com/owner/repo/issues/N`. See {@link readIssueRefs} for how
+ * qualified refs and URLs are matched against `owner`/`repo`.
  * @public
  */
 export function extractCloseKeywords(text, { owner, repo } = {}) {
-	return extractKeywordRefs(CLOSE_KW_RE, text, { owner, repo });
+	return ownIssueNumbers(text, { owner, repo }, true);
 }
 
 /**
@@ -149,7 +156,7 @@ export function extractCloseKeywords(text, { owner, repo } = {}) {
  * @public
  */
 export function extractRefsKeywords(text, { owner, repo } = {}) {
-	return extractKeywordRefs(REFS_KW_RE, text, { owner, repo });
+	return ownIssueNumbers(text, { owner, repo }, false);
 }
 
 /**

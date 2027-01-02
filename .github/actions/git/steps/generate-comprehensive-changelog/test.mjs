@@ -480,6 +480,140 @@ function jsonNotFound() {
 	process.env.RUNNER_TEMP = previousTemp;
 }
 
+// --- references: one parser, own repo only ---
+{
+	console.log("\ngenerateComprehensiveChangelog — references read from commit messages:");
+	const job = await import("../../../github/steps/close-resolved-issues/action.mjs");
+	const self = { owner: "example-org", repo: "example-repo" };
+	const commit = (subject, body = "", extra = {}) => ({
+		subject,
+		body,
+		author: "Alice",
+		email: "alice@example.com",
+		category: "other",
+		hash: "abc1234",
+		...extra
+	});
+	const generate = (commits, range = null) => generateComprehensiveChangelog(range, commits, null);
+	const section = (body, heading) =>
+		body
+			.match(new RegExp(`### 🔗 ${heading}\\n((?:- .*\\n)+)`))?.[1]
+			.trim()
+			.split("\n") ?? [];
+
+	const refsOnly = await generate([commit("chore: part one", "Refs #12\nref #13\nREFS #12")]);
+	eq(section(refsOnly, "References"), ["- Refs #12", "- ref #13"], "Refs are listed in their own section, keyword as written");
+	eq(section(refsOnly, "Resolves"), [], "Refs alone makes no Resolves section");
+
+	const both = await generate([commit("chore: part one", "Refs #5\nRefs #6"), commit("fix: done", "Resolves #5")]);
+	eq(section(both, "Resolves"), ["- Resolves #5"], "an issue both referenced and closed is listed under Resolves");
+	eq(section(both, "References"), ["- Refs #6"], "and not under References");
+	ok(both.includes("- Resolves #5\n\n### 🔗 References\n- Refs #6\n"), "References follows Resolves");
+
+	const other = await generate([
+		commit("fix: elsewhere", "Fixes other-owner/other-repo#81"),
+		commit("fix: elsewhere link", "Closes [other-owner/other-repo#82](https://example.com)"),
+		commit("fix: elsewhere url", "Resolves https://github.com/other-owner/other-repo/issues/83"),
+		commit("chore: elsewhere", "Refs other-owner/other-repo#84")
+	]);
+	ok(!/🔗|#8[1-4]\b|issues\/83/.test(other), "another repo's references are nowhere in the body");
+
+	const bump = await generate([commit("chore: version bump", "Resolves #20"), commit("fix: real change")]);
+	eq(section(bump, "Resolves"), ["- Resolves #20"], "a 'version bump' commit keeps its reference");
+	ok(!bump.includes("- chore: version bump"), "and is not listed as a change");
+
+	const bot = await generate([
+		commit("fix: automated change", "Resolves #21\nRefs #22", { author: "github-actions[bot]" }),
+		commit("fix: real change")
+	]);
+	eq([section(bot, "Resolves"), section(bot, "References")], [["- Resolves #21"], ["- Refs #22"]], "a bot commit keeps its references");
+	ok(!bot.includes("- fix: automated change"), "and is not listed as a change");
+
+	const release = (author) => commit("release: v1.0.0", "Fixes #40\nRefs #41", { type: "release", author });
+	const shipped = await generate([release("github-actions[bot]"), commit("fix: real change", "Resolves #42")]);
+	eq(section(shipped, "Resolves"), ["- Resolves #42"], "the bot's release commit doesn't bring that release's issues");
+	eq(section(shipped, "References"), [], "nor its references");
+	const typed = await generate([release("Dev"), commit("fix: real change")]);
+	eq(section(typed, "Resolves"), ["- Fixes #40"], "a release commit made by hand keeps its keyword");
+
+	eq(
+		extractClosingRefs(["Fixes example-org/example-repo#5\nFixes #6"], {}),
+		[{ keyword: "Fixes", owner: null, repo: null, number: 6 }],
+		"without a known repo only bare references count"
+	);
+
+	const samples = [
+		"Resolves #1",
+		"fixes: #2",
+		"Fixes #3, #4 and closes #5",
+		"closes [#6](https://github.com/other-owner/other-repo/issues/6)",
+		"Refs [#7](https://example.com) and ref #8",
+		"fix example-org/Example-Repo#9",
+		"refs other-owner/other-repo#10",
+		"Resolved https://github.com/example-org/example-repo/issues/11",
+		"Closes https://github.com/example-org/example-repo/pull/12",
+		"Resolves\n#13",
+		"prefixes #14, For #15, Part of #16",
+		"Refs #17\nFixes #17"
+	];
+	const numbers = (lines) => lines.map((line) => Number(line.split("#")[1])).sort((a, b) => a - b);
+	const sorted = (set) => [...set].sort((a, b) => a - b);
+	const fromGenerator = [];
+	const fromJob = [];
+	for (const text of samples) {
+		const body = await generate([commit("chore: sample", text)]);
+		fromGenerator.push([numbers(section(body, "Resolves")), numbers(section(body, "References"))]);
+		const closes = job.extractCloseKeywords(text, self);
+		fromJob.push([sorted(closes), sorted(job.extractRefsKeywords(text, self)).filter((n) => !closes.has(n))]);
+	}
+	eq(fromGenerator, fromJob, "the generator and the closing job find the same issues");
+
+	const { repoWithOrigin, scratch: gitScratch } = await import("../../utilities/test-repo.mjs");
+	const cwd = process.cwd();
+	const root = gitScratch("changelog-refs-");
+	try {
+		const { work, git, commit: gitCommit } = repoWithOrigin(root, "r");
+		git("config", "core.abbrev", "12");
+		gitCommit("chore: start");
+		git("checkout", "-q", "-b", "next");
+		git("checkout", "-q", "-b", "first");
+		gitCommit("fix: first\n\nResolves #30");
+		git("checkout", "-q", "next");
+		git("merge", "-q", "--no-ff", "-m", "fix: first (#2)", "first");
+		git("checkout", "-q", "-b", "stacked", "first");
+		gitCommit("fix: second\n\nResolves #31");
+		git("checkout", "-q", "-b", "side");
+		gitCommit("fix: side\n\nResolves #32");
+		git("checkout", "-q", "stacked");
+		git("merge", "-q", "--no-ff", "-m", "feat: pull in side\n\nResolves #33", "side");
+		process.chdir(work);
+		const ranged = await generate(null, "next..stacked");
+		eq(
+			section(ranged, "Resolves").sort(),
+			["- Resolves #31", "- Resolves #32"],
+			"a base commit's keyword and a merge commit's keyword are not listed"
+		);
+
+		git("checkout", "-q", "-b", "picked", "master");
+		gitCommit("chore: applied");
+		fs.writeFileSync(path.join(work, "one.txt"), "one\n");
+		git("add", "one.txt");
+		git("commit", "-q", "--amend", "--no-edit");
+		const onHead = git("rev-parse", "HEAD");
+		git("checkout", "-q", "-b", "target", "master");
+		gitCommit("chore: target moves");
+		git("cherry-pick", "--allow-empty", onHead);
+		const patched = await generate(
+			[commit("fix: applied", "Resolves #34", { hash: onHead }), commit("fix: kept", "Resolves #35")],
+			"target..picked"
+		);
+		eq(section(patched, "Resolves"), ["- Resolves #35"], "a commit already on the base by patch doesn't bring its keyword");
+	} finally {
+		process.chdir(cwd);
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+}
+
 fs.rmSync(scratch, { recursive: true, force: true });
 
 if (failures > 0) {

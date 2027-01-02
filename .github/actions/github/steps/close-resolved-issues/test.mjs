@@ -142,6 +142,22 @@ eq(pickReleasePR([]), null, "empty association list -> null (fail-safe: nothing 
 eq(pickReleasePR(null), null, "non-array -> null");
 eq(pickReleasePR([{ merged_at: "2026-09-20T15:33:33Z" }]), null, "entry with no number -> null");
 
+console.log("\nreadIssueRefs:");
+const { readIssueRefs } = await import("./action.mjs");
+const own = { owner: "CLDMV", repo: "llm-translator" };
+const ref = (keyword, number, closes, owner = null, repo = null) => ({ keyword, number, closes, owner, repo });
+eq(
+	readIssueRefs("Refs #1, FIXES cldmv/LLM-Translator#2 and ref other/repo#3\nCloses https://github.com/other/repo/issues/4", own),
+	[ref("Refs", 1, false), ref("FIXES", 2, true), ref("ref", 3, false, "other", "repo"), ref("Closes", 4, true, "other", "repo")],
+	"every reference in order, with another repo named"
+);
+eq(
+	readIssueRefs("fix #5 and fix CLDMV/llm-translator#6"),
+	[ref("fix", 5, true), ref("fix", 6, true, "CLDMV", "llm-translator")],
+	"without a known repo a qualified reference keeps its repo"
+);
+eq(readIssueRefs(null), [], "null input");
+
 if (failures > 0) {
 	console.error(`\n❌ ${failures} test(s) failed`);
 	process.exit(1);
