@@ -311,8 +311,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	console.log(`🔍 DEBUG: Base ref: ${baseRef}`);
 	console.log(`🔍 DEBUG: Head ref: ${HEAD_REF}`);
 
-	// Check if there are commits in the range
-	const commitCount = parseInt(gitCommand(["rev-list", "--count", "--end-of-options", commitRange], true) || "0");
+	// Check if there are commits in the range. One that git can't read fails the
+	// step: it must not pass for an empty one and take the fallback below.
+	const commitCount = parseInt(gitCommand(["rev-list", "--count", "--end-of-options", commitRange]));
 	let hasCommits = commitCount > 0;
 
 	if (hasCommits) {

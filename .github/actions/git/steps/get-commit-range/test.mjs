@@ -214,6 +214,8 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 	eq(JSON.parse(fs.readFileSync(result.outputs["commits-file"], "utf8")), [], "an empty list, and the step passes");
 
 	console.log("git can't read the range:");
+	// Ahead of master, so the fallback would find commits.
+	long.commit("fix: not pushed yet");
 	for (const env of [{ BASE_REF_OVERRIDE: "v0.0.0-missing" }, { BASE_REF_OVERRIDE: "v1.0.0", HEAD_REF: "no-such-branch" }]) {
 		const failed = runAction("git/steps/get-commit-range/action.mjs", { root, cwd: long.work, env: { RUNNER_TEMP: temp, ...env } });
 		eq(failed.status === 0, false, `${Object.values(env).join(" / ")} fails the step`, failed.log);
