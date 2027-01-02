@@ -36,7 +36,7 @@ outputs:
     description: "Explicit version when version-bump is explicit"
     value: ${{ steps.check.outputs.explicit-version }}
   title-suffix:
-    description: "Suffix to append after 'release: vX.Y.Z - ' so PRs sharing the same target version are visually distinct. Derived from an explicit release: commit, else the first feat/fix/breaking commit per the calculated bump type. Not truncated: the length cap applies to the finished title."
+    description: "Suffix to append after 'release: vX.Y.Z - ' so PRs sharing the same target version are visually distinct. Derived from an explicit release: commit, else the oldest commit that asks for the calculated version bump. Not truncated: the length cap applies to the finished title."
     value: ${{ steps.check.outputs.title-suffix }}
   title-candidates:
     description: "JSON array of every title suffix a commit in the range could generate. The release PR refresh uses it to tell a generated title from one edited by hand, and keeps a hand-edited one (#523)."

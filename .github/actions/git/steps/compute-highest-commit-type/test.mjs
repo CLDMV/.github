@@ -42,6 +42,7 @@ eq(bumpFor("docs", false), "none", "docs → none");
 eq(bumpFor("feat", true), "major", "feat + breaking → major");
 eq(bumpFor("chore", true), "major", "chore + breaking → major");
 eq(bumpFor("", false), "none", "empty type → none");
+eq(bumpFor("feature", false), "minor", "feature → minor");
 
 console.log("\ncomputeHighest:");
 eq(

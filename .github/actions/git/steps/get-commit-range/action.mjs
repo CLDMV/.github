@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { gitCommand, isAncestor } from "../../utilities/git-utils.mjs";
 import { debugLog, runFile } from "../../../common/common/core.mjs";
+import { CONVENTIONAL_TYPES } from "../../../common/steps/commit-subjects/action.mjs";
 
 // Global DEBUG flag - read from environment
 const DEBUG = process.env.DEBUG === "true";
@@ -177,7 +178,12 @@ export function categorizeCommits(commitRange, allCommits = null) {
 					category = "maintenance";
 					if (DEBUG) console.log(`🔍 CATEGORY DEBUG: "${subject}" → maintenance (conventional)`);
 				}
-				// Then check for content-based categorization (only if no conventional type matched)
+				// Any other type of ours (deps, perf, …) is never guessed from its words
+				else if (CONVENTIONAL_TYPES.includes(type)) {
+					category = "other";
+					if (DEBUG) console.log(`🔍 CATEGORY DEBUG: "${subject}" → other (conventional)`);
+				}
+				// Guess from the words only when the subject has none of our types
 				else if (lower.includes("fix") || lower.includes("bug") || lower.includes("patch")) {
 					category = "fix";
 					if (DEBUG) console.log(`🔍 CATEGORY DEBUG: "${subject}" → fix (content-based)`);

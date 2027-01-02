@@ -22,6 +22,9 @@ import {
 	compareVersions,
 	explicitVersionError
 } from "./action.mjs";
+import { CONVENTIONAL_TYPES } from "../../../common/steps/commit-subjects/action.mjs";
+import { bumpFor } from "../compute-highest-commit-type/action.mjs";
+import { categorizeCommits } from "../get-commit-range/action.mjs";
 
 let failures = 0;
 function eq(actual, expected, label) {
@@ -163,6 +166,57 @@ console.log("\nanalyzeVersionBump — last-commit release override:");
 
 	const sole = analyzeVersionBump([release]);
 	eq([sole.versionBump, sole.explicitVersion], ["explicit", "1.1.2"], "sole release commit still sets the version");
+}
+
+console.log("\nanalyzeVersionBump — one bump per type:");
+{
+	const commitsOf = (...subjects) =>
+		categorizeCommits(
+			"a..b",
+			subjects
+				.map((s) => `COMMIT_START\n${"a".repeat(40)}\n${s}\n${s}\nAUTHOR:A\nEMAIL:a@example.com\nDATE:d\nPARENTS:p\nCOMMIT_END\n`)
+				.join("")
+		);
+	const bumpOf = (...subjects) => analyzeVersionBump(commitsOf(...subjects)).versionBump;
+	const expected = {
+		feat: "minor",
+		feature: "minor",
+		fix: "patch",
+		perf: "patch",
+		revert: "patch",
+		refactor: "none",
+		test: "none",
+		docs: "none",
+		chore: "none",
+		ci: "none",
+		build: "none",
+		style: "none",
+		deps: "none",
+		release: "none"
+	};
+	eq(Object.keys(expected).sort(), [...CONVENTIONAL_TYPES].sort(), "every conventional type has an expected bump");
+	for (const type of CONVENTIONAL_TYPES) {
+		const subject = `${type}: add a new fix for the bug`;
+		eq(bumpFor(type, false), expected[type], `bumpFor ${type} → ${expected[type]}`);
+		// Every commit ships, so a release is at least a patch.
+		const released = expected[type] === "none" ? "patch" : expected[type];
+		eq(bumpOf(subject), released, `a release of ${type} → ${released}`);
+		if (type !== "release") eq(bumpOf(`${type}!: add x`), "major", `${type}! → major`);
+	}
+	eq(bumpOf("fix: a", "ci: add a new job", "deps: require minimatch 11.0.25 or newer"), "patch", "fix + ci + deps → patch");
+	eq(bumpOf("deps: require minimatch 11.0.25 or newer", "perf: address padding", "build: add x"), "patch", "deps + perf + build → patch");
+	eq(bumpOf("docs: a", "feature: b", "fix: c"), "minor", "the highest commit wins");
+	eq(bumpOf("fix: x\n\nBREAKING CHANGE: y"), "major", "a breaking footer alone → major");
+	eq(bumpOf("Add x", "deps: y"), "minor", "untyped add → minor");
+	eq(bumpOf("agent: add x"), "minor", "unknown word before the colon is still guessed");
+	eq(bumpOf("Fix x"), "patch", "untyped fix → patch");
+	eq(analyzeVersionBump([{ subject: "x", category: "feature" }]).versionBump, "minor", "a category alone stands for its type");
+
+	console.log("\ncomputeTitleSuffix — patch release with deps, perf and revert:");
+	const titleOf = (...subjects) => computeTitleSuffix({}, commitsOf(...subjects), { versionBump: "patch" });
+	eq(titleOf("fix: a real one", "deps: fix y"), "a real one", "a fix wins over an older deps commit");
+	eq(titleOf("fix: c", "perf: b", "docs: a"), "b", "the oldest commit that asks for a patch names the release");
+	eq(titleOf("docs: z", "deps: fix y"), "fix y", "without one, the oldest commit");
 }
 
 console.log("\nend to end (git repo + action.mjs):");

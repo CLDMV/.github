@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { actions, checks, readOutputs, repoWithOrigin, runAction, scratch } from "../../utilities/test-repo.mjs";
+import { categorizeCommits } from "./action.mjs";
 
 const root = scratch("commit-range-");
 const { eq, done } = checks();
@@ -221,6 +222,38 @@ fs.appendFileSync(process.env.GITHUB_OUTPUT, "seen=" + JSON.stringify(names.map(
 		eq(failed.status === 0, false, `${Object.values(env).join(" / ")} fails the step`, failed.log);
 		eq(failed.outputs["has-commits"], undefined, "and reports no result");
 	}
+
+	console.log("a commit with one of our types is not guessed by its words:");
+	const categoryOf = (subject, body = subject) =>
+		categorizeCommits(
+			"a..b",
+			`COMMIT_START\n${"a".repeat(40)}\n${subject}\n${body}\nAUTHOR:A\nEMAIL:a@example.com\nDATE:d\nPARENTS:p\nCOMMIT_END`
+		)[0].category;
+	for (const [subject, category] of [
+		["deps: require minimatch 11.0.25 or newer", "other"],
+		["deps(deps): bump the patch group with 2 updates", "other"],
+		["deps(deps-dev): bump the new-tools group", "other"],
+		["build(deps-dev): bump address from 1.0.0 to 1.0.1", "other"],
+		["perf: address padding", "other"],
+		["perf(parser): fix a slow loop", "other"],
+		["build: add x", "other"],
+		["revert: fix y", "other"],
+		["revert(api): add the new flag", "other"],
+		["feat: fix y", "feature"],
+		["fix: add x", "fix"],
+		["docs: fix a new typo", "maintenance"],
+		["deps!: require a newer minimatch", "breaking"],
+		["perf(api)!: address padding", "breaking"],
+		["Add x", "feature"],
+		["agent: add x", "feature"],
+		["deps-dev: bump the new-tools group", "feature"],
+		["Fix y", "fix"],
+		["tidy the padding", "feature"],
+		["tidy up", "other"]
+	]) {
+		eq(categoryOf(subject), category, `${subject} → ${category}`);
+	}
+	eq(categoryOf("revert: fix y", "revert: fix y\n\nBREAKING CHANGE: gone"), "breaking", "a breaking footer still wins");
 } finally {
 	fs.rmSync(root, { recursive: true, force: true });
 }

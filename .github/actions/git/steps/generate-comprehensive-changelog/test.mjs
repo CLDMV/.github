@@ -480,6 +480,29 @@ function jsonNotFound() {
 	process.env.RUNNER_TEMP = previousTemp;
 }
 
+console.log("\nsections for typed commits whose words say something else:");
+{
+	const { categorizeCommits } = await import("../get-commit-range/action.mjs");
+	const subjects = ["deps: require minimatch 11.0.25 or newer", "perf: address padding", "revert: fix y", "build: add x"];
+	const commits = categorizeCommits(
+		"a..b",
+		subjects
+			.map(
+				(s, i) =>
+					`COMMIT_START\n${String(i + 1).repeat(40)}\n${s}\n${s}\nAUTHOR:Bob\nEMAIL:bob@example.com\nDATE:d\nPARENTS:p\nCOMMIT_END\n`
+			)
+			.join("")
+	);
+	const body = await generateComprehensiveChangelog(null, commits, null);
+	const section = (title) => body.split("\n### ").find((part) => part.includes(title)) || "";
+	ok(section("Dependencies").includes("require minimatch"), "deps is under Dependencies");
+	ok(section("Other Changes").includes("address padding"), "perf is under Other Changes");
+	ok(section("Other Changes").includes("fix y"), "revert is under Other Changes");
+	ok(section("Other Changes").includes("add x"), "build is under Other Changes");
+	ok(section("Features").includes("_No new features_"), "none of them is a feature");
+	ok(section("Bug Fixes").includes("_No bug fixes_"), "none of them is a bug fix");
+}
+
 fs.rmSync(scratch, { recursive: true, force: true });
 
 if (failures > 0) {
