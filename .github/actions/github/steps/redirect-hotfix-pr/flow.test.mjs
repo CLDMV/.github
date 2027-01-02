@@ -315,6 +315,49 @@ try {
 			"no gate comment on a passing gate"
 		);
 
+		// A grouped security update: the versions are in its commit messages.
+		const groupTitle = "Bump the npm_and_yarn group across 1 directory with 1 update";
+		const groupCommit = (sha, name, from, to) => {
+			const commit = depCommit(sha);
+			commit.commit.message = `${groupTitle}\n\nUpdates \`${name}\` from ${from} to ${to}\n\n---\nupdated-dependencies:\n- dependency-name: ${name}\n  dependency-version: ${to}\n  dependency-type: indirect\n  dependency-group: npm_and_yarn\n...\n`;
+			return commit;
+		};
+		for (const [label, to, approved] of [
+			["patch and minor", "3.1.9", true],
+			["one major", "4.0.0", false]
+		]) {
+			console.log(`grouped security update, ${label}:`);
+			execFileSync("git", ["--git-dir", bare, "update-ref", "-d", "refs/heads/hotfix-redirect/pr-1"]);
+			const grouped = await runMain(
+				W,
+				bare,
+				({ method, url }) => {
+					if (method === "GET" && url === api("/pulls/1")) return json(200, { ...prPayload(sha2), title: groupTitle });
+					if (method === "GET" && url.includes("/pulls/1/commits"))
+						return json(200, [groupCommit(sha1, "qs", "6.15.1", "6.16.1"), groupCommit(sha2, "fast-uri", "3.1.2", to)]);
+					if (method === "GET" && url.includes("/activity?ref="))
+						return json(200, [{ activity_type: "branch_creation", actor: { login: "dependabot[bot]" }, after: sha2 }]);
+					if (method === "GET" && url.includes("/issues/1/comments")) return json(200, []);
+					if (method === "POST" && url.includes("/issues/1/comments")) return json(201, { id: 1 });
+					if (method === "POST" && url === api("/pulls")) return json(201, { number: 2, node_id: "PR_2", title: groupTitle });
+					if (method === "POST" && url === api("/issues/2/labels")) return json(200, {});
+					if (method === "PATCH" && url === api("/pulls/1")) return json(200, {});
+					if (method === "GET" && url === api("/rules/branches/hotfixes")) return json(200, rules);
+					if (method === "POST" && url === api("/pulls/2/reviews")) return json(200, { id: 5 });
+					if (url === "https://api.github.com/graphql")
+						return json(200, { data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: "x" } } } } });
+					throw new Error(`unexpected ${method} ${url}`);
+				},
+				`group-${to}`
+			);
+			eq(grouped.state["replacement-pr"], "2", "the replacement PR is opened");
+			eq(
+				calls.some((c) => c.method === "POST" && c.url === api("/pulls/2/reviews")),
+				approved,
+				approved ? "and approved" : "and left for a person"
+			);
+		}
+
 		console.log("incomplete check: the run fails with a red X, no comment:");
 		calls = [];
 		let threw = "";

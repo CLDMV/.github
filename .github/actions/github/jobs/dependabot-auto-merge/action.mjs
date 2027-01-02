@@ -1,6 +1,6 @@
 /**
- * @fileoverview For a Dependabot (or other configured-bot) PR, parse the PR
- * title to determine the semver bump type, verify the base branch has CI
+ * @fileoverview For a Dependabot (or other configured-bot) PR, read the
+ * semver bump type from the title (for a group, from its commits), verify the base branch has CI
  * gating, approve the PR as the bot, and enable auto-merge via GraphQL.
  * Branch protection still controls when the merge actually fires. The
  * approve/gate/enable-or-merge flow itself lives in api/_api/auto-merge.mjs,
@@ -12,7 +12,7 @@
 import { getInput, appendSummary } from "../../../common/common/core.mjs";
 import { api } from "../../api/_api/core.mjs";
 import { approveAndEnableAutoMerge, enforceCommitGate, protectDependabotPR } from "../../api/_api/auto-merge.mjs";
-import { isProtectedBase } from "./_impl.mjs";
+import { describeBump, isProtectedBase } from "./_impl.mjs";
 
 try {
 	const bumpTypesRaw = getInput("bump_types") || "patch,minor";
@@ -179,6 +179,7 @@ try {
 		repo,
 		prNumber,
 		prTitle: livePr.title ?? pr.title,
+		commits: gate.commits,
 		prNodeId,
 		headSha,
 		commitId: headSha,
@@ -197,12 +198,10 @@ try {
 
 	if (result.outcome === "auto-merge-enabled") {
 		console.log(`🚀 Auto-merge enabled on PR #${prNumber} (${result.mergeMethod})`);
-		appendSummary(`🚀 **Auto-merge enabled** on PR #${prNumber}: ${result.bump.type} bump ${result.bump.from} → ${result.bump.to}`);
+		appendSummary(`🚀 **Auto-merge enabled** on PR #${prNumber}: ${describeBump(result.bump)}`);
 	} else {
 		console.log(`🚀 Merged PR #${prNumber} directly (${result.mergeMethod}) — required gates already satisfied.`);
-		appendSummary(
-			`🚀 **Merged** PR #${prNumber} (${result.mergeMethod}): ${result.bump.type} bump ${result.bump.from} → ${result.bump.to}`
-		);
+		appendSummary(`🚀 **Merged** PR #${prNumber} (${result.mergeMethod}): ${describeBump(result.bump)}`);
 	}
 } catch (error) {
 	console.error(`::error::${error.message}`);
