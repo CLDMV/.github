@@ -384,6 +384,279 @@ try {
 
 	r = run({ eventName: "workflow_dispatch", event: {} });
 	eq([r.status, r.ok], [0, ""], "workflow_dispatch → not checked");
+
+	console.log("commits already on another branch (#870):");
+	// Same routing as above, and every requested URL is written to a log.
+	const logPath = path.join(scratch, "requests.log");
+	fs.writeFileSync(
+		mockPath,
+		`import fs from "node:fs";
+const routes = JSON.parse(process.env.MOCK_ROUTES || "{}");
+const print = console.log;
+console.log = (...args) => {
+	fs.appendFileSync(${JSON.stringify(logPath)}, args.join(" ") + "\\n");
+	print(...args);
+};
+globalThis.fetch = async (url) => {
+	fs.appendFileSync(${JSON.stringify(logPath)}, String(url) + "\\n");
+	for (const [needle, { status, body, remaining = 5000 }] of Object.entries(routes)) {
+		if (String(url).includes(needle)) {
+			const headers = { "content-type": "application/json", "x-ratelimit-remaining": String(remaining) };
+			return new Response(JSON.stringify(body), { status, headers });
+		}
+	}
+	return new Response("unmocked " + url, { status: 599 });
+};
+`
+	);
+	const logged = (given) => {
+		fs.rmSync(logPath, { force: true });
+		const result = run(given);
+		const lines = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8").split("\n") : [];
+		const requests = lines.filter((l) => l.startsWith("https://"));
+		return { ...result, requests, output: lines.filter((l) => !l.startsWith("https://")) };
+	};
+
+	const TIP = "2".repeat(40);
+	const old = commit("d".repeat(40), "old dev work");
+	const mine = commit("b".repeat(40), "agent add: z");
+	const fine = commit("a".repeat(40), "feat: x");
+	const shortOf = (c) => `::error title=Non-conventional commit subject::${c.sha.slice(0, 7)} ${c.commit.message}`;
+	const list = (commits, extra = {}) => ({ status: 200, body: { status: "ahead", total_commits: commits.length, commits, ...extra } });
+	const on = (branch, missing) => ({ [`/compare/${branch}...${AFTER}`]: list(missing) });
+	// What each branch lacks of the pushed tip. A route given earlier wins.
+	const lacking = ({ dev = [], next = [], hotfixes = [], master = [] }) => ({
+		...on("dev", dev),
+		...on("next", next),
+		...on("hotfixes", hotfixes),
+		...on("master", master)
+	});
+	const repository = { default_branch: "master" };
+	const newBranch = (branch) => ({ ref: `refs/heads/${branch}`, before: "0".repeat(40), after: AFTER, repository });
+	const pushed = (branch, defaultBranch = "master") => ({
+		ref: `refs/heads/${branch}`,
+		before: TIP,
+		after: AFTER,
+		repository: { default_branch: defaultBranch }
+	});
+
+	// a new branch cut from dev: the range against next still holds dev's old commits
+	r = logged({
+		eventName: "push",
+		event: newBranch("feat/x"),
+		routes: { ...on("next", [old, fine]), ...on("dev", [fine]) }
+	});
+	eq([r.status, r.ok, r.warnings.length], [0, "true", 0], "new branch from dev, old bad subject on dev → passes");
+	eq(r.requests.length, 2, "no more branches are asked once nothing bad is left");
+
+	r = logged({
+		eventName: "push",
+		event: newBranch("feat/x"),
+		routes: lacking({ dev: [mine], next: [old, mine], hotfixes: [old, mine], master: [old, mine] })
+	});
+	eq([r.status, r.errors], [1, [shortOf(mine)]], "the same branch with its own bad subject → only that one is listed");
+
+	// the last listed commit is the PR's head
+	const head = commit(AFTER, "feat: x");
+	const releaseLike = (repo, missingOnDev) => ({
+		eventName: "pull_request",
+		event: {
+			number: 11,
+			repository,
+			pull_request: {
+				number: 11,
+				commits: 2,
+				head: { ref: "dev", sha: AFTER, repo: { full_name: repo } },
+				base: { ref: "next", repo: { full_name: "CLDMV/example" } }
+			}
+		},
+		routes: {
+			"/pulls/11/commits": { status: 200, body: [old, head] },
+			...lacking({ dev: missingOnDev, next: [old, head], hotfixes: [old, head], master: [old, head] })
+		}
+	});
+	r = logged(releaseLike("CLDMV/example", []));
+	eq([r.status, r.ok], [0, "true"], "PR dev → next from our repo with old bad subjects → passes");
+	r = logged(releaseLike("someone/example", [old, head]));
+	eq([r.status, r.errors], [1, [shortOf(old)]], "PR from a fork's dev with a bad subject → fails");
+
+	r = logged({
+		eventName: "push",
+		event: pushed("next"),
+		routes: { ...on("master", [old, fine]), ...on("dev", []) }
+	});
+	eq([r.status, r.ok], [0, "true"], "push to next after the promotion, bad subjects on dev → passes");
+	r = logged({
+		eventName: "push",
+		event: pushed("next"),
+		routes: lacking({ dev: [mine], master: [old, mine], hotfixes: [old, mine] })
+	});
+	eq([r.status, r.errors], [1, [shortOf(mine)]], "bad direct commit on next → fails");
+	eq(
+		r.requests.some((u) => u.includes("/compare/next...")),
+		false,
+		"the pushed branch itself doesn't count"
+	);
+
+	const devRange = (commits) => ({ [`/compare/${TIP}...${AFTER}`]: list(commits) });
+	for (const defaultBranch of ["master", "dev"]) {
+		r = logged({
+			eventName: "push",
+			event: pushed("dev", defaultBranch),
+			routes: { ...devRange([mine]), ...on("next", [mine]), ...on("hotfixes", [mine]), ...on("master", [mine]) }
+		});
+		eq([r.status, r.errors], [1, [shortOf(mine)]], `bad commit pushed to dev, default branch ${defaultBranch} → fails`);
+		eq(
+			r.requests.some((u) => u.includes("/compare/dev...")),
+			false,
+			`dev doesn't count for its own push, default branch ${defaultBranch}`
+		);
+	}
+	r = logged({
+		eventName: "push",
+		event: pushed("dev"),
+		routes: { ...devRange([old, fine]), ...on("next", [fine]) }
+	});
+	eq([r.status, r.ok], [0, "true"], "merging next into dev with an old bad subject on next → passes");
+
+	for (const [branch, missing] of [
+		["hotfixes", { dev: [old], next: [old], master: [old] }],
+		["master", { dev: [old], next: [old], hotfixes: [old] }]
+	]) {
+		r = logged({ eventName: "push", event: newBranch("feat/x"), routes: lacking(missing) });
+		eq([r.status, r.ok], [0, "true"], `bad commit on ${branch} only → passes`);
+	}
+	r = logged({
+		eventName: "push",
+		event: { ...newBranch("feat/x"), repository: { default_branch: "trunk" } },
+		routes: { ...on("trunk", []), ...lacking({ dev: [old], next: [old], hotfixes: [old] }) }
+	});
+	eq([r.status, r.ok], [0, "true"], "bad commit on a default branch with another name → passes");
+
+	const missingDev = { [`/compare/dev...${AFTER}`]: { status: 404, body: { message: "Not Found" } } };
+	r = logged({
+		eventName: "push",
+		event: newBranch("feat/x"),
+		routes: { ...lacking({ next: [mine], hotfixes: [mine], master: [mine] }), ...missingDev }
+	});
+	eq([r.status, r.errors, r.warnings.length], [1, [shortOf(mine)], 0], "no dev branch → judged by the others, no warning");
+
+	const brokenDev = { [`/compare/dev...${AFTER}`]: { status: 500, body: { message: "Server Error" } } };
+	r = logged({
+		eventName: "push",
+		event: newBranch("feat/x"),
+		routes: { ...lacking({ next: [old], hotfixes: [old], master: [old] }), ...brokenDev }
+	});
+	eq([r.status, r.warnings.length], [1, 1], "error on a branch → stays failed, with a warning");
+	eq(r.warnings[0]?.includes("already on dev"), true, "the warning names the branch");
+
+	const cutOff = { [`/compare/dev...${AFTER}`]: list([fine], { total_commits: 5 }) };
+	r = logged({
+		eventName: "push",
+		event: newBranch("feat/x"),
+		routes: { ...lacking({ next: [old], hotfixes: [old], master: [old] }), ...cutOff }
+	});
+	eq([r.status, r.errors, r.warnings.length], [1, [shortOf(old)], 1], "cut-off list of a branch → nothing dropped, with a warning");
+
+	console.log("what the log says:");
+	r = logged({ eventName: "push", event: newBranch("feat/x"), routes: { ...on("next", [old, fine]), ...on("dev", [fine]) } });
+	eq(
+		r.output.filter((l) => l.includes("left out") || l.startsWith(`   ${old.sha.slice(0, 7)}`)),
+		["ℹ️ 1 non-conventional commit(s) left out: already on dev", "   ddddddd old dev work"],
+		"a left-out commit is listed with its branch, not as an annotation"
+	);
+	r = logged({ eventName: "push", event: newBranch("feat/x"), routes: { ...lacking({ next: [mine] }), ...missingDev } });
+	eq(r.output.filter((l) => l.startsWith("couldn't compare with dev (404)")).length, 1, "a missing branch gets one plain line");
+
+	console.log("the branch the range was compared against:");
+	const asked = (result, branch) => result.requests.filter((u) => u.includes(`/compare/${branch}...`)).length;
+	r = logged({
+		eventName: "push",
+		event: pushTo("feat/x"),
+		routes: lacking({ dev: [mine], next: [mine], hotfixes: [mine], master: [mine] })
+	});
+	eq([r.status, asked(r, "next")], [1, 1], "feature push: next is only asked for the range");
+
+	console.log("more than 250 commits:");
+	const filler = (from, count) => Array.from({ length: count }, (_, i) => commit(String(from + i).padStart(40, "0"), "fix: y"));
+	const newest = [...filler(100, 249), mine];
+	r = logged({
+		eventName: "push",
+		event: pushed("next"),
+		routes: {
+			...lacking({ dev: [mine], hotfixes: [mine] }),
+			...on("master", []),
+			[`/compare/master...${AFTER}`]: list(newest, { total_commits: 300 })
+		}
+	});
+	eq([r.status, r.errors], [1, [shortOf(mine)]], "push to next: the newest 250 are judged");
+	eq(r.warnings.length === 1 && r.warnings[0].includes("lists 250 of 300 commits"), true, "a warning says how many");
+	eq(asked(r, "master"), 1, "push to next: the default branch is only asked for the range");
+	eq(
+		r.requests.some((u) => u.includes("page=")),
+		false,
+		"comparisons aren't paged"
+	);
+
+	const listedPages = [[old, ...filler(100, 99)], filler(200, 100), filler(300, 50)];
+	r = logged({
+		eventName: "pull_request",
+		event: {
+			number: 12,
+			repository,
+			pull_request: { number: 12, commits: 300, head: { ref: "feat/x", sha: AFTER }, base: { ref: "next" } }
+		},
+		routes: {
+			...Object.fromEntries(listedPages.map((body, i) => [`/pulls/12/commits?per_page=100&page=${i + 1}`, { status: 200, body }])),
+			...lacking({ dev: [old], next: [old], hotfixes: [old], master: [old] })
+		}
+	});
+	eq([r.status, r.errors], [1, [shortOf(old)]], "PR above 250: the listed commits are judged, against the PR's head");
+	eq(r.warnings.length === 1 && r.warnings[0].includes("250 of 300"), true, "PR above 250: a warning says how many were checked");
+
+	console.log("a PR pushed again while the run is going:");
+	const upTo = (sha, missing) => ({ [`...${sha}`]: list(missing) });
+	r = logged({
+		eventName: "pull_request",
+		event: { number: 14, repository, pull_request: { number: 14, commits: 1, head: { ref: "feat/x", sha: AFTER } } },
+		routes: {
+			"/pulls/14/commits": { status: 200, body: [fine, mine] },
+			...upTo(mine.sha, [mine]),
+			...upTo(AFTER, [])
+		}
+	});
+	eq([r.status, r.errors], [1, [shortOf(mine)]], "a bad commit newer than the event's head stays reported");
+
+	r = logged({
+		eventName: "pull_request",
+		event: { number: 13, repository, pull_request: { number: 13, commits: 3, head: { ref: "feat/x", sha: AFTER } } },
+		routes: {
+			"/pulls/13/commits": { status: 200, body: [fine, mine] },
+			...upTo(mine.sha, [mine]),
+			...upTo(AFTER, [])
+		}
+	});
+	eq([r.status, r.errors, r.warnings.length], [1, [shortOf(mine)], 0], "a bad commit stays reported when the PR has fewer commits by now");
+
+	const firstPage = [mine, ...filler(400, 99)];
+	r = logged({
+		eventName: "pull_request",
+		event: { number: 15, repository, pull_request: { number: 15, commits: 150, head: { ref: "feat/x", sha: AFTER } } },
+		routes: {
+			"/pulls/15/commits": { status: 200, body: firstPage, remaining: 150 },
+			...upTo(firstPage.at(-1).sha, []),
+			...upTo(AFTER, [mine])
+		}
+	});
+	eq(
+		[r.status, r.errors, r.warnings.some((w) => w.includes("100 of 150"))],
+		[1, [shortOf(mine)], true],
+		"a PR list stopped by the rate limit is judged against the PR's head, with a warning"
+	);
+
+	console.log("no bad subjects:");
+	r = logged({ eventName: "push", event: pushTo("feat/x"), routes: on("next", [fine]) });
+	eq([r.status, r.requests.length], [0, 1], "only the range is requested");
 } finally {
 	fs.rmSync(scratch, { recursive: true, force: true });
 }
