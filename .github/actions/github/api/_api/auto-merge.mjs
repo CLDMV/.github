@@ -1,6 +1,6 @@
 /**
  * @fileoverview Shared "approve + enable auto-merge" flow: parse the semver
- * bump from a PR title, verify the base branch has CI gating, approve the PR
+ * bump of a PR, verify the base branch has CI gating, approve the PR
  * as the bot, and enable auto-merge via GraphQL (falling back to a direct
  * merge when the PR is already mergeable). Factored out of
  * dependabot-auto-merge/action.mjs so redirect-hotfix-pr can drive the same
@@ -10,7 +10,8 @@
 
 import { api, paginate, paginateByLink } from "./core.mjs";
 import {
-	parseSemverBump,
+	readBump,
+	describeBump,
 	requiredCheckContextsFromRules,
 	isNotFoundError,
 	allowedMergeMethodsFromRules,
@@ -65,6 +66,8 @@ async function graphql(token, query, variables) {
  * @param {string} opts.repo
  * @param {number} opts.prNumber
  * @param {string} opts.prTitle
+ * @param {Array<object>} [opts.commits] - The PR's checked commits. A grouped
+ *   update's versions are only in their messages; without them it is skipped.
  * @param {string} opts.prNodeId
  * @param {string} opts.headSha
  * @param {string} opts.baseRef
@@ -86,6 +89,7 @@ export async function approveAndEnableAutoMerge({
 	repo,
 	prNumber,
 	prTitle,
+	commits = [],
 	prNodeId,
 	headSha,
 	baseRef,
@@ -96,9 +100,9 @@ export async function approveAndEnableAutoMerge({
 	commitId,
 	botLogin
 }) {
-	const bump = parseSemverBump(prTitle);
+	const bump = readBump(prTitle, commits);
 	if (!bump) {
-		return { outcome: "skipped", reason: `Could not parse bump type from title: "${prTitle}"` };
+		return { outcome: "skipped", reason: `Could not read the bump type: "${prTitle}"` };
 	}
 	if (!bumpTypes.includes(bump.type)) {
 		return { outcome: "skipped", reason: `Bump type "${bump.type}" not in allowed list (${bumpTypes.join(", ")})`, bump };
@@ -223,7 +227,7 @@ async function postApproval({ token, owner, repo, prNumber, bump, approveBody, c
 		`/pulls/${prNumber}/reviews`,
 		{
 			event: "APPROVE",
-			body: approveBody || `Auto-approved by CLDMV-bot: ${bump.type} bump from ${bump.from} to ${bump.to}.`,
+			body: approveBody || `Auto-approved by CLDMV-bot: ${describeBump(bump)}.`,
 			...(commitId ? { commit_id: commitId } : {})
 		},
 		{ token, owner, repo }
